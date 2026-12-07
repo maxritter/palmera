@@ -8661,13 +8661,14 @@ static NTSTATUS make_texture(void *p)
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
         id<MTLTexture> t = nil;
         int pooled = 0;
-        // Private textures are standalone allocations by default (PR #98) so
-        // freed textures return RAM to macOS immediately instead of pinning
-        // 32 MiB heaps from loading peaks; PALMERA_METAL_TEX_HEAPS=1 restores heaps.
+        // Keep small/medium private textures in pooled heaps by default (avoiding
+        // 40k+ individual residency-set allocations that inflate enc_cpu/present_ms),
+        // while large standalone textures live in residency_recent (`make_resident_wrap`).
+        // Set PALMERA_METAL_TEX_HEAPS=0 to allocate every private texture standalone.
         static int tex_heaps_on = -1;
         if (tex_heaps_on < 0) {
             const char *v = getenv("PALMERA_METAL_TEX_HEAPS");
-            tex_heaps_on = (v && strcmp(v, "1") == 0);
+            tex_heaps_on = !(v && strcmp(v, "0") == 0);
         }
         if (a->storage == MTLStorageModePrivate && tex_heaps_on) {
             t = alloc_private_texture(d);

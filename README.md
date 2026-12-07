@@ -72,7 +72,9 @@ tools/macos/prewarm.sh --mode auto /path/to/title.exe --console series-s
 tools/macos/run.sh run --execute /path/to/title.exe
 ```
 
-`tools/macos/run.sh` maps POSIX paths to Wine `Z:\...` paths automatically and keeps caches and saves outside the repository. Enable frame generation with `PALMERA_METALFX_FG=1`, select the Series X profile with `--console series-x`, or override RAM tiering with `PALMERA_MEM_TIER=low|mid|high`. See [`docs/macos.md`](docs/macos.md) for controllers, mouse-look, and troubleshooting.
+`tools/macos/run.sh` maps POSIX paths to Wine `Z:\...` paths automatically and keeps caches outside the repository. It enables MetalFX upscaling, 4K/Retina present scaling, RCAS sharpening (`0.35`), and Frame Generation by default. Pass `PALMERA_BVH_BUILDER=1` for software BVH ray tracing, `PALMERA_METALFX_FG=0` for native pacing, `--console series-x` for Series X, or `PALMERA_MEM_TIER=low|mid|high` to override RAM tiering.
+
+**Playing on a 4K TV?** Stream from your Mac over **Sunshine** and **Moonlight** (Samsung [`moonlight-tizen`](https://github.com/brightcraft/moonlight-tizen), Apple TV, webOS, Android TV) with a Bluetooth gamepad paired to the TV. See the **[TV streaming guide](docs/tv-streaming.md)** and [`tools/macos/sunshine-launch.sh`](tools/macos/sunshine-launch.sh). See [`docs/macos.md`](docs/macos.md) for local controllers, mouse-look, and troubleshooting.
 
 ---
 
@@ -86,9 +88,13 @@ Set before `tools/macos/run.sh`, or configure external paths in `palmera.toml` (
 | Variable | Effect |
 | --- | --- |
 | `PALMERA_GPU=metal\|d3d12` | Native Metal (default) or host D3D12 / D3DMetal fallback. |
-| `PALMERA_METALFX_FG=0\|1` | Toggle `MTLFXFrameInterpolator` frame generation (default `0`). |
+| `PALMERA_METALFX_FG=0\|1` | Toggle `MTLFXFrameInterpolator` frame generation (default `1` in `run.sh`). |
+| `PALMERA_BVH_BUILDER=0\|1` | Toggle software BVH ray tracing (default `0` in `run.sh` for higher FPS; `1` enables RT). |
 | `PALMERA_FIDELITYFX_METALFX=temporal\|spatial\|bilinear` | MetalFX upscaler mode (default `temporal`). |
+| `PALMERA_METALFX_SHARPNESS=<0..1>` | Perceptual RCAS sharpening strength (default `0.35`; `0` disables). |
+| `PALMERA_METAL_PRESENT_UPSCALE=0\|1` | Edge-directed `MTLFXSpatialScaler` upscale to 4K/Retina at present (default `1`). |
 | `PALMERA_MEM_TIER=low\|mid\|high` | Override automatic 16 / 24–36 / 48–64+ GB RAM tier detection. |
+| `PALMERA_FRAME_HZ=<hz>` | Optional override for GDK `SetFrameIntervalX` pacing (unset respects the title's requested interval). |
 | `PALMERA_FULLSCREEN=1` | Borderless fullscreen on the active display. |
 | `PALMERA_METAL_RETINA=0\|1\|backing` | 1:1 physical pixels (`1`, default), 1× logical (`0`), or full HiDPI (`backing`). |
 | `PALMERA_METAL_VSYNC=0\|1` | Display-synced presentation (default `1`). |
@@ -118,6 +124,7 @@ All tests use synthetic shaders, buffers, and fixtures authored inside this repo
 | Path | Contents |
 | --- | --- |
 | [`docs/macos.md`](docs/macos.md) | Setup, full `PALMERA_*` reference, controllers, and Wine probes |
+| [`docs/tv-streaming.md`](docs/tv-streaming.md) | 4K TV streaming with Sunshine, Moonlight (`moonlight-tizen`, Apple TV, webOS, Android TV), and Bluetooth controllers |
 | [`docs/architecture.md`](docs/architecture.md) | Workspace crate layout, data flow, and backend boundaries |
 | [`docs/replay.md`](docs/replay.md) | Frame capture and standalone GPU replay profiler |
 | [`docs/asset-policy.md`](docs/asset-policy.md) | Clean-room rules and `cargo xtask policy` enforcement |
