@@ -1,0 +1,28 @@
+ntdll: read only the restart byte in NtQueryDirectoryObject on Darwin x86-64.
+
+The Windows x64 caller can write only the low byte of the stack argument.
+Wine forwards the whole slot to the Unix entry point, where Clang assumes
+that a native caller zero-extended the byte. When the padding is nonzero,
+the query can restart even when RestartScan is false.
+
+Like Wine, this patch is under the LGPL 2.1 or later.
+--- a/dlls/ntdll/unix/sync.c
++++ b/dlls/ntdll/unix/sync.c
+@@ -2081,7 +2081,15 @@
+                                         ULONG *context, ULONG *ret_size )
+ {
+     unsigned int status, i, count, total_len, pos, used_size, used_count, strpool_head;
+-    ULONG index = restart ? 0 : *context;
++    ULONG index;
+     struct directory_entry *entries;
+-
++
++#if defined(__APPLE__) && defined(__x86_64__)
++    /* The Windows caller stores this stack argument as a byte. The syscall
++     * dispatcher forwards the full slot, while Darwin clang assumes that the
++     * native caller already zero-extended the byte. Inspect only the byte. */
++    __asm__ volatile ("" : "+q" (restart));
++#endif
++    index = restart ? 0 : *context;
++
+     if (!(entries = malloc( size ))) return STATUS_NO_MEMORY;

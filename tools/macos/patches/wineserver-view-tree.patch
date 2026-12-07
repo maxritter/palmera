@@ -1,0 +1,207 @@
+wineserver: index a process's memory views by base address as well.
+
+This CrossOver 26.3.0 backport indexes mapped views by address. It keeps a
+list fallback for a duplicate base and clears the tree pointer on insertion.
+Related upstream work by Alexandre Julliard added a per-process view tree:
+https://github.com/wine-mirror/wine/commit/3217449b1f719c8f7a73a6de768df536495ddcbf
+
+Like Wine, this patch is under the LGPL 2.1 or later. Applied by
+tools/macos/build-crossover-wine.sh.
+
+diff --git a/server/file.h b/server/file.h
+--- a/server/file.h
++++ b/server/file.h
+@@ -185,6 +185,7 @@
+ extern const struct pe_image_info *get_view_image_info( const struct memory_view *view, client_ptr_t *base );
+ extern int get_view_nt_name( const struct memory_view *view, struct unicode_str *name );
+ extern void free_mapped_views( struct process *process );
++extern void init_mapped_views( struct process *process );
+ extern size_t get_page_size(void);
+ extern struct mapping *create_fd_mapping( struct object *root, const struct unicode_str *name, struct fd *fd,
+                                           unsigned int attr, const struct security_descriptor *sd );
+diff --git a/server/mapping.c b/server/mapping.c
+--- a/server/mapping.c
++++ b/server/mapping.c
+@@ -128,6 +128,8 @@
+ struct memory_view
+ {
+     struct list     entry;           /* entry in per-process view list */
++    struct wine_rb_entry rb_entry;   /* entry in the per-process tree of views by base */
++    struct wine_rb_tree *tree;       /* the tree rb_entry is in, NULL if the view is only in the list */
+     struct fd      *fd;              /* fd for mapped file */
+     struct ranges  *committed;       /* list of committed ranges in this mapping */
+     struct shared_map *shared;       /* temp file for shared PE mapping */
+@@ -410,16 +412,60 @@
+     if (temp_dir_fd != server_dir_fd) fchdir( temp_dir_fd );
+     unlink( name );
+     if (temp_dir_fd != server_dir_fd) fchdir( server_dir_fd );
++}
++
++/* The views of a process never overlap, so they are also kept in a tree by base address: the map and unmap
++ * requests then cost O(log n) instead of a walk over every view of the process (a title that maps 64 KiB pages by
++ * the thousand made wineserver spend most of a core in these loops). A view whose base is already in the tree
++ * (cannot happen while views do not overlap) stays list-only and is found by a walk of the list. */
++static int untracked_views;
++
++static int compare_view_base( const void *key, const struct wine_rb_entry *entry )
++{
++    const struct memory_view *view = WINE_RB_ENTRY_VALUE( entry, struct memory_view, rb_entry );
++    client_ptr_t base = *(const client_ptr_t *)key;
++
++    if (base < view->base) return -1;
++    return base > view->base;
++}
++
++void init_mapped_views( struct process *process )
++{
++    wine_rb_init( &process->views_tree, compare_view_base );
++}
++
++/* the view with the greatest base not above addr, or NULL */
++static struct memory_view *find_view_at_or_below( struct process *process, client_ptr_t addr )
++{
++    struct wine_rb_entry *entry = process->views_tree.root, *best = NULL;
++
++    while (entry)
++    {
++        struct memory_view *view = WINE_RB_ENTRY_VALUE( entry, struct memory_view, rb_entry );
++        if (view->base <= addr)
++        {
++            best = entry;
++            entry = entry->right;
++        }
++        else entry = entry->left;
++    }
++    return best ? WINE_RB_ENTRY_VALUE( best, struct memory_view, rb_entry ) : NULL;
+ }
+ 
+ /* find a memory view from its base address */
+ struct memory_view *find_mapped_view( struct process *process, client_ptr_t base )
+ {
+     struct memory_view *view;
++    struct wine_rb_entry *entry = wine_rb_get( &process->views_tree, &base );
+ 
+-    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
+-        if (view->base == base) return view;
++    if (entry) return WINE_RB_ENTRY_VALUE( entry, struct memory_view, rb_entry );
+ 
++    if (untracked_views)
++    {
++        LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
++            if (!view->tree && view->base == base) return view;
++    }
++
+     set_error( STATUS_NOT_MAPPED_VIEW );
+     return NULL;
+ }
+@@ -427,11 +473,16 @@
+ /* find a memory view from any address inside it */
+ static struct memory_view *find_mapped_addr( struct process *process, client_ptr_t addr )
+ {
+-    struct memory_view *view;
++    struct memory_view *view = find_view_at_or_below( process, addr );
+ 
+-    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
+-        if (addr >= view->base && addr < view->base + view->size) return view;
++    if (view && addr < view->base + view->size) return view;
+ 
++    if (untracked_views)
++    {
++        LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
++            if (!view->tree && addr >= view->base && addr < view->base + view->size) return view;
++    }
++
+     set_error( STATUS_NOT_MAPPED_VIEW );
+     return NULL;
+ }
+@@ -445,12 +496,19 @@
+     if (addr & host_page_mask) return 0;
+     if (addr + size < addr) return 0;  /* overflow */
+ 
+-    /* check for overlapping view */
+-    LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
++    /* check for overlapping view: the last view starting below the end of the range is the only candidate,
++     * as the views before it end before it starts */
++    if ((view = find_view_at_or_below( process, addr + size - 1 )) && view->base + view->size > addr) return 0;
++
++    if (untracked_views)
+     {
+-        if (view->base + view->size <= addr) continue;
+-        if (view->base >= addr + size) continue;
+-        return 0;
++        LIST_FOR_EACH_ENTRY( view, &process->views, struct memory_view, entry )
++        {
++            if (view->tree) continue;
++            if (view->base + view->size <= addr) continue;
++            if (view->base >= addr + size) continue;
++            return 0;
++        }
+     }
+     return 1;
+ }
+@@ -468,6 +526,13 @@
+     return 1;
+ }
+ 
++static void add_view_to_tree( struct process *process, struct memory_view *view )
++{
++    view->tree = NULL;
++    if (!wine_rb_put( &process->views_tree, &view->base, &view->rb_entry )) view->tree = &process->views_tree;
++    else untracked_views++;
++}
++
+ /* add a view to the process list */
+ /* return 1 if this is the main exe view */
+ static int add_process_view( struct thread *thread, struct memory_view *view )
+@@ -490,10 +555,12 @@
+                 process->imagelen = name.len;
+             process->image_info = view->image;
+             list_add_head( &process->views, &view->entry );
++            add_view_to_tree( process, view );
+             return 1;
+         }
+     }
+     list_add_tail( &process->views, &view->entry );
++    add_view_to_tree( process, view );
+     return 0;
+ }
+ 
+@@ -502,6 +569,8 @@
+     if (view->fd) release_object( view->fd );
+     if (view->committed) release_object( view->committed );
+     if (view->shared) release_object( view->shared );
++    if (view->tree) wine_rb_remove( view->tree, &view->rb_entry );
++    else if (view->entry.next) untracked_views--;
+     list_remove( &view->entry );
+     free( view );
+ }
+diff --git a/server/process.c b/server/process.c
+--- a/server/process.c
++++ b/server/process.c
+@@ -863,6 +863,7 @@
+     list_init( &process->asyncs );
+     list_init( &process->classes );
+     list_init( &process->views );
++    init_mapped_views( process );
+ 
+     process->end_time = 0;
+ 
+diff --git a/server/process.h b/server/process.h
+--- a/server/process.h
++++ b/server/process.h
+@@ -22,6 +22,7 @@
+ #define __WINE_SERVER_PROCESS_H
+ 
+ #include "object.h"
++#include "wine/rbtree.h"
+ 
+ struct atom_table;
+ struct handle_table;
+@@ -79,6 +80,7 @@
+     obj_handle_t         desktop;         /* handle to desktop to use for new threads */
+     struct token        *token;           /* security token associated with this process */
+     struct list          views;           /* list of memory views */
++    struct wine_rb_tree  views_tree;      /* the same views by base address (they never overlap) */
+     client_ptr_t         peb;             /* PEB address in client address space */
+     struct dir_cache    *dir_cache;       /* map of client-side directory cache */
+     unsigned int         trace_data;      /* opaque data used by the process tracing mechanism */

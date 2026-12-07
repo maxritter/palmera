@@ -1,0 +1,23 @@
+winecoreaudio: skip the event timer for polling audio streams.
+
+The timer loop only signals the WASAPI event. Polling streams cannot
+register one, and CoreAudio consumes their samples in its render callback.
+
+Like Wine, this patch is under the LGPL 2.1 or later. Applied by
+tools/macos/build-crossover-wine.sh.
+
+diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaudio.c
+--- a/dlls/winecoreaudio.drv/coreaudio.c
++++ b/dlls/winecoreaudio.drv/coreaudio.c
+@@ -1448,6 +1448,10 @@
+     struct coreaudio_stream *stream = handle_get_stream(params->stream);
+     LARGE_INTEGER delay, next, last;
+     int adjust;
++
++    /* Only event-driven streams have an event for this timer to signal. */
++    if (!(stream->flags & AUDCLNT_STREAMFLAGS_EVENTCALLBACK))
++        return STATUS_SUCCESS;
+-
++
+     delay.QuadPart = -stream->period;
+     NtQueryPerformanceCounter(&last, NULL);

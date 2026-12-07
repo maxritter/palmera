@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: cargo run --locked -p xtask -- policy
+
+  test-host:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: Swatinem/rust-cache@v2
+      - name: Workspace tests (host)
+        run: cargo test --workspace --locked
+
+  check-windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      # The version and components pinned in rust-toolchain.toml.
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+      - name: Clippy correctness (default features)
+        run: cargo clippy --workspace --all-targets --locked -- -D clippy::correctness
+      - name: Clippy correctness (all features)
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D clippy::correctness
+      # Headless GitHub Windows VMs lack a physical D3D12 GPU (WARP triggers
+      # device removal / access violations in D3D12 tests). Run all non-D3D12
+      # crates on Windows while full workspace unit tests run in test-host.
+      - name: Non-D3D12 workspace tests (Windows)
+        run: cargo test --workspace --exclude gdk-gpu --exclude gdk-shader --locked

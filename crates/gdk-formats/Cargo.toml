@@ -1,0 +1,27 @@
+[package]
+name = "gdk-formats"
+description = "Platform-level data formats: texture layouts, compressed textures, audio codecs."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bench]]
+name = "tex_refresh"
+harness = false
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "table_runs"
+harness = false
+
+[[bench]]
+name = "title_copies"
+harness = false
+
+[[bench]]
+name = "title_runs"
+harness = false

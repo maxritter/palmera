@@ -1,0 +1,22 @@
+# Optional: copy to `macbox.toml` (gitignored) and point at directories OUTSIDE
+# this repository. Every path can also be overridden by an environment variable:
+# `MACBOX_GAME_DIR`, `MACBOX_CACHE_DIR`, `MACBOX_DATA_DIR`, `MACBOX_TEST_TITLES`,
+# `MACBOX_FIDELITYFX_DIR`, and (optional env-only) `MACBOX_BCPACK_TABLES`.
+# When using `tools/macos/run.sh`, POSIX `/...` paths are converted to Wine paths automatically.
+
+[paths]
+# Optional default directory for `gdk-run census` / `shader-info` / `translate`.
+game_dir = '/path/outside/repo/gdk-title'
+
+# Derived data (prepared images, shader cache, pipeline cache). Must stay
+# outside the repository; defaults to %LOCALAPPDATA%/macbox/cache (or ~/.cache/macbox/cache).
+# cache_dir = '/path/outside/repo/cache'
+
+# Persistent title storage. Never placed inside cache_dir.
+# data_dir = '/path/outside/repo/data'
+
+# Additional directories scanned by `gdk-run census`.
+# test_titles = []
+
+# Optional host D3D12 FidelityFX DLL directory (only used with MACBOX_GPU=d3d12).
+# fidelityfx_dir = '/path/outside/repo/fidelityfx'
