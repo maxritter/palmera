@@ -1,4 +1,4 @@
-# Contributing to MacBox GDK
+# Contributing to Palmera
 
 ## Core Rules
 

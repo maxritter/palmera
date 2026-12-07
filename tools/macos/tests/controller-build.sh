@@ -2,7 +2,7 @@
 # Exercise the Wine upgrade without compiling Wine or touching the shared cache.
 set -eu
 ROOT="${0:A:h:h:h:h}"
-tmp="$(mktemp -d "${TMPDIR:-/tmp}/macbox-controller.XXXXXX")"
+tmp="$(mktemp -d "${TMPDIR:-/tmp}/palmera-controller.XXXXXX")"
 trap 'rm -rf "$tmp"' EXIT
 fail() { print -u2 -- "$*"; exit 1; }
 
@@ -10,7 +10,7 @@ prepare() {
   local fixture="$tmp/$1"
   mkdir -p "$fixture/tools/macos" "$fixture/bin"
   # Isolate the shared cache and native wrappers from every real checkout.
-  sed 's|ALIAS="$HOME/Library/Caches/macbox-gdk"|ALIAS="$CONTROLLER_TEST_CACHE"|' \
+  sed 's|ALIAS="$HOME/Library/Caches/palmera"|ALIAS="$CONTROLLER_TEST_CACHE"|' \
     "$ROOT/tools/macos/build-crossover-wine.sh" > "$fixture/tools/macos/build-crossover-wine.sh"
   grep -q 'ALIAS="$CONTROLLER_TEST_CACHE"' "$fixture/tools/macos/build-crossover-wine.sh" \
     || fail "test cache isolation did not apply"
@@ -20,10 +20,10 @@ prepare() {
   mkdir -p "$src/dlls/win32u" "$obj/include" "$prefix/bin" \
     "$prefix/lib/wine/x86_64-unix" "$prefix/lib/external/D3DMetal.framework" \
     "$fixture/target/deps/lib"
-  print '/* macbox-gdk fallback */' > "$src/dlls/win32u/vulkan.c"
+  print '/* palmera fallback */' > "$src/dlls/win32u/vulkan.c"
   print 'old configuration' > "$obj/Makefile"
   print '/* no SDL */' > "$obj/include/config.h"
-  print 'previous-install' > "$prefix/.macbox-patches"
+  print 'previous-install' > "$prefix/.palmera-patches"
   print 'keep D3DMetal' > "$prefix/lib/external/D3DMetal.framework/sentinel"
   print 'SDL fixture' > "$fixture/target/deps/lib/libSDL2-2.0.0.dylib"
   touch "$fixture/target/deps/.relinked"
@@ -75,16 +75,16 @@ cmp "$prefix/lib/libSDL2-2.0.0.dylib" "$tmp/upgrade/target/deps/lib/libSDL2-2.0.
 args="$tmp/upgrade/target/crossover/build/configure.args"
 ! grep -q -- '--without-sdl' "$args" || fail "SDL disabled"
 grep -q '^SDL2_LIBS=' "$args" || fail "SDL library flags missing"
-[[ -f $prefix/.macbox-patches ]] || fail "successful upgrade not stamped"
+[[ -f $prefix/.palmera-patches ]] || fail "successful upgrade not stamped"
 expected_stamp="$(zsh "$tmp/upgrade/tools/macos/build-crossover-wine.sh" --stamp)"
-[[ "$(< "$prefix/.macbox-patches")" == "$expected_stamp" ]] || fail "successful upgrade kept the previous stamp"
+[[ "$(< "$prefix/.palmera-patches")" == "$expected_stamp" ]] || fail "successful upgrade kept the previous stamp"
 
 prepare missing-sdl
 if run_build missing-sdl 1; then fail "configure without SDL was accepted"; fi
 grep -q 'configure did not find SDL2' "$tmp/missing-sdl/log" || { cat "$tmp/missing-sdl/log"; fail "wrong configure error"; }
 prefix="$tmp/missing-sdl/target/wine-cx"
-[[ -f $prefix/.macbox-patches ]] || fail "failed build removed the previous stamp"
-[[ "$(< "$prefix/.macbox-patches")" == previous-install ]] || fail "failed build changed the previous stamp"
+[[ -f $prefix/.palmera-patches ]] || fail "failed build removed the previous stamp"
+[[ "$(< "$prefix/.palmera-patches")" == previous-install ]] || fail "failed build changed the previous stamp"
 [[ ! -e $prefix/lib/wine/x86_64-unix/winebus.so ]] || fail "failed build installed controller bus"
 [[ "$(< "$prefix/lib/external/D3DMetal.framework/sentinel")" == 'keep D3DMetal' ]] || fail "failed build changed D3DMetal"
 print 'controller build: 2 checks passed'

@@ -187,7 +187,7 @@ pub extern "system" fn XMemVirtualAlloc(
             constrained.into(),
         )
     };
-    // Zero-copy buffers (`MACBOX_ALIAS_BUFFERS`): what of a commit at a
+    // Zero-copy buffers (`PALMERA_ALIAS_BUFFERS`): what of a commit at a
     // given address was not committed before it.
     let aliasing = gdk_gpu::alias_buffers();
     let before = (aliasing && !base.is_null() && kind & MEM_COMMIT != 0)
@@ -242,7 +242,7 @@ pub extern "system" fn XMemVirtualAlloc(
         gdk_gpu::alias_committed(at as usize, size, base.is_null(), eligible, before.as_deref());
     }
     // mac: stage 2's counts (`internal notes`, I0;
-    // `MACBOX_ALIAS_PHYSICAL` set): the reservations physical pages are
+    // `PALMERA_ALIAS_PHYSICAL` set): the reservations physical pages are
     // mapped into, and their sizes.
     if placeholder && !at.is_null() && gdk_gpu::physical_counts() {
         gdk_gpu::physical_reserved(at as usize, size);
@@ -260,7 +260,7 @@ pub extern "system" fn XMemVirtualAlloc(
             "XMemVirtualAlloc"
         );
     }
-    // mac: `MACBOX_MEMORY_KINDS` (one load without it).
+    // mac: `PALMERA_MEMORY_KINDS` (one load without it).
     if !at.is_null() && gdk_gpu::memory_kinds() {
         gdk_gpu::memory_kind_region(at as usize, size, asked, flags);
     }
@@ -463,11 +463,11 @@ struct Section {
     /// Optional shared CPU/GPU backing. The file still supplies Wine's
     /// placeholder-view metadata.
     ///
-    /// mac: in every build, with `MACBOX_ALIAS_PHYSICAL=cpu`
+    /// mac: in every build, with `PALMERA_ALIAS_PHYSICAL=cpu`
     /// (`gdk_gpu::physical_heap`); every title view of the section's
     /// pages is remapped onto it ([`map`]), and [`Section::whole`] is it.
     shared: Option<gdk_gpu::PhysicalHeap>,
-    /// Optional shared Metal backing (`MACBOX_GPU=metal`).
+    /// Optional shared Metal backing (`PALMERA_GPU=metal`).
     metal: Option<gdk_gpu::MetalPhysicalHeap>,
     /// Our own view of the whole section, mapped the first time a
     /// DirectStorage request writes its pages and kept while the section
@@ -1105,7 +1105,7 @@ pub extern "system" fn XMemMapPhysicalPages(
     pages: *const usize,
 ) -> *mut c_void {
     let base = address as usize;
-    // mac: stage 2's counts (`MACBOX_ALIAS_PHYSICAL` set), else nothing.
+    // mac: stage 2's counts (`PALMERA_ALIAS_PHYSICAL` set), else nothing.
     let counting = gdk_gpu::physical_counts();
     let mut physical = loop {
         let mut physical = physical();
@@ -1269,7 +1269,7 @@ pub extern "system" fn XMemMapPhysicalPagesScatter(
 /// heap. Page by page; false if a source page is not mapped physical memory.
 pub fn map_alias(to: u64, from: u64, len: u64) -> bool {
     let (to, from, len) = (to as usize, from as usize, len as usize);
-    // mac: stage 2's counts (`MACBOX_ALIAS_PHYSICAL` set), else nothing.
+    // mac: stage 2's counts (`PALMERA_ALIAS_PHYSICAL` set), else nothing.
     let counting = gdk_gpu::physical_counts();
     let mut physical = loop {
         let mut physical = physical();
@@ -1581,7 +1581,7 @@ fn map_with_batch(
 
 /// mac: points the title view `[base, base + len)`, just mapped from page
 /// `index` of a heap-backed section, at the heap's pages
-/// (`MACBOX_ALIAS_PHYSICAL=cpu`, macOS port), with one retry.
+/// (`PALMERA_ALIAS_PHYSICAL=cpu`, macOS port), with one retry.
 /// There is no safe fallback when both fail: the view left on the section's
 /// file would show other bytes than the heap does at the pages' other
 /// addresses and to DirectStorage. So the title's map fails, as's
@@ -1602,7 +1602,7 @@ fn view_on_heap(shared: &gdk_gpu::PhysicalHeap, base: usize, index: usize, len: 
     if !again {
         static FAILED: AtomicUsize = AtomicUsize::new(0);
         let text = format!(
-            "MacBox: MACBOX_ALIAS_PHYSICAL: remapping a title view of physical pages onto its section's heap failed \
+            "Palmera: PALMERA_ALIAS_PHYSICAL: remapping a title view of physical pages onto its section's heap failed \
              twice (at {base:#x}, {len} bytes from page {index}); the title's XMemMapPhysicalPages or page-mapping \
              copy fails there, since a view left on the section's file would hold other bytes than the heap at the \
              pages' other addresses."
@@ -1695,7 +1695,7 @@ fn refusal_message(
     refusal: std::fmt::Arguments<'_>,
     info: Option<&PERFORMANCE_INFORMATION>,
 ) -> String {
-    let mut message = format!("MacBox: {refusal}.\n");
+    let mut message = format!("Palmera: {refusal}.\n");
     if let Some(info) = info {
         use std::fmt::Write;
 
@@ -2326,13 +2326,13 @@ mod tests {
         pub(super) static REFUSE_REMAPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     }
 
-    /// mac: whether this test process runs with `MACBOX_ALIAS_PHYSICAL=cpu`
-    /// (with `MACBOX_ALIAS_BUFFERS=1` and `MACBOX_COPY_ORDER=split`, which
+    /// mac: whether this test process runs with `PALMERA_ALIAS_PHYSICAL=cpu`
+    /// (with `PALMERA_ALIAS_BUFFERS=1` and `PALMERA_COPY_ORDER=split`, which
     /// it needs): then its sections must be heap-backed, or the switch did
     /// not take. The values whose sections get heaps (gdk-gpu's
     /// `AliasPhysical::heaps`).
     fn forced_heap() -> bool {
-        std::env::var("MACBOX_ALIAS_PHYSICAL").is_ok_and(|v| {
+        std::env::var("PALMERA_ALIAS_PHYSICAL").is_ok_and(|v| {
             matches!(
                 v.trim(),
                 "cpu" | "gpu" | "gpu-tiles" | "gpu-single" | "verify" | "verify-tiles"
@@ -2340,7 +2340,7 @@ mod tests {
             )
         })
             || cfg!(feature = "diagnostics")
-                && std::env::var("MACBOX_PHYSICAL_TILES").as_deref() == Ok("1")
+                && std::env::var("PALMERA_PHYSICAL_TILES").as_deref() == Ok("1")
     }
 
     /// The heap behind `page`, if its section has one: its CPU address and
@@ -2352,7 +2352,7 @@ mod tests {
         Some((heap.cpu_address(), slice.index * PAGE))
     }
 
-    /// mac: with `MACBOX_ALIAS_PHYSICAL=cpu` a page is one RAM at every
+    /// mac: with `PALMERA_ALIAS_PHYSICAL=cpu` a page is one RAM at every
     /// title address and in its heap: written at one, through DirectStorage's
     /// writes or the heap, it reads the same everywhere, also after a view is
     /// unmapped and mapped again elsewhere. (Without the switch the file's
@@ -2434,12 +2434,12 @@ mod tests {
 
     /// mac: a view the heap's remap refuses once is remapped at the second
     /// try; refused twice, the title's map fails and leaves a placeholder,
-    /// with no view of the file there (`MACBOX_ALIAS_PHYSICAL=cpu` only).
+    /// with no view of the file there (`PALMERA_ALIAS_PHYSICAL=cpu` only).
     #[test]
     fn a_view_the_heap_cannot_take_fails_the_map() {
         let pages = allocate(2);
         if heap_of(pages[0]).is_none() {
-            eprintln!("not heap-backed (MACBOX_ALIAS_PHYSICAL unset): nothing to check");
+            eprintln!("not heap-backed (PALMERA_ALIAS_PHYSICAL unset): nothing to check");
             assert_eq!(XMemFreePhysicalPages(2, pages.as_ptr()), 1);
             return;
         }
@@ -2564,14 +2564,14 @@ mod tests {
         let mut n = 3;
         assert_eq!(XMemAllocatePhysicalPages(0, &mut n, pages.as_mut_ptr()), 1);
         assert_eq!(n, 3);
-        // mac: forced on (`MACBOX_ALIAS_PHYSICAL=cpu`), the test runs on a
+        // mac: forced on (`PALMERA_ALIAS_PHYSICAL=cpu`), the test runs on a
         // heap-backed section.
         if forced_heap() {
             let physical = physical();
             assert!(
                 physical.pages[&pages[0]].section.shared.is_some(),
-                "the test must use heap-backed physical pages (MACBOX_ALIAS_PHYSICAL=cpu needs \
-                 MACBOX_ALIAS_BUFFERS=1 and MACBOX_COPY_ORDER=split, under Rosetta)"
+                "the test must use heap-backed physical pages (PALMERA_ALIAS_PHYSICAL=cpu needs \
+                 PALMERA_ALIAS_BUFFERS=1 and PALMERA_COPY_ORDER=split, under Rosetta)"
             );
         }
         // Packed into 21 bits as `number >> 4`, as the title keeps them.
@@ -2615,7 +2615,7 @@ mod tests {
         assert!(others(a).is_empty());
         // Writes into pages (DirectStorage's) show through their views: at
         // both addresses of the page (mac: through the heap with
-        // `MACBOX_ALIAS_PHYSICAL=cpu`, whose `whole` it is).
+        // `PALMERA_ALIAS_PHYSICAL=cpu`, whose `whole` it is).
         assert!(write_physical(&pages[2..], 1, &[9]));
         // SAFETY: mapped read-write.
         assert_eq!(unsafe { at(b, 1).cast::<u8>().add(1).read() }, 9);
@@ -2662,7 +2662,7 @@ mod tests {
         assert_eq!(XMemIsToolsMemAvailable(), 0);
     }
 
-    /// mac: with `MACBOX_ALIAS_PHYSICAL=gpu` (and its prerequisites, under
+    /// mac: with `PALMERA_ALIAS_PHYSICAL=gpu` (and its prerequisites, under
     /// Wine on Rosetta), xmem's reservations, maps, page-mapping copies and
     /// unmaps reach the reservations' pieces: after a flush each title
     /// address's tile shows its page's heap tile, an unmapped one the sink,
@@ -2670,7 +2670,7 @@ mod tests {
     #[test]
     fn maps_reach_the_reservations_pieces() {
         if !gdk_gpu::physical_gpu_mode() {
-            eprintln!("MACBOX_ALIAS_PHYSICAL=gpu unset: nothing to check");
+            eprintln!("PALMERA_ALIAS_PHYSICAL=gpu unset: nothing to check");
             return;
         }
         let pages = allocate(3);

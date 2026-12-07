@@ -1,16 +1,16 @@
 //! Fewer guarded pages, the way staged-copy (upstream's Mac line on
-//! VItoriaBr) guards title memory (`MACBOX_NMT_PAGES`, off by default;
+//! VItoriaBr) guards title memory (`PALMERA_NMT_PAGES`, off by default;
 //! `internal notes`), and a line that counts the title's write
 //! faults by what holds the page each one opened, and the pages guarded.
 //!
 //! staged-copy takes about 142 title write faults a frame where this line
 //! takes about 1,283. His guards leave out memory the GPU reads in place
-//! (`MACBOX_INPLACE=2`, `exclude_in_place`), blocks shown at more than 64
+//! (`PALMERA_INPLACE=2`, `exclude_in_place`), blocks shown at more than 64
 //! addresses (`MANY_VIEWS`), and the raw writes into the title's
-//! shader-visible descriptor heaps (`MACBOX_TRACK_BUFFER_ONLY`): a block
+//! shader-visible descriptor heaps (`PALMERA_TRACK_BUFFER_ONLY`): a block
 //! nothing guards stays changed and is copied at every take.
 //!
-//! `MACBOX_NMT_PAGES`, a comma list:
+//! `PALMERA_NMT_PAGES`, a comma list:
 //!
 //! - unset, `0` or `off`: as before, no line.
 //! - `count`: as before, and the line (every five seconds, beside the
@@ -27,7 +27,7 @@
 //!   bytes are not mirrored to the host heap (`crate::descriptor::
 //!   sync_heaps` skips them). **A picture risk**: on this line shaders take
 //!   descriptors from the host heap at indices in their data, and a slot
-//!   never mirrored reads nothing. His `MACBOX_TRACK_BUFFER_ONLY`; never
+//!   never mirrored reads nothing. His `PALMERA_TRACK_BUFFER_ONLY`; never
 //!   part of `1`.
 //! - `1`: `count`, `copies` and `views` (the picture-safe set).
 //!
@@ -51,14 +51,14 @@ const VIEWS: u8 = 4;
 /// Descriptor heaps are not tracked (picture risk).
 const HEAPS: u8 = 8;
 
-/// From staged-copy macbox-fault-tracking.patch (`MANY_VIEWS`): a page shown
+/// From staged-copy palmera-fault-tracking.patch (`MANY_VIEWS`): a page shown
 /// at more addresses than this is not guarded with `views`.
 pub(crate) const MANY_VIEWS: usize = 64;
 
 /// The guards' page, `crate::watch::PAGE` (that module is Windows only).
 const PAGE: usize = 64 << 10;
 
-/// `MACBOX_NMT_PAGES`'s rule: the parts it switches on, defaulting to
+/// `PALMERA_NMT_PAGES`'s rule: the parts it switches on, defaulting to
 /// `1` (`copies,views`) on native Metal when unset.
 fn rule_with_default(value: Option<&str>, default_metal: bool) -> u8 {
     let Some(raw) = value else {
@@ -121,17 +121,17 @@ pub(crate) fn mode() -> u8 {
     }
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = rule_with_default(std::env::var("MACBOX_NMT_PAGES").ok().as_deref(), metal_default());
+        let mode = rule_with_default(std::env::var("PALMERA_NMT_PAGES").ok().as_deref(), metal_default());
         if mode != 0 {
             tracing::info!(
                 mode = %name(mode),
-                "MACBOX_NMT_PAGES: fewer guarded pages via staged copy tracking (count: counted only; copies: host copies \
+                "PALMERA_NMT_PAGES: fewer guarded pages via staged copy tracking (count: counted only; copies: host copies \
                  leave zero-copy memory unguarded; views: pages shown at more than 64 addresses unguarded; heaps: \
                  descriptor heaps untracked, a picture risk; 1: count, copies and views)"
             );
             if mode & HEAPS != 0 {
                 tracing::warn!(
-                    "MACBOX_NMT_PAGES=heaps: descriptors the title copies into its shader-visible heaps as bytes are \
+                    "PALMERA_NMT_PAGES=heaps: descriptors the title copies into its shader-visible heaps as bytes are \
                      not mirrored; compare the pictures"
                 );
             }
@@ -274,7 +274,7 @@ fn line(mode: u8, n: &[u64; N], now: Now, frames: f64) -> String {
     let faults = f(C::FaultCopies) + f(C::FaultTextures) + f(C::FaultHeaps) + f(C::FaultMixed) + f(C::FaultElsewhere);
     let guarded = f(C::GuardedCopies) + f(C::GuardedTextures) + f(C::GuardedHeaps);
     let mut out = format!(
-        "guarded pages (MACBOX_NMT_PAGES={}): write faults that opened a guarded page {faults:.0} a frame, by what held \
+        "guarded pages (PALMERA_NMT_PAGES={}): write faults that opened a guarded page {faults:.0} a frame, by what held \
          it there: host copies {:.0}, textures {:.0}, descriptor heaps {:.0}, several kinds {:.0}, nothing (guarded \
          for another address) {:.0}; of them {:.0} in zero-copy memory ({:.0} not known), {:.0} on pages shown at more \
          than {MANY_VIEWS} addresses",
@@ -338,7 +338,7 @@ pub(crate) mod tests {
         pub(crate) static MODE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
     }
 
-    /// This thread's tests run as with `MACBOX_NMT_PAGES=value` (`None`:
+    /// This thread's tests run as with `PALMERA_NMT_PAGES=value` (`None`:
     /// the environment's).
     pub(crate) fn set(value: Option<&str>) {
         MODE.with(|m| m.set(value.map(|v| rule(Some(v)))));
@@ -408,7 +408,7 @@ pub(crate) mod tests {
         n[C::GuardedHeaps as usize] = 3500;
         n[C::KeptCopies as usize] = 25;
         let count = line(COUNT, &n, Some((16_384, 20_000)), 5.0);
-        assert!(count.starts_with("guarded pages (MACBOX_NMT_PAGES=count): write faults that opened a guarded page 1010 a frame"), "{count}");
+        assert!(count.starts_with("guarded pages (PALMERA_NMT_PAGES=count): write faults that opened a guarded page 1010 a frame"), "{count}");
         assert!(count.contains("host copies 10, textures 200, descriptor heaps 800"), "{count}");
         assert!(count.contains("of them 100 in zero-copy memory"), "{count}");
         assert!(count.contains("pages newly guarded by takes 700 a frame"), "{count}");
@@ -417,7 +417,7 @@ pub(crate) mod tests {
         assert!(!count.contains("picture risk"), "{count}");
         let busy = line(rule(Some("heaps")), &n, None, 5.0);
         assert!(busy.contains("guarded now not known"), "{busy}");
-        assert!(busy.contains("MACBOX_NMT_PAGES=heaps") && busy.contains("picture risk"), "{busy}");
+        assert!(busy.contains("PALMERA_NMT_PAGES=heaps") && busy.contains("picture risk"), "{busy}");
         // No frames: no division by zero.
         assert!(line(COUNT, &[0; N], Some((0, 0)), 0.0).contains("guarded page 0 a frame"));
     }

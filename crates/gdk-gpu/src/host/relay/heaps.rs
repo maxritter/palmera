@@ -10,7 +10,7 @@
 //! copies, declarations on copies that are not aliased, and the shared
 //! marks' looks waited for flights that could not write there.
 //!
-//! `MACBOX_RELAY_HEAPS_ALL=1` takes the census for every heap again.
+//! `PALMERA_RELAY_HEAPS_ALL=1` takes the census for every heap again.
 //! `verify2`: the census left out is kept with the plan
 //! ([`super::Plan::heaps_left`]); a page the landing found written outside
 //! the plan inside it is counted ([`verify_outside`], must be 0).
@@ -41,7 +41,7 @@ static V_INSIDE_ALL: AtomicU64 = AtomicU64::new(0);
 /// Tests: 1 every heap's census, 2 only the written heaps'; 0 the switch.
 pub(crate) static FORCED: AtomicU8 = AtomicU8::new(0);
 
-/// `MACBOX_RELAY_HEAPS_ALL=1`: every heap's census, as before.
+/// `PALMERA_RELAY_HEAPS_ALL=1`: every heap's census, as before.
 fn all() -> bool {
     match FORCED.load(Relaxed) {
         1 => return true,
@@ -49,7 +49,7 @@ fn all() -> bool {
         _ => {}
     }
     static ALL: OnceLock<bool> = OnceLock::new();
-    *ALL.get_or_init(|| std::env::var("MACBOX_RELAY_HEAPS_ALL").is_ok_and(|v| v.trim() == "1"))
+    *ALL.get_or_init(|| std::env::var("PALMERA_RELAY_HEAPS_ALL").is_ok_and(|v| v.trim() == "1"))
 }
 
 /// Of `heaps` (each heap the lists' pipelines take views from, once), the
@@ -77,7 +77,7 @@ pub(super) fn verify_outside(inside: bool) {
     STATS[V_INSIDE].fetch_add(1, Relaxed);
     if V_INSIDE_ALL.fetch_add(1, Relaxed) == 0 {
         tracing::warn!(
-            "MACBOX_LANDER=verify2: a page written through a heap's unordered views by a submission whose \
+            "PALMERA_LANDER=verify2: a page written through a heap's unordered views by a submission whose \
              pipelines only read the heap (left out of the relay's plan)"
         );
     }
@@ -94,7 +94,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     let f = frames.max(1.0);
     let s: Vec<f64> = STATS[..V_INSIDE].iter().map(|a| a.swap(0, Relaxed) as f64 / f).collect();
     format!(
-        "; heaps' unordered views (MACBOX_RELAY_HEAPS_ALL=1 takes them for every heap): {:.1} plans with \
+        "; heaps' unordered views (PALMERA_RELAY_HEAPS_ALL=1 takes them for every heap): {:.1} plans with \
          heap-indexing pipelines, {:.1} of them took them (a pipeline that may write through a heap), {:.1} heaps \
          left out (their pipelines only read)",
         s[PLANS], s[TAKEN], s[LEFT],

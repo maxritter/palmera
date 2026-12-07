@@ -1,6 +1,6 @@
 //! Diagnostics: where the submission copies of title memory go (which
 //! ranges, how often, of what memory) and what limits their rate, logged
-//! with the frame-rate line. `MACBOX_COPY_MODE=plain` copies without the
+//! with the frame-rate line. `PALMERA_COPY_MODE=plain` copies without the
 //! mapped-page guard, `none` skips the copies (both for timing only).
 
 use std::collections::HashMap;
@@ -157,7 +157,7 @@ pub(crate) fn count(c: C) -> u64 {
 /// How copies run: 0 guarded (as always), 1 plain, 2 not at all.
 pub(crate) fn mode() -> u8 {
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("MACBOX_COPY_MODE").as_deref() {
+    *MODE.get_or_init(|| match std::env::var("PALMERA_COPY_MODE").as_deref() {
         Ok("plain") => 1,
         Ok("none") => 2,
         _ => 0,
@@ -520,7 +520,7 @@ fn note_large(size: usize) {
     };
     if first {
         let trace = std::backtrace::Backtrace::force_capture().to_string();
-        let frames: Vec<&str> = trace.lines().filter(|l| l.contains("macbox")).take(24).collect();
+        let frames: Vec<&str> = trace.lines().filter(|l| l.contains("palmera")).take(24).collect();
         tracing::info!(mb = size >> 20, "a large heap allocation (first of its size class): {}", frames.join(" | "));
     }
     INSIDE.with(|i| i.set(false));

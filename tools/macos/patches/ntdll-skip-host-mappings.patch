@@ -15,7 +15,7 @@ tools/macos/build-crossover-wine.sh.
              step == 0)
              break;
 +#ifdef __APPLE__
-+        /* macbox-gdk: memory the host mapped outside Wine (Metal's, for
++        /* palmera: memory the host mapped outside Wine (Metal's, for
 +         * one) looks free to Wine, which stepped through it one granule at a
 +         * time: about 100,000 failed maps, 2.5 s under virtual_mutex, for
 +         * each thread stack . Skip past the mapping that is in the way. */

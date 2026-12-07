@@ -216,7 +216,7 @@ fn exercise(layout: Layout) -> (bool, bool) {
 }
 
 #[test]
-#[ignore = "requires D3D12 and MACBOX_FAULT_TRACKING=1"]
+#[ignore = "requires D3D12 and PALMERA_FAULT_TRACKING=1"]
 fn marked_copy_back_preserves_disjoint_and_overlapping_bytes() {
     assert_eq!(
         exercise(Layout::Adjacent),
@@ -226,13 +226,13 @@ fn marked_copy_back_preserves_disjoint_and_overlapping_bytes() {
 }
 
 #[test]
-#[ignore = "requires D3D12 and MACBOX_FAULT_TRACKING=1"]
+#[ignore = "requires D3D12 and PALMERA_FAULT_TRACKING=1"]
 fn marked_copy_back_serializes_mirrored_title_views() {
     assert_eq!(exercise(Layout::Mirrored), (false, true));
 }
 
 #[test]
-#[ignore = "requires D3D12 and MACBOX_FAULT_TRACKING=1"]
+#[ignore = "requires D3D12 and PALMERA_FAULT_TRACKING=1"]
 fn marked_copy_back_serializes_subranges_of_one_tracked_page() {
     assert_eq!(exercise(Layout::SharesPage), (false, true));
 }

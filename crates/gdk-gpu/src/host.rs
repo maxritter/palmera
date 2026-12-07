@@ -67,17 +67,17 @@ pub(crate) fn as_holder<R>(holds: bool, f: impl FnOnce() -> R) -> R {
 }
 
 pub(crate) mod unwaited;
-/// mac: the copy-back on a thread of its own (`MACBOX_LANDER`).
+/// mac: the copy-back on a thread of its own (`PALMERA_LANDER`).
 pub(crate) mod lander;
-/// mac: several submissions in the air (`MACBOX_LANDER=2`).
+/// mac: several submissions in the air (`PALMERA_LANDER=2`).
 pub(crate) mod relay;
-// mac (`MACBOX_LANDER=2`): the present's copy sent behind the flights.
+// mac (`PALMERA_LANDER=2`): the present's copy sent behind the flights.
 pub(crate) mod present_ahead;
-// mac: `MACBOX_COALESCE_PIECES`.
+// mac: `PALMERA_COALESCE_PIECES`.
 pub(crate) mod joined;
-// mac: `MACBOX_WIDENED_IN_PLACE` (macOS port).
+// mac: `PALMERA_WIDENED_IN_PLACE` (macOS port).
 mod widened_in_place;
-// mac: `MACBOX_FREE_LOCKS=1` (upstream issue).
+// mac: `PALMERA_FREE_LOCKS=1` (upstream issue).
 mod free_locks;
 
 /// What the end of a submission ([`Host::finish`]) needs from its start:
@@ -115,7 +115,7 @@ pub(crate) struct Host {
     /// Extra marks for native calls before the final call of a split submission.
     split_marks: Mutex<Option<Vec<Mark>>>,
     /// mac: barrier lists put between segments of a piece joined across
-    /// queues (`MACBOX_COALESCE_PIECES`, [`joined`]).
+    /// queues (`PALMERA_COALESCE_PIECES`, [`joined`]).
     joined_barriers: Mutex<Vec<joined::BarrierList>>,
     event: HANDLE,
     rtvs: ID3D12DescriptorHeap,
@@ -129,7 +129,7 @@ pub(crate) struct Host {
     cpu_views: ID3D12DescriptorHeap,
     cpu_view_size: u32,
     next_cpu_view: AtomicU32,
-    /// With `MACBOX_D3D12_DEBUG` set (diagnostics builds): the debug
+    /// With `PALMERA_D3D12_DEBUG` set (diagnostics builds): the debug
     /// layer's messages.
     messages: Option<ID3D12InfoQueue>,
     next_rtv: AtomicU32,
@@ -263,7 +263,7 @@ pub fn on_failure(report: fn(&str) -> !) {
 }
 
 /// Ends the run on a host GPU failure: what failed, the removal reason and
-/// the debug layer's first error, if any (`MACBOX_D3D12_DEBUG=1` in a
+/// the debug layer's first error, if any (`PALMERA_D3D12_DEBUG=1` in a
 /// diagnostics build names the command).
 pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
     let mut text = what.to_string();
@@ -275,7 +275,7 @@ pub(crate) fn fail(what: std::fmt::Arguments) -> ! {
         match host.log_messages() {
             Some(first) => text.push_str(&format!("; debug layer: {first}")),
             None if host.messages.is_none() => {
-                text.push_str("; a diagnostics build with MACBOX_D3D12_DEBUG=1 names the command")
+                text.push_str("; a diagnostics build with PALMERA_D3D12_DEBUG=1 names the command")
             }
             None => {}
         }
@@ -306,18 +306,18 @@ fn create() -> windows::core::Result<Host> {
     // SAFETY: plain D3D12 object creation with valid descriptions.
     unsafe {
         // The debug layer only in builds with diagnostics.
-        let debug = cfg!(feature = "diagnostics") && crate::switch::on("MACBOX_D3D12_DEBUG");
+        let debug = cfg!(feature = "diagnostics") && crate::switch::on("PALMERA_D3D12_DEBUG");
         if debug {
             let mut layer: Option<ID3D12Debug> = None;
             match D3D12GetDebugInterface(&mut layer) {
                 Ok(()) => layer.iter().for_each(|l| l.EnableDebugLayer()),
                 Err(e) => tracing::warn!(error = %e, "no D3D12 debug layer"),
             }
-            // GPU-based validation (`MACBOX_D3D12_GBV`): out-of-range
+            // GPU-based validation (`PALMERA_D3D12_GBV`): out-of-range
             // descriptor heap indices and the like become messages naming
             // the command instead of page faults. Without state tracking
             // (directly indexed textures are not transitioned).
-            if crate::switch::on("MACBOX_D3D12_GBV")
+            if crate::switch::on("PALMERA_D3D12_GBV")
                 && let Some(l) = &layer
             {
                 if let Ok(d1) = l.cast::<ID3D12Debug1>() {
@@ -346,7 +346,7 @@ fn create() -> windows::core::Result<Host> {
         // Diagnostics: the software adapter, on which a shader's wild access
         // is an access violation in this process (a crash report with the
         // address and instruction) instead of a GPU fault and driver reset.
-        if cfg!(feature = "diagnostics") && crate::switch::on("MACBOX_D3D12_WARP") {
+        if cfg!(feature = "diagnostics") && crate::switch::on("PALMERA_D3D12_WARP") {
             let adapter = warp_adapter()?;
             D3D12CreateDevice(&adapter, D3D_FEATURE_LEVEL_12_0, &mut device)?;
             tracing::info!("host device on the software adapter (WARP)");
@@ -356,7 +356,7 @@ fn create() -> windows::core::Result<Host> {
             crate::tdr::log();
         }
         let device = device.ok_or_else(windows::core::Error::empty)?;
-        // The frame recorder (`MACBOX_RECORD`, docs/replay.md), before
+        // The frame recorder (`PALMERA_RECORD`, docs/replay.md), before
         // anything is made with the device: it sees what the device makes.
         crate::replay::record::from_env(&device);
         let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS2::default();
@@ -479,7 +479,7 @@ fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
     }
 }
 
-/// Diagnostics, `MACBOX_GPU_TIMING`: GPU time per kind of command and
+/// Diagnostics, `PALMERA_GPU_TIMING`: GPU time per kind of command and
 /// pipeline (ms, commands) and lists' wall time against the sum of their
 /// commands' (ms), since the last frame-rate line.
 #[cfg(feature = "diagnostics")]
@@ -574,7 +574,7 @@ pub(crate) mod tests {
         }
     }
 
-    /// Run in isolation with MACBOX_PRESENT_MAX=1280x720. Exercise the
+    /// Run in isolation with PALMERA_PRESENT_MAX=1280x720. Exercise the
     /// real swap chain and its resize path without opening a visible window.
     #[test]
     #[ignore = "requires DXGI and an explicit 720p presentation cap"]
@@ -585,7 +585,7 @@ pub(crate) mod tests {
         let format = DXGI_FORMAT_R8G8B8A8_UNORM;
         // SAFETY: a hidden Win32 control owned by this test thread.
         let hwnd = unsafe {
-            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("MacBox display test"),
+            CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!("Palmera display test"),
                 WS_OVERLAPPEDWINDOW, 0, 0, 320, 180, None, None, None, None)
         }.unwrap();
         let presenter = host.presenter_for_window(&host.queue(), hwnd, 320, 180, format).unwrap();
@@ -1018,25 +1018,25 @@ pub(crate) mod tests {
         let ours = [0x1000, 0x1008];
         let name = list_name(7);
         let is = |pointer, text| node_is_list(pointer, text, &ours, &name);
-        assert_eq!(name, "macbox host list 7");
+        assert_eq!(name, "palmera host list 7");
         assert!(is(Some(0x1000), None));
         assert!(is(Some(0x1008), Some("other")));
-        assert!(is(Some(0x9999), Some("macbox host list 7")));
-        assert!(is(None, Some("macbox host list 7")));
-        assert!(!is(Some(0x9999), Some("macbox host list 70")));
+        assert!(is(Some(0x9999), Some("palmera host list 7")));
+        assert!(is(None, Some("palmera host list 7")));
+        assert!(!is(Some(0x9999), Some("palmera host list 70")));
         assert!(!is(Some(0x9999), None));
         assert!(!is(None, None));
         // The debug layer appends its own note to the name we gave.
-        assert!(is(None, Some("macbox host list 7 (debug layer indirect)")));
-        assert!(is(None, Some("macbox host list 7 (x)")));
+        assert!(is(None, Some("palmera host list 7 (debug layer indirect)")));
+        assert!(is(None, Some("palmera host list 7 (x)")));
         assert!(!is(
             None,
-            Some("macbox host list 70 (debug layer indirect)")
+            Some("palmera host list 70 (debug layer indirect)")
         ));
-        assert!(!is(None, Some("macbox host list 7 debug layer")));
-        assert!(!is(None, Some("macbox host list 7(")));
-        assert!(is(None, Some("macbox host list 7")));
-        assert_eq!(list_name(70), "macbox host list 70");
+        assert!(!is(None, Some("palmera host list 7 debug layer")));
+        assert!(!is(None, Some("palmera host list 7(")));
+        assert!(is(None, Some("palmera host list 7")));
+        assert_eq!(list_name(70), "palmera host list 70");
     }
 
     /// The pointers of one list: the interface pointers it answers with
@@ -1201,7 +1201,7 @@ pub(crate) mod tests {
     }
 }
 
-/// mac: list epochs (`MACBOX_TABLE_MEMO`): never the same twice.
+/// mac: list epochs (`PALMERA_TABLE_MEMO`): never the same twice.
 static NEXT_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 fn next_epoch() -> u64 {
@@ -1221,7 +1221,7 @@ pub(crate) struct HostList {
     allocator: ID3D12CommandAllocator,
     pub(crate) list: ID3D12GraphicsCommandList,
     pub(crate) depth_bounds: Option<ID3D12GraphicsCommandList1>,
-    /// mac (`MACBOX_TABLE_MEMO`, macOS port): changed, to a
+    /// mac (`PALMERA_TABLE_MEMO`, macOS port): changed, to a
     /// value no list had, whenever a texture's state in the list or a depth
     /// twin's changes, and with `deferred_epoch`; that one whenever the
     /// list's sets of refreshes and slots asked are cleared (a title copy,
@@ -1251,7 +1251,7 @@ pub(crate) struct HostList {
     /// and ordered events written since the last barrier.
     widened_writes: Mutex<Vec<WidenedWrite>>,
     widened_pending: Mutex<Vec<WidenedEvent>>,
-    /// mac: with `MACBOX_WIDENED_IN_PLACE=1`, the writes taken from
+    /// mac: with `PALMERA_WIDENED_IN_PLACE=1`, the writes taken from
     /// `widened_pending` that no barrier widened yet (heap events expanded),
     /// kept from barrier to barrier and use to use (`widened_in_place`).
     /// Empty without the switch.
@@ -1310,9 +1310,9 @@ pub(crate) struct HostList {
     /// (`crate::indirect`, batches): recorded where the run of clamps ends.
     pub(crate) clamp_batch: Mutex<Option<crate::indirect::Pending>>,
     /// mac: the clamps of runs of indirect dispatches batched in the list
-    /// itself (`MACBOX_DISPATCH_BATCH`, `crate::indirect::dispatch_batch`).
+    /// itself (`PALMERA_DISPATCH_BATCH`, `crate::indirect::dispatch_batch`).
     pub(crate) dispatch_batch: Mutex<crate::indirect::dispatch_batch::Batches>,
-    /// mac: the `MACBOX_AB` side (`crate::ab`) of the title list it records
+    /// mac: the `PALMERA_AB` side (`crate::ab`) of the title list it records
     /// for, taken at that list's reset ([`HostList::ab`]).
     ab: std::sync::atomic::AtomicBool,
     /// The texts of the markers `note_op` set, in order (for device-removed
@@ -1323,7 +1323,7 @@ pub(crate) struct HostList {
     /// or writes, and the pipeline that first wrote each (diagnostics).
     #[cfg(feature = "diagnostics")]
     targets: Mutex<Vec<(usize, String)>>,
-    /// With `MACBOX_GPU_TIMING`: a GPU timestamp before each noted command
+    /// With `PALMERA_GPU_TIMING`: a GPU timestamp before each noted command
     /// and at the end, and where they are read back.
     #[cfg(feature = "diagnostics")]
     stamps: OnceLock<Option<(ID3D12QueryHeap, ID3D12Resource)>>,
@@ -1363,32 +1363,32 @@ type Note = (String, Option<(u64, u64)>);
 type States =
     std::collections::HashMap<usize, (u32, u32, std::sync::Arc<crate::resource::HostTexture>)>;
 
-/// Whether device-removed data is on (`MACBOX_D3D12_DRED`, diagnostics
+/// Whether device-removed data is on (`PALMERA_D3D12_DRED`, diagnostics
 /// builds).
 pub(crate) fn dred_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| cfg!(feature = "diagnostics") && crate::switch::on("MACBOX_D3D12_DRED"))
+    *ON.get_or_init(|| cfg!(feature = "diagnostics") && crate::switch::on("PALMERA_D3D12_DRED"))
 }
 
 /// Whether each list of a submission runs and is timed on its own, slow
-/// ones logged with their commands (`MACBOX_GPU_TIMING`, diagnostics
-/// builds; the commands are noted with `MACBOX_D3D12_DRED` on).
+/// ones logged with their commands (`PALMERA_GPU_TIMING`, diagnostics
+/// builds; the commands are noted with `PALMERA_D3D12_DRED` on).
 #[cfg(feature = "diagnostics")]
 fn timing() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("MACBOX_GPU_TIMING"))
+    *ON.get_or_init(|| crate::switch::on("PALMERA_GPU_TIMING"))
 }
 
 /// On D3DMetal, a separate native queue call before a deferred UAV-to-SRV
 /// prelude can make the preceding producer's writes visible.
 fn split_uav_srv_prelude() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("MACBOX_GPU_SPLIT_UAV_SRV_PRELUDE"))
+    *ON.get_or_init(|| crate::switch::on("PALMERA_GPU_SPLIT_UAV_SRV_PRELUDE"))
 }
 
 /// Names a host object for the device-removed report, which names the
 /// allocations a page fault hit (only with device-removed data on), and for
-/// the frame recorder (`MACBOX_RECORD`), whose reports name pipelines and
+/// the frame recorder (`PALMERA_RECORD`), whose reports name pipelines and
 /// resources by it.
 pub(crate) fn name(object: &impl Interface, text: impl FnOnce() -> String) {
     if crate::replay::record::on() {
@@ -1413,7 +1413,7 @@ static NEXT_LIST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 
 /// The name a host list gets with device-removed data on.
 fn list_name(id: u64) -> String {
-    format!("macbox host list {id}")
+    format!("palmera host list {id}")
 }
 
 /// The pointers one of our list objects answers to: its own and the one each
@@ -1444,7 +1444,7 @@ fn identities(list: &impl Interface) -> Vec<usize> {
 /// name the runtime copied when the list was submitted. With the debug layer
 /// on, the object we hold is its wrapper and the runtime records another
 /// one, so no pointer of ours matches, and it appends its own note to our
-/// name ("macbox host list 158 (debug layer indirect)"). The name matches
+/// name ("palmera host list 158 (debug layer indirect)"). The name matches
 /// exactly or followed by " (": never as the start of another number.
 fn node_is_list(
     node_pointer: Option<usize>,
@@ -1564,7 +1564,7 @@ struct Deferred {
     /// shaders read title memory with no copy (`crate::memory`); then what
     /// they wrote through views does not go back either.
     missed: Vec<Box<dyn Fn() -> bool + Send>>,
-    /// With `MACBOX_COPY_ORDER=split` (else all empty): the buffer ranges
+    /// With `PALMERA_COPY_ORDER=split` (else all empty): the buffer ranges
     /// (title addresses) the list's commands read so far, as their
     /// refreshes name them ([`HostList::defer_refresh`]: table views,
     /// vertex and index buffers, root views, indirect arguments).
@@ -1588,7 +1588,7 @@ struct Deferred {
     /// through ([`HostList::defer_heap`]; not [`HostList::defer_heap_reads`]),
     /// each once.
     heap_writers: Vec<std::sync::Arc<crate::bindless::Viewed>>,
-    /// mac (prep115, `MACBOX_READ_MARKS=host`): the heap slots the list's
+    /// mac (prep115, `PALMERA_READ_MARKS=host`): the heap slots the list's
     /// shaders read texture views at that the host marks for them
     /// ([`HostList::note_host_reads`]), handed over at each submission.
     host_reads: std::collections::BTreeSet<u32>,
@@ -1613,7 +1613,7 @@ impl MeshSupport {
 }
 
 /// Checks the active host without loading a title. Returns `None` if
-/// MacBox could not initialise its D3D12 host.
+/// Palmera could not initialise its D3D12 host.
 pub fn host_mesh_support() -> Option<MeshSupport> {
     Some(host()?.mesh_support())
 }
@@ -1834,7 +1834,7 @@ impl Host {
     /// submission lock.
     fn lost(&self, submitted: &mut u64, mark: &Mark) {
         let lost = LOST[0].fetch_add(1, Ordering::Relaxed) + 1;
-        // Mac (`MACBOX_BVH_BUILDER=1`): a lock-up while the BVH builder
+        // Mac (`PALMERA_BVH_BUILDER=1`): a lock-up while the BVH builder
         // runs stops it.
         crate::pipeline::submission_lost();
         // A lane that held a lock of an emulated 64-bit atomic when the GPU
@@ -1977,7 +1977,7 @@ impl Host {
         };
         let _holding = Holding::enter();
         let mut split_owed = false;
-        // mac (`relay`, `MACBOX_LANDER=2`): flights stay in the air while
+        // mac (`relay`, `PALMERA_LANDER=2`): flights stay in the air while
         // this one is prepared. A title list of this one still in the air
         // lands first (its preludes, scratch and arguments are rewritten);
         // the flights the GPU has run are looked at.
@@ -1989,7 +1989,7 @@ impl Host {
             // (its look), not landed. Its copy changes what that part's
             // shaders read; what that part writes, a copy reads or writes
             // only through the title-copy gates, which wait for landings.
-            // mac (`MACBOX_RELAY_GPU_COPIES=1`): owed until its first
+            // mac (`PALMERA_RELAY_GPU_COPIES=1`): owed until its first
             // title copy made on the CPU; one made on the GPU goes behind.
             if runs.iter().any(|l| l.deferred().after_copy) {
                 if relay::gpu_copies::on() {
@@ -2025,7 +2025,7 @@ impl Host {
             relay::settle(lander::Why::Evict);
         }
         crate::resource::evict_unused();
-        // mac (prep115, `MACBOX_READ_MARKS=host`): the read marks the host
+        // mac (prep115, `PALMERA_READ_MARKS=host`): the read marks the host
         // sets for this submission's shaders, after the eviction pass took
         // the marks before it (as the shaders' own marks would be).
         if crate::marks::host_on() {
@@ -2049,7 +2049,7 @@ impl Host {
         #[cfg(feature = "diagnostics")]
         let syncing = crate::watch::Timed(std::time::Instant::now(), crate::copystat::C::SyncHeapsUs);
         // mac: beside a submission still running only as the rounds ahead
-        // sync (`MACBOX_ASYNC_HEAP_SYNC=1`).
+        // sync (`PALMERA_ASYNC_HEAP_SYNC=1`).
         if !crate::descriptor::ahead::on() {
             self.finish_beside(&mut submitted, &mut beside, unwaited::flights::Why::Heaps);
         }
@@ -2136,7 +2136,7 @@ impl Host {
             .collect();
         let runs = &runs[..];
         // A frame `crate::capture` lists: every command of every list, in
-        // the order the GPU runs them (with `MACBOX_D3D12_DRED`, which
+        // the order the GPU runs them (with `PALMERA_D3D12_DRED`, which
         // notes them).
         #[cfg(feature = "diagnostics")]
         let traced = crate::capture::listed(crate::queue::presented() + 1);
@@ -2202,7 +2202,7 @@ impl Host {
             crate::serial_clocks::since(preluding, Part::Preludes);
             lists.push(list.list.cast().ok());
         }
-        // mac (`MACBOX_RELAY_GPU_COPIES`): the title copies made on the GPU,
+        // mac (`PALMERA_RELAY_GPU_COPIES`): the title copies made on the GPU,
         // first, behind what is in the air on the same queue.
         if let Some(copies) = batch.gpu_copies.record(self) {
             lists.insert(0, Some(copies));
@@ -2255,7 +2255,7 @@ impl Host {
         }
         #[cfg(feature = "diagnostics")]
         crate::copystat::add(crate::copystat::C::FaultsPrep, crate::copystat::page_faults().saturating_sub(faults));
-        // Diagnostics: each list on its own, timed (`MACBOX_GPU_TIMING`).
+        // Diagnostics: each list on its own, timed (`PALMERA_GPU_TIMING`).
         #[cfg(feature = "diagnostics")]
         let groups: Vec<&[Option<ID3D12CommandList>]> = if gpu_timing {
             firsts
@@ -2323,10 +2323,10 @@ impl Host {
         // The title's own lists, as one group: given to the host GPU and
         // left there, to be finished when something waits for them.
         // (Not a submission cut at a deferred UAV-to-SRV prelude,
-        // `MACBOX_GPU_SPLIT_UAV_SRV_PRELUDE`: its native calls and their
+        // `PALMERA_GPU_SPLIT_UAV_SRV_PRELUDE`: its native calls and their
         // marks are the waited path's below.)
         // mac: not with uploads the background heap worker staged
-        // (macOS port, `MACBOX_HEAP_WORKER=1`): their staging space
+        // (macOS port, `PALMERA_HEAP_WORKER=1`): their staging space
         // goes back to the worker when the submission has run.
         if let Some(title) = title
             && native_boundaries.is_empty()
@@ -2337,10 +2337,10 @@ impl Host {
             // mac (`relay`): the cap on lists in the air, the shared marks.
             let plan = relay_reads.and_then(|reads| {
                 let mut plan = Host::relay_plan(title.1, uploads.is_some(), reads);
-                // mac (`MACBOX_RELAY_UPLOADS`): the upload slot it took.
+                // mac (`PALMERA_RELAY_UPLOADS`): the upload slot it took.
                 plan.upload_slot = uploads.as_ref().map(crate::bindless::Uploads::slot);
                 batch.gpu_copies.plan(&mut plan);
-                // (`MACBOX_LANDER=verify2`: left plainly, the plan counted.)
+                // (`PALMERA_LANDER=verify2`: left plainly, the plan counted.)
                 if relay::verifying() {
                     relay::verify_give(*submitted + 1, &plan);
                     return None;
@@ -2367,7 +2367,7 @@ impl Host {
                 group.push(mark.list());
             }
             let queue = self.queue();
-            // mac: stage 2's tile changes (`MACBOX_ALIAS_PHYSICAL=gpu`), on
+            // mac: stage 2's tile changes (`PALMERA_ALIAS_PHYSICAL=gpu`), on
             // the queue before the lists; the GPU is idle here.
             crate::alias_physical::flush(&queue);
             // SAFETY: closed lists; the fence and event are ours.
@@ -2510,7 +2510,7 @@ impl Host {
     fn finish(&self, submitted: Option<std::sync::MutexGuard<'_, u64>>, runs: &[&HostList], ran: Ran) {
         let holder = crate::serial_clocks::hold(crate::serial_clocks::Holder::Finish);
         let traced = ran.traced;
-        // mac: in two halves, which `lander` (`MACBOX_LANDER`) runs on two
+        // mac: in two halves, which `lander` (`PALMERA_LANDER`) runs on two
         // threads; here one after the other, as before.
         let look = self.finish_look(runs, ran);
         self.finish_land(runs, look, true);
@@ -2571,7 +2571,7 @@ impl Host {
                 removed_during(runs, removed_in)
             ));
         }
-        // mac: `MACBOX_FLICKER_WATCH=1`: lists whose indirect records ran
+        // mac: `PALMERA_FLICKER_WATCH=1`: lists whose indirect records ran
         // past the budget.
         if crate::flicker::on() {
             let words: Vec<u32> = runs.iter().filter_map(|l| l.budget_word()).collect();
@@ -2609,7 +2609,7 @@ impl Host {
             .collect();
         crate::memory::note_submission(missed.contains(&true));
         let withholding = crate::memory::withholding();
-        // mac (`MACBOX_NULL_PAGE=1`): ranges that would be withheld if
+        // mac (`PALMERA_NULL_PAGE=1`): ranges that would be withheld if
         // null-page reads were a miss (indices into `back`).
         let spared = crate::memory::spared_withholding();
         let mut spared_at = Vec::new();
@@ -2619,7 +2619,7 @@ impl Host {
             let spared = spared && !deferred.missed.is_empty();
             for step in &deferred.copies {
                 if let Step::GpuWrite(shadow, address, len, marked, memory) = step {
-                    // mac: `MACBOX_FLIGHTS_WITH=writes`: an aliased copy's
+                    // mac: `PALMERA_FLIGHTS_WITH=writes`: an aliased copy's
                     // unmarked range is noted now, for its copy-back below
                     // to tell the other trackers, not when the submission
                     // was prepared (`Shadow::writing`): a submission prepared
@@ -2667,9 +2667,9 @@ impl Host {
         }
         // mac: withheld writes kept out of title memory (copies) and in it
         // anyway (aliased regions, views): counted for the frame line; with
-        // `MACBOX_WITHHELD_COPIES` each landed range is carved out of
+        // `PALMERA_WITHHELD_COPIES` each landed range is carved out of
         // aliasing, so that the next ones stay out (`crate::shadow::carve`);
-        // with `MACBOX_ALIAS_PHYSICAL=verify` reported by region.
+        // with `PALMERA_ALIAS_PHYSICAL=verify` reported by region.
         if crate::alias::enabled() {
             let (mut kept, mut landed, mut ranges) = (0u64, 0u64, 0u64);
             for (shadow, address, len, goes_back) in &back {
@@ -2692,7 +2692,7 @@ impl Host {
                     if new && LOGGED.fetch_add(1, Ordering::Relaxed) < 10 {
                         let (start, n) = shadow.range();
                         tracing::warn!(
-                            "MACBOX_WITHHELD_COPIES: a withheld write landed in title memory through {} \
+                            "PALMERA_WITHHELD_COPIES: a withheld write landed in title memory through {} \
                              {start:#x}+{n:#x} at {address:#x}+{len:#x}; its range is carved out of aliasing \
                              from now on (programs {:?})",
                             if shadow.is_view() { "a view" } else { "the aliased region" },
@@ -2736,12 +2736,12 @@ impl Host {
         // Texture views left null that shaders read: made for what follows.
         let read = crate::shadow::take_reads();
         if !read.is_empty() {
-            // mac: `MACBOX_PREP_NULLS=verify`: slots the heap sync left with
+            // mac: `PALMERA_PREP_NULLS=verify`: slots the heap sync left with
             // a view their record no longer holds, read by shaders.
             if crate::prep_cut::nulls() == crate::prep_cut::Mode::Verify {
                 crate::descriptor::count_past_record_reads(&read);
             }
-            // mac: `MACBOX_PLACED_AT_ONCE=read` keeps when slots were read.
+            // mac: `PALMERA_PLACED_AT_ONCE=read` keeps when slots were read.
             crate::placed_read::note_reads(&read);
             crate::descriptor::make_read(&read);
         }
@@ -2780,7 +2780,7 @@ impl Host {
             faults,
         } = look;
         crate::shadow::copy_back_taken(marked);
-        // mac (`MACBOX_RELAY_GPU_COPIES`): what its GPU copies wrote, told.
+        // mac (`PALMERA_RELAY_GPU_COPIES`): what its GPU copies wrote, told.
         batch.gpu_copies.landed();
         if plain {
             self.finish_reads();
@@ -2927,7 +2927,7 @@ pub(super) struct Look {
 
 impl Host {
 
-    /// With `MACBOX_D3D12_DRED`: the faulting address and the allocations
+    /// With `PALMERA_D3D12_DRED`: the faulting address and the allocations
     /// it lies in (by the names we give them) or the title memory copy just
     /// below it; for each list that did not finish, the command it stopped
     /// at and what the draws and dispatches in flight there run (or, in
@@ -3143,7 +3143,7 @@ impl Host {
 }
 
 impl HostList {
-    /// mac: the `MACBOX_AB` side (`crate::ab`; false: A) the switches read
+    /// mac: the `PALMERA_AB` side (`crate::ab`; false: A) the switches read
     /// while it records: its title list's, from that list's reset, which
     /// it takes when it becomes the list's current one (`crate::list`).
     /// Lists of ours: always A.
@@ -3215,7 +3215,7 @@ impl HostList {
     /// The list's noted commands by kind (and pipeline, for draws,
     /// dispatches and passes of ours), the `n` most frequent first, as
     /// "count kind" (diagnostics; the commands are noted with
-    /// `MACBOX_D3D12_DRED` on).
+    /// `PALMERA_D3D12_DRED` on).
     #[cfg(feature = "diagnostics")]
     fn kinds(&self, n: usize) -> String {
         let notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
@@ -3231,7 +3231,7 @@ impl HostList {
             *by.entry(key).or_default() += 1;
         }
         if by.is_empty() {
-            return "none noted (MACBOX_D3D12_DRED=1 notes them)".to_owned();
+            return "none noted (PALMERA_D3D12_DRED=1 notes them)".to_owned();
         }
         let mut by: Vec<(String, u32)> = by.into_iter().collect();
         by.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
@@ -3370,7 +3370,7 @@ impl HostList {
         self.changed_deferred();
     }
 
-    /// mac (`MACBOX_TABLE_MEMO`): what a remembered texture entry depends
+    /// mac (`PALMERA_TABLE_MEMO`): what a remembered texture entry depends
     /// on in the list changed.
     pub(crate) fn changed_something(&self) {
         self.epoch.store(next_epoch(), Ordering::Relaxed);
@@ -3383,7 +3383,7 @@ impl HostList {
         self.epoch.store(next, Ordering::Relaxed);
     }
 
-    /// mac: the list's texture epoch (`MACBOX_TABLE_MEMO`).
+    /// mac: the list's texture epoch (`PALMERA_TABLE_MEMO`).
     pub(crate) fn epoch(&self) -> u64 {
         self.epoch.load(Ordering::Relaxed)
     }
@@ -3648,15 +3648,15 @@ impl HostList {
     /// After the title's buffer/UAV barrier, widen the shadow ranges written
     /// before it so later SRVs in this submission see the UAV output.
     pub(crate) fn sync_widened(&self) {
-        // mac: `MACBOX_WIDENED_IN_PLACE=1`, without copying the history
-        // (on the list's `MACBOX_AB` side, the same from reset to close).
+        // mac: `PALMERA_WIDENED_IN_PLACE=1`, without copying the history
+        // (on the list's `PALMERA_AB` side, the same from reset to close).
         if crate::mac_switches::widened_in_place_at(self.ab()) {
             return self.sync_widened_in_place();
         }
         let mut pending = self.widened_pending.lock().unwrap_or_else(|e| e.into_inner());
         let events = std::mem::take(&mut *pending);
         let mut expanded = Vec::new();
-        // mac: with `MACBOX_CENSUS_FAST=1` a heap's ranges once a barrier,
+        // mac: with `PALMERA_CENSUS_FAST=1` a heap's ranges once a barrier,
         // where its last draw stood (`crate::census_fast::last_of_each`):
         // every draw of a heap before the barrier stands for the same ranges,
         // and of equal writes only the last decides what a widened view gets.
@@ -3671,7 +3671,7 @@ impl HostList {
                 WidenedEvent::Write(write) => expanded.push(WidenedEvent::Write(write)),
                 WidenedEvent::Heap(_) if last.as_ref().is_some_and(|last| !last[k]) => {}
                 WidenedEvent::Heap(heap) => {
-                    // mac: the kept answer with `MACBOX_CENSUS_FAST=1`.
+                    // mac: the kept answer with `PALMERA_CENSUS_FAST=1`.
                     if let Some(writes) = crate::bindless::unordered_writes(&heap) {
                         expanded.extend(writes.iter().cloned().map(WidenedEvent::Write));
                         continue;
@@ -3755,7 +3755,7 @@ impl HostList {
     /// Returns widened buffers to common so the CPU can refresh them before
     /// the next submission.
     fn widen_close(&self) {
-        // mac: with `MACBOX_WIDENED_IN_PLACE=1` the buffers keep their room
+        // mac: with `PALMERA_WIDENED_IN_PLACE=1` the buffers keep their room
         // for the list's next use, but not a peak's.
         if crate::mac_switches::widened_in_place_at(self.ab()) {
             self.empty_widened();
@@ -3999,14 +3999,14 @@ impl HostList {
 
     /// Whether a title copy into `[dst, dst + len)` recorded now changes
     /// what a command recorded in this list reads (always false without
-    /// `MACBOX_COPY_ORDER=split`): the title list is then cut before it
+    /// `PALMERA_COPY_ORDER=split`): the title list is then cut before it
     /// (`crate::list`).
     pub(crate) fn read_before(&self, dst: usize, len: usize) -> bool {
         self.deferred().reads.overlaps(dst, dst.saturating_add(len))
     }
 
     /// The title records a copy into `[dst, dst + len)` in this list
-    /// (noted with `MACBOX_COPY_ORDER=split`, for [`copy_order_parts`]).
+    /// (noted with `PALMERA_COPY_ORDER=split`, for [`copy_order_parts`]).
     pub(crate) fn title_copies(&self, dst: usize, len: usize) {
         if len > 0 && crate::mac_switches::copy_order_split_at(self.ab()).is_some() {
             self.deferred().copied.push((dst, len));
@@ -4020,7 +4020,7 @@ impl HostList {
     }
 
     /// Whether [`HostList::starts_after_copy`] was called since the reset
-    /// (also counted for `MACBOX_ALIAS_BUFFERS`'s frame line).
+    /// (also counted for `PALMERA_ALIAS_BUFFERS`'s frame line).
     pub(crate) fn after_copy(&self) -> bool {
         self.deferred().after_copy
     }
@@ -4094,7 +4094,7 @@ impl HostList {
         self.deferred().missed.push(Box::new(check));
     }
 
-    /// mac (prep115, `MACBOX_READ_MARKS=host`): a draw or dispatch whose
+    /// mac (prep115, `PALMERA_READ_MARKS=host`): a draw or dispatch whose
     /// shader leaves read marks to the host (`HostShader::host_reads`),
     /// with the user-data dwords `user` it binds: the slots those programs
     /// give are read by the list, for every submission of it
@@ -4106,7 +4106,7 @@ impl HostList {
         }
     }
 
-    /// mac (prep115, `MACBOX_READ_MARKS=host`): a draw or dispatch whose
+    /// mac (prep115, `PALMERA_READ_MARKS=host`): a draw or dispatch whose
     /// host read marks read title memory (root constant buffers, heap
     /// buffer views): worked out at each submission of the list, from the
     /// memory then ([`HostList::host_reads`]).
@@ -4331,7 +4331,7 @@ impl HostList {
     /// mac: the list's own budget word as it is now, if this recording
     /// zeroed and charged it (not one it shares with the list before it,
     /// which reads that one): read once the list has run
-    /// (`MACBOX_FLICKER_WATCH`).
+    /// (`PALMERA_FLICKER_WATCH`).
     fn budget_word(&self) -> Option<u32> {
         if self.budget_from.lock().unwrap_or_else(|e| e.into_inner()).is_some() || !self.deferred().budget_zeroed {
             return None;
@@ -4356,7 +4356,7 @@ impl HostList {
     /// indirect draw, whose refresh that list holds): noted like this
     /// list's own reads ([`HostList::defer_refresh`]), so that a title copy
     /// into them recorded here keeps its order with the draw
-    /// (`MACBOX_COPY_ORDER=split`).
+    /// (`PALMERA_COPY_ORDER=split`).
     pub(crate) fn note_hoisted_read(&self, address: usize, len: usize) {
         if crate::mac_switches::copy_order_split_at(self.ab()).is_some_and(|longest| len <= longest) {
             self.deferred().reads.insert(address, address.saturating_add(len), 0);
@@ -4543,7 +4543,7 @@ impl HostList {
         // mac: each step timed by kind from its start to the next one's
         // (`crate::serial_clocks`), log only.
         let mut clock = crate::serial_clocks::Steps::new();
-        // mac: the slot steps, counted; with `MACBOX_SLOT_STEPS` looked up
+        // mac: the slot steps, counted; with `PALMERA_SLOT_STEPS` looked up
         // a chunk at a time (`crate::slot_steps`), the old way with a gate.
         let mut slots = crate::slot_steps::Slots::new(gate.is_some());
         let mut last: Option<(std::time::Instant, crate::serial_clocks::Step)> = None;
@@ -4566,7 +4566,7 @@ impl HostList {
                     Step::Texture(..) => S::Texture,
                 }
             };
-            // mac (`MACBOX_SLOT_STEPS`): a slot or refresh step after one of
+            // mac (`PALMERA_SLOT_STEPS`): a slot or refresh step after one of
             // its kind reads no clock (it uses none but the kind's sum, the
             // same either way).
             let started = match last {
@@ -4598,7 +4598,7 @@ impl HostList {
                     Step::Memory(_) => C::StepMemoryUs,
                 },
             );
-            // mac (`MACBOX_RELAY_GPU_COPIES`): the GPU copies pending in this
+            // mac (`PALMERA_RELAY_GPU_COPIES`): the GPU copies pending in this
             // submission that a CPU step here meets are made on the CPU first.
             match step {
                 &Step::Copy(dst, src, len) | &Step::Move(dst, src, len) => {
@@ -4618,7 +4618,7 @@ impl HostList {
                         if batch.cut {
                             relay::split_copy(dst, src, len);
                         }
-                        // mac (`MACBOX_RELAY_GPU_COPIES`): one that would
+                        // mac (`PALMERA_RELAY_GPU_COPIES`): one that would
                         // wait for a flight goes to the GPU behind it.
                         on_gpu = batch.gpu_copies.take(dst, src, len, matches!(step, Step::Move(..)), batch.cut);
                         if !on_gpu {
@@ -4642,7 +4642,7 @@ impl HostList {
                     batch.in_title_copy = true;
                     batch.title_copied(dst, len);
                     batch.in_title_copy = false;
-                    // mac: `MACBOX_ALIAS_PHYSICAL=verify`: into view memory?
+                    // mac: `PALMERA_ALIAS_PHYSICAL=verify`: into view memory?
                     crate::alias_verify::title_copy(dst, len);
                     crate::alias::title_copy(dst, len, std::mem::take(&mut batch.cut));
                     if on_gpu {
@@ -4707,7 +4707,7 @@ impl HostList {
                     continue;
                 }
                 Step::GpuWrite(shadow, address, len, marked, _) => {
-                    // mac: `MACBOX_FLIGHTS_WITH=writes`: nothing in an
+                    // mac: `PALMERA_FLIGHTS_WITH=writes`: nothing in an
                     // aliased copy (no snapshot to fill; the range is noted
                     // at this submission's finish, `Host::finish`).
                     if shadow.is_aliased() && unwaited::flights::with_writes() {
@@ -4773,7 +4773,7 @@ pub(crate) fn take_copy_splits() -> u64 {
 }
 
 /// A queue's piece (`lists`, in the order they run) as the host
-/// submissions it is run in: one, unless `MACBOX_COPY_ORDER=split` and a
+/// submissions it is run in: one, unless `PALMERA_COPY_ORDER=split` and a
 /// title copy recorded in one of the lists changes a buffer range that a
 /// command of an earlier list reads, or a list is the part of a title list
 /// cut at such a copy (`crate::ranges::copy_order_splits`). The parts are
@@ -4795,11 +4795,11 @@ pub(crate) fn take_copy_splits() -> u64 {
 pub(crate) fn copy_order_parts(
     lists: Vec<std::sync::Arc<HostList>>,
 ) -> Vec<Vec<std::sync::Arc<HostList>>> {
-    // mac: with `MACBOX_AB` flipping the split (`crate::ab`), from what
+    // mac: with `PALMERA_AB` flipping the split (`crate::ab`), from what
     // each list noted on its own side: a list recorded without it noted
     // nothing, and is not split at.
     if lists.len() < 2
-        || (crate::mac_switches::copy_order_split().is_none() && !crate::ab::names("MACBOX_COPY_ORDER"))
+        || (crate::mac_switches::copy_order_split().is_none() && !crate::ab::names("PALMERA_COPY_ORDER"))
     {
         return vec![lists];
     }
@@ -4911,17 +4911,17 @@ struct Batch {
     /// The list being prepared starts after a copy-order cut and has not
     /// made a title copy yet (`crate::alias::title_copy`).
     cut: bool,
-    /// mac (`MACBOX_RELAY_GPU_COPIES`): title copies made on the GPU at the
+    /// mac (`PALMERA_RELAY_GPU_COPIES`): title copies made on the GPU at the
     /// front of the submission, kept until its landing.
     gpu_copies: relay::gpu_copies::Copies,
-    /// mac: macOS port (`MACBOX_FLUSH_OVERLAPPING=1`): a title
+    /// mac: macOS port (`PALMERA_FLUSH_OVERLAPPING=1`): a title
     /// copy not into memory shown twice flushes only the pending refreshes
     /// its window can change ([`Batch::title_copied`]).
     overlap_only: bool,
     /// mac: a title copy's step is running: its refresh batches count
     /// inside it ([`REFRESH_CLOCK`]).
     in_title_copy: bool,
-    /// mac (E2c of flights, `MACBOX_FLIGHTS_WITH=alias,uploads2`): asks for
+    /// mac (E2c of flights, `PALMERA_FLIGHTS_WITH=alias,uploads2`): asks for
     /// clean copies made while the submission left still runs and that its
     /// landing may tell, set aside ([`Batch::replay`]).
     stash: Stashed,
@@ -4943,7 +4943,7 @@ impl Drop for Stashed {
 /// For the frame line, since the last one: title copies (not into memory
 /// shown twice), those into memory shown twice; refreshes of copies made
 /// before title copies (copies, ranges, bytes, µs); copies' refreshes a
-/// title copy left queued (`MACBOX_FLUSH_OVERLAPPING`); refreshes made by
+/// title copy left queued (`PALMERA_FLUSH_OVERLAPPING`); refreshes made by
 /// every other flush (copies, ranges, bytes, µs).
 static FLUSHES: [std::sync::atomic::AtomicU64; 11] = [const { std::sync::atomic::AtomicU64::new(0) }; 11];
 
@@ -4960,7 +4960,7 @@ fn flush_line(frames: f64) -> String {
         at_us / 1e3,
         other_bytes / 1e6,
         other_us / 1e3,
-        if crate::mac_switches::flush_overlapping() { " (MACBOX_FLUSH_OVERLAPPING)" } else { "" }
+        if crate::mac_switches::flush_overlapping() { " (PALMERA_FLUSH_OVERLAPPING)" } else { "" }
     )
 }
 
@@ -4981,7 +4981,7 @@ static REFRESH_CLOCK: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::at
 fn refresh_clock_line(frames: f64, copies_ms: f64) -> String {
     let [outside, inside, thread] =
         REFRESH_CLOCK.each_ref().map(|n| n.swap(0, Ordering::Relaxed) as f64 / 1e3 / frames.max(1.0));
-    // mac: for the `MACBOX_NMT_COPIES` line (`crate::nmt_copies`).
+    // mac: for the `PALMERA_NMT_COPIES` line (`crate::nmt_copies`).
     crate::nmt_copies::clocked((copies_ms - thread + outside).max(0.0), thread);
     format!(
         "; copies by the clock: {:.1} ms on the submitting thread, {:.1} ms of it in refresh batches ({inside:.1} ms \
@@ -4991,12 +4991,12 @@ fn refresh_clock_line(frames: f64, copies_ms: f64) -> String {
     )
 }
 
-/// `MACBOX_SYNC_EPOCH` since the last frame line: ranges of copies with
+/// `PALMERA_SYNC_EPOCH` since the last frame line: ranges of copies with
 /// changed pages that were not current yet (asked), those of them left out
 /// because none of their pages changed, and the bytes those asked for.
 static EPOCH: [std::sync::atomic::AtomicU64; 3] = [const { std::sync::atomic::AtomicU64::new(0) }; 3];
 
-/// The frame line's part for `MACBOX_SYNC_EPOCH` (`frames` since the last
+/// The frame line's part for `PALMERA_SYNC_EPOCH` (`frames` since the last
 /// one), empty with the switch off.
 fn epoch_line(frames: f64) -> String {
     if !crate::mac_switches::sync_epoch(unwaited::flights::on) {
@@ -5026,7 +5026,7 @@ fn refresh(shadow: &crate::shadow::Shadow, address: usize, len: usize, early: bo
     })
 }
 
-/// mac (`MACBOX_PREP_FLUSH`, `crate::prep_cut`): a refresh flush's
+/// mac (`PALMERA_PREP_FLUSH`, `crate::prep_cut`): a refresh flush's
 /// refreshes `work` in two phases, into `results` as `Batch::flush_made`'s
 /// parallel form leaves them (per copy, per range: from, to, bytes copied,
 /// microseconds). First the takes of every range of a tracked copy with
@@ -5223,13 +5223,13 @@ impl Batch {
             }
             return;
         }
-        // From macOS port  (`MACBOX_SYNC_EPOCH=1`): a range no
+        // From macOS port  (`PALMERA_SYNC_EPOCH=1`): a range no
         // page of which the title wrote since the copy took it is left out,
         // decided here, where `clean` above decides for the whole copy.
         // The refresh it would get at the next flush copies the same
         // nothing: every step of the submission that writes title memory
         // flushes first (`title_copied`, `title_written`; with
-        // `MACBOX_FLUSH_OVERLAPPING` a title copy only what it can change,
+        // `PALMERA_FLUSH_OVERLAPPING` a title copy only what it can change,
         // and the rest reads the same bytes later), the submission
         // before has been finished and copied back (no flights), and its
         // pages stay in the changed set until a take, so what the title's
@@ -5295,7 +5295,7 @@ impl Batch {
         }
     }
 
-    /// macOS port (18f33b86, `MACBOX_FLUSH_OVERLAPPING`): before
+    /// macOS port (18f33b86, `PALMERA_FLUSH_OVERLAPPING`): before
     /// a title copy whose window (`touched`) is `[from, to)`, only the
     /// pending refresh ranges that reach into it are made. Disjoint ranges
     /// can wait even when they belong to the same host copy. Memory shown
@@ -5379,7 +5379,7 @@ impl Batch {
         let mut total = 0;
         #[cfg(feature = "diagnostics")]
         let mut counted = crate::copystat::hold();
-        // mac (`MACBOX_PREP_FLUSH`): in two phases (`crate::prep_cut`).
+        // mac (`PALMERA_PREP_FLUSH`): in two phases (`crate::prep_cut`).
         let two_phase = crate::prep_cut::flush() && !self.early;
         if two_phase
             || crate::shadow::parallel_copies_enabled()
@@ -5480,7 +5480,7 @@ impl Batch {
             if total > before {
                 self.copied.0 += 1;
                 self.copied.1 += total - before;
-                // mac: where the copied memory lies (`MACBOX_PHYSICAL_RUNS`).
+                // mac: where the copied memory lies (`PALMERA_PHYSICAL_RUNS`).
                 if crate::physical_runs::on() {
                     crate::physical_runs::refreshed(start as usize, len as usize, total - before, spent);
                 }
@@ -5489,7 +5489,7 @@ impl Batch {
         total
     }
 
-    /// At the end of the submission's preparing, with `MACBOX_ALIAS_BUFFERS`:
+    /// At the end of the submission's preparing, with `PALMERA_ALIAS_BUFFERS`:
     /// what it asked of aliased memory and copied into host copies, for the
     /// frame line.
     fn count_zero_copy(&mut self) {
@@ -5517,12 +5517,12 @@ impl Batch {
     /// done before its first GPU command, so it runs with the new ones
     /// (the title's TAA passes then work on a quarter of the screen,
     /// `internal notes`). The first 32 such copies of a run and those
-    /// of listed capture frames; `MACBOX_COPY_ORDER=0` turns it off. With
-    /// `MACBOX_COPY_ORDER=split` such a copy starts a submission of its
+    /// of listed capture frames; `PALMERA_COPY_ORDER=0` turns it off. With
+    /// `PALMERA_COPY_ORDER=split` such a copy starts a submission of its
     /// own, so a line here then names one the split did not see.
     ///
     /// Returns whether the copy is to be left out: with
-    /// `MACBOX_COPY_ORDER=keep`, an experiment, when all it writes is one
+    /// `PALMERA_COPY_ORDER=keep`, an experiment, when all it writes is one
     /// such range. Then the commands before it run with the bytes the
     /// title gave them, and those after it too (wrongly: they wanted the
     /// new ones): it shows what the earlier ones do with their own bytes.
@@ -5531,10 +5531,10 @@ impl Batch {
         static LOGGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         // Off, or on and whether such a copy is left out.
         static MODE: OnceLock<Option<bool>> = OnceLock::new();
-        let Some(keep) = *MODE.get_or_init(|| match std::env::var("MACBOX_COPY_ORDER").as_deref() {
+        let Some(keep) = *MODE.get_or_init(|| match std::env::var("PALMERA_COPY_ORDER").as_deref() {
             Ok("0") => None,
             Ok("keep") => {
-                tracing::info!("MACBOX_COPY_ORDER=keep: a title copy that only changes a small range read earlier in its submission is not made (experiment)");
+                tracing::info!("PALMERA_COPY_ORDER=keep: a title copy that only changes a small range read earlier in its submission is not made (experiment)");
                 Some(true)
             }
             _ => Some(false),
@@ -5567,7 +5567,7 @@ impl Batch {
                 to - from,
                 floats(&old[..n]),
                 floats(&new[..n]),
-                if left_out { "left out (MACBOX_COPY_ORDER=keep)" } else { "they run with the new bytes" }
+                if left_out { "left out (PALMERA_COPY_ORDER=keep)" } else { "they run with the new bytes" }
             );
         }
         left_out
@@ -5649,7 +5649,7 @@ pub(crate) fn copy_mapped(dst: *mut u8, src: *const u8, len: usize, title_dst: b
     if len == 0 {
         return;
     }
-    // From staged-copy macbox-wide-copy.patch (`MACBOX_NMT_COPIES=wide`):
+    // From staged-copy palmera-wide-copy.patch (`PALMERA_NMT_COPIES=wide`):
     // a big copy into a host copy in pieces, on several threads; each piece
     // is copied (and its unmapped pages found) as the whole would be. Big
     // copies counted either way.
@@ -6127,7 +6127,7 @@ struct Presenter {
     compositor: Option<std::result::Result<crate::composite::Compositor, ()>>,
     /// The texture the blend pass writes.
     blended: Option<ID3D12Resource>,
-    /// mac (`MACBOX_LANDER=2`): the present lists sent ahead.
+    /// mac (`PALMERA_LANDER=2`): the present lists sent ahead.
     ahead: present_ahead::Ring,
 }
 
@@ -6203,7 +6203,7 @@ impl Meter {
             frames: self.frames,
             drawn: crate::draw::drawn(),
         };
-        // mac: at a `MACBOX_AB` flip (`crate::ab`) the frame line's window
+        // mac: at a `PALMERA_AB` flip (`crate::ab`) the frame line's window
         // ends, so that no line mixes the two sides.
         let flipped = crate::ab::take_flip();
         let caption_rates = self.caption_window.sample(next, Duration::from_secs(1));
@@ -6223,24 +6223,24 @@ impl Meter {
             let [back_ms, back_mb] = [0, 1].map(|i| {
                 COPY_BACK[i].swap(0, Ordering::Relaxed) as f64 / [1e3, 1e6][i] / report_frames
             });
-            // With `MACBOX_ALIAS_BUFFERS` only (else empty): the same frames'
+            // With `PALMERA_ALIAS_BUFFERS` only (else empty): the same frames'
             // zero-copy and copy paths.
             let zero_copy = crate::alias::frame_line(report_frames);
             // mac: the guard lock's waits and the protection calls, always.
             let guards = crate::watch::frame_line(report_frames);
-            // From macOS port : with `MACBOX_SYNC_EPOCH=1` only.
+            // From macOS port : with `PALMERA_SYNC_EPOCH=1` only.
             let epoch = epoch_line(report_frames);
             // mac: write snapshots and their copy-back compares, always
-            // (`MACBOX_SNAPSHOT_SPANS`, macOS port).
+            // (`PALMERA_SNAPSHOT_SPANS`, macOS port).
             let snapshots = crate::shadow::snapshot_line(report_frames);
-            // mac: where the refreshes were made (`MACBOX_FLUSH_OVERLAPPING`,
+            // mac: where the refreshes were made (`PALMERA_FLUSH_OVERLAPPING`,
             // macOS port), always.
             let flushes = flush_line(report_frames);
             // mac: the copies' wall time against their thread time, always.
             let refresh_clock = refresh_clock_line(report_frames, copy_ms);
             // mac: what the marked pages' copy-back compared and wrote, always.
             let marked = crate::shadow::marked_back_line(report_frames);
-            // mac: the queues' pieces, joined or not (`MACBOX_COALESCE_PIECES`,
+            // mac: the queues' pieces, joined or not (`PALMERA_COALESCE_PIECES`,
             // macOS port), always.
             let pieces = joined::frame_line(report_frames);
             let dropped = crate::draw::take_dropped() as f64 / report_frames;
@@ -6276,45 +6276,45 @@ impl Meter {
             unwaited::log(report_frames);
             // mac: the serial path's parts and waits, always.
             crate::serial_clocks::log(report_frames);
-            // mac: `MACBOX_LANDER` (nothing without it).
+            // mac: `PALMERA_LANDER` (nothing without it).
             lander::log(report_frames);
-            // mac: `MACBOX_WAIT_PROBE` and `MACBOX_MEMORY_KINDS` (nothing without them).
+            // mac: `PALMERA_WAIT_PROBE` and `PALMERA_MEMORY_KINDS` (nothing without them).
             crate::wait_probe::log(report_frames);
             crate::memory_kinds::log(report_frames);
-            // mac: `MACBOX_WHOLE_CHANGED` (nothing without it).
+            // mac: `PALMERA_WHOLE_CHANGED` (nothing without it).
             crate::whole_changed::log(report_frames);
             crate::hot_pages::log(report_frames);
-            // mac: the slot steps, counted (`MACBOX_SLOT_STEPS`), always.
+            // mac: the slot steps, counted (`PALMERA_SLOT_STEPS`), always.
             crate::slot_steps::log(report_frames);
-            // mac: the copies, thread and wall time (`MACBOX_NMT_COPIES`), always.
+            // mac: the copies, thread and wall time (`PALMERA_NMT_COPIES`), always.
             crate::nmt_copies::log(report_frames, copy_ms, copy_mb);
             // mac: the texture refreshes and the eviction pass split
-            // (`MACBOX_NMT_TEX`, nothing without it).
+            // (`PALMERA_NMT_TEX`, nothing without it).
             crate::nmt_tex::log(report_frames, texture_ms, texture_mb);
-            // mac: guarded pages and write faults (`MACBOX_NMT_PAGES`; nothing without it).
+            // mac: guarded pages and write faults (`PALMERA_NMT_PAGES`; nothing without it).
             crate::nmt_pages::log(report_frames);
-            // mac: `MACBOX_PREP_FLUSH`, `_NULLS`, `_GATHER` (nothing without them).
+            // mac: `PALMERA_PREP_FLUSH`, `_NULLS`, `_GATHER` (nothing without them).
             crate::prep_cut::log(report_frames);
-            // mac: `MACBOX_DISPATCH_BATCH` (nothing without it).
+            // mac: `PALMERA_DISPATCH_BATCH` (nothing without it).
             crate::indirect::dispatch_batch::log(report_frames);
             crate::texback::log(report_frames);
             crate::physical_runs::log(report_frames);
             // mac: widened views and their barrier history copies.
             crate::widened::log(report_frames);
-            // mac: the heap locks' waits (`MACBOX_HEAP_LOCKS`).
+            // mac: the heap locks' waits (`PALMERA_HEAP_LOCKS`).
             crate::descriptor::slots::log(report_frames);
-            // mac: `MACBOX_PLACED_AT_ONCE=read`'s counts.
+            // mac: `PALMERA_PLACED_AT_ONCE=read`'s counts.
             crate::placed_read::log(report_frames);
-            // mac: the view table and its lock (`MACBOX_VIEW_INLINE`), always.
+            // mac: the view table and its lock (`PALMERA_VIEW_INLINE`), always.
             crate::descriptor::log_views(report_frames);
-            // mac: `MACBOX_TABLE_MEMO` (macOS port), with it only.
+            // mac: `PALMERA_TABLE_MEMO` (macOS port), with it only.
             crate::draw::table_memo::log(report_frames);
             crate::bindless::log_held(report_frames);
             crate::descriptor::pool::log(report_frames);
-            // mac: `MACBOX_HEAP_SYNC_FAST`'s passes, with it or its A/B only.
+            // mac: `PALMERA_HEAP_SYNC_FAST`'s passes, with it or its A/B only.
             crate::descriptor::host::sync_fast::log(report_frames);
             crate::descriptor::reports::log(report_frames);
-            // mac: `MACBOX_MASK_COUNT=1`'s line, with it only.
+            // mac: `PALMERA_MASK_COUNT=1`'s line, with it only.
             crate::mask_count::log(report_frames);
             let (textures, bytes, used, shared, saved, replaced) = crate::resource::texture_counts();
             let (heaps, heap_used, heap_free) = crate::placement::stats();
@@ -6417,7 +6417,7 @@ impl Meter {
         *PENDING.lock().unwrap_or_else(|e| e.into_inner()) = Some((hwnd.0 as usize, text));
         SETTER.call_once(|| {
             let _ = std::thread::Builder::new()
-                .name("macbox-caption".into())
+                .name("palmera-caption".into())
                 .spawn(|| {
                     loop {
                         let next = PENDING.lock().unwrap_or_else(|e| e.into_inner()).take();
@@ -6438,7 +6438,7 @@ impl Host {
     /// Shows `texture`, which is in `state` (a host state) and stays in it,
     /// as frame `frame` (saved if captures are on), with `overlay` (a
     /// texture and its host state, which it keeps) blended over it when
-    /// `MACBOX_PRESENT_COMPOSITE=1`. `None` if nothing was shown; else, in
+    /// `PALMERA_PRESENT_COMPOSITE=1`. `None` if nothing was shown; else, in
     /// diagnostics builds, whether the frame was black.
     pub(crate) fn present(
         &self,
@@ -6476,7 +6476,7 @@ impl Host {
         let queue = self.queue();
         let mut shown = None;
         if presenter.as_ref().is_some_and(|p| p.queue != queue) {
-            // mac (`MACBOX_LANDER=2`): its copies in the air first.
+            // mac (`PALMERA_LANDER=2`): its copies in the air first.
             if let Some(p) = presenter.as_ref() {
                 p.ahead.drain();
             }
@@ -6551,7 +6551,7 @@ impl Host {
         // to the title texture's own above, so the buffers are resized to match
         // before the direct copy.
         if (p.width, p.height, p.format) != (width, height, format) {
-            // mac (`MACBOX_LANDER=2`): with nothing in the air.
+            // mac (`PALMERA_LANDER=2`): with nothing in the air.
             present_ahead::settle_late(present_ahead::S_RESIZE);
             p.ahead.drain();
             let resized = retry.attempt(Instant::now(), || {
@@ -6581,7 +6581,7 @@ impl Host {
             let Ok(back) = p.swap_chain.GetBuffer::<ID3D12Resource>(index) else {
                 return None;
             };
-            // mac (`MACBOX_LANDER=2`; from staged-copy
+            // mac (`PALMERA_LANDER=2`; from staged-copy
             // `late_free_present`): the copy (and the blend pass, its views
             // in the list's own heap) goes behind the flights on the GPU, not
             // waited for, unless something at this present reads what they
@@ -6694,7 +6694,7 @@ impl Host {
     ) -> Result<Presenter, (&'static str, windows::core::Error)> {
         let hwnd = match shown.or_else(title_window) {
             Some(hwnd) => hwnd,
-            None if std::env::var("MACBOX_WINDOW_SECONDARY").is_ok_and(|v| {
+            None if std::env::var("PALMERA_WINDOW_SECONDARY").is_ok_and(|v| {
                 v == "1"
                     || v.split_once(',').is_some_and(|(x, y)| {
                         x.trim().parse::<i32>().is_ok() && y.trim().parse::<i32>().is_ok()
@@ -6805,7 +6805,7 @@ pub(crate) fn legal_for(flags: u32, state: u32) -> u32 {
 }
 
 impl Host {
-    /// Diagnostics, `MACBOX_COPIES_IN_VIDEO_MEMORY`: [`Host::shared_buffer`]s
+    /// Diagnostics, `PALMERA_COPIES_IN_VIDEO_MEMORY`: [`Host::shared_buffer`]s
     /// (host copies of title memory among them) in video memory the CPU maps
     /// (a GPU upload heap, where the host has one), to measure how much of
     /// the GPU's time is shaders reading the copies over the bus. CPU reads
@@ -6814,7 +6814,7 @@ impl Host {
     fn copies_in_video_memory(&self) -> bool {
         static ON: OnceLock<bool> = OnceLock::new();
         *ON.get_or_init(|| {
-            if !crate::switch::on("MACBOX_COPIES_IN_VIDEO_MEMORY") {
+            if !crate::switch::on("PALMERA_COPIES_IN_VIDEO_MEMORY") {
                 return false;
             }
             let mut options = D3D12_FEATURE_DATA_D3D12_OPTIONS16::default();
@@ -6902,7 +6902,7 @@ static RETIRED: Mutex<Vec<ID3D12Resource>> = Mutex::new(Vec::new());
 /// views.
 pub(crate) fn retire(resource: ID3D12Resource) {
     // mac: taken as before; counted, and tried again first, with
-    // `MACBOX_HEAP_LOCKS` (`crate::descriptor::slots`).
+    // `PALMERA_HEAP_LOCKS` (`crate::descriptor::slots`).
     crate::descriptor::slots::locked(&RETIRED, crate::descriptor::slots::RETIRED).push(resource);
 }
 
@@ -6933,14 +6933,14 @@ fn release_later(what: Box<dyn std::any::Any + Send>) {
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn std::any::Any + Send>>();
         // Without the thread the receiver is gone: sends fail and drop here.
         let _ = std::thread::Builder::new()
-            .name("macbox-release".into())
+            .name("palmera-release".into())
             .spawn(move || rx.into_iter().for_each(drop));
         tx
     });
     let _ = release.send(what);
 }
 
-/// Diagnostics: a noted command running a shader `MACBOX_TRACE_SHADERS`
+/// Diagnostics: a noted command running a shader `PALMERA_TRACE_SHADERS`
 /// names (hashes, comma-separated) is logged with what it binds: all of
 /// them in listed capture frames, the first 500 elsewhere.
 #[cfg(feature = "diagnostics")]
@@ -6954,25 +6954,25 @@ fn traced(what: &str) {
     }
 }
 
-/// The shader hashes `MACBOX_TRACE_SHADERS` lists (comma-separated;
+/// The shader hashes `PALMERA_TRACE_SHADERS` lists (comma-separated;
 /// diagnostics).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn traced_shaders() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        let v = std::env::var("MACBOX_TRACE_SHADERS").unwrap_or_default();
+        let v = std::env::var("PALMERA_TRACE_SHADERS").unwrap_or_default();
         v.split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect()
     })
 }
 
-/// The shader hashes `MACBOX_TRACE_READS` lists (comma-separated;
+/// The shader hashes `PALMERA_TRACE_READS` lists (comma-separated;
 /// diagnostics): in listed capture frames, what a pipeline with one of
 /// them reads is logged (`crate::draw`).
 #[cfg(feature = "diagnostics")]
 pub(crate) fn traced_reads() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        let v = std::env::var("MACBOX_TRACE_READS").unwrap_or_default();
+        let v = std::env::var("PALMERA_TRACE_READS").unwrap_or_default();
         v.split(',').map(str::trim).filter(|h| !h.is_empty()).map(str::to_owned).collect()
     })
 }
@@ -6983,7 +6983,7 @@ pub(crate) fn is_traced(what: &str) -> bool {
     traced_shaders().iter().any(|h| what.contains(h.as_str()))
 }
 
-/// Diagnostics, `MACBOX_GPU_TIMING`: every command of the list during
+/// Diagnostics, `PALMERA_GPU_TIMING`: every command of the list during
 /// whose run (each list alone) the device was found removed.
 fn removed_during(runs: &[&HostList], list: Option<usize>) -> String {
     #[cfg(feature = "diagnostics")]
@@ -7001,7 +7001,7 @@ fn removed_during(runs: &[&HostList], list: Option<usize>) -> String {
 
 /// For adapters without device-removed data (the software one): the last
 /// commands each list of the failed submission noted (diagnostics, with
-/// `MACBOX_D3D12_DRED`).
+/// `PALMERA_D3D12_DRED`).
 fn last_notes(runs: &[&HostList]) -> String {
     #[cfg(feature = "diagnostics")]
     {
@@ -7115,7 +7115,7 @@ pub(crate) fn uav_barrier() -> D3D12_RESOURCE_BARRIER {
 pub(crate) fn window(width: u32, height: u32) -> windows::core::Result<HWND> {
     let (sender, receiver) = std::sync::mpsc::channel();
     std::thread::Builder::new()
-        .name("macbox-window".into())
+        .name("palmera-window".into())
         .spawn(move || {
             let made = make_window(width, height);
             let ok = made.is_ok();
@@ -7142,7 +7142,7 @@ extern "system" fn window_proc(
 }
 
 fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
-    const CLASS: PCWSTR = w!("MacBox");
+    const CLASS: PCWSTR = w!("Palmera");
     // SAFETY: registers our class once and creates a window of it.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -7165,7 +7165,7 @@ fn make_window(width: u32, height: u32) -> windows::core::Result<HWND> {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
-            w!("MacBox"),
+            w!("Palmera"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
@@ -7337,7 +7337,7 @@ mod batch {
         done(pb, Some(b));
     }
 
-    /// macOS port (`MACBOX_FLUSH_OVERLAPPING`): the same, with
+    /// macOS port (`PALMERA_FLUSH_OVERLAPPING`): the same, with
     /// only overlapping refreshes made before a title copy: the disjoint
     /// copy's refresh waits for the submission's flush, once.
     #[test]
@@ -7637,7 +7637,7 @@ mod batch {
 
 #[cfg(test)]
 mod withholding {
-    /// mac: `MACBOX_WITHHELD_COPIES=1` with `MACBOX_ALIAS_BUFFERS=1` (under
+    /// mac: `PALMERA_WITHHELD_COPIES=1` with `PALMERA_ALIAS_BUFFERS=1` (under
     /// Wine on Rosetta; else skipped): a dispatch's write by a program using
     /// title memory whose list missed, through a root UAV into a title buffer
     /// in an aliased region, lands once (the alias is title memory) and
@@ -7656,7 +7656,7 @@ mod withholding {
         if crate::mac_switches::withheld_copies() != crate::mac_switches::WithheldCopies::Evidence
             || !crate::alias::enabled()
         {
-            eprintln!("skipped: needs MACBOX_WITHHELD_COPIES=1 and MACBOX_ALIAS_BUFFERS=1 under Wine");
+            eprintln!("skipped: needs PALMERA_WITHHELD_COPIES=1 and PALMERA_ALIAS_BUFFERS=1 under Wine");
             return;
         }
         let Some(host) = super::host() else {

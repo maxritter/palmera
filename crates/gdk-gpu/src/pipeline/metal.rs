@@ -1,4 +1,4 @@
-//! mac: a title pipeline as a Metal pipeline (`MACBOX_GPU=metal`).
+//! mac: a title pipeline as a Metal pipeline (`PALMERA_GPU=metal`).
 //!
 //! The same stages and root signature as the D3D12 path (`super::layout`);
 //! each stage's part of the root signature goes into that stage's DXIL

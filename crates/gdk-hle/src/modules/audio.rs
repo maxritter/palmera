@@ -754,13 +754,13 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
     true
 }
 
-/// `MACBOX_XMA_DUMP=<dir>`: saves the context words (`<n>-<index>.ctx`)
+/// `PALMERA_XMA_DUMP=<dir>`: saves the context words (`<n>-<index>.ctx`)
 /// and input buffer 0 (`.xma`) of the first 32 voices enabled, to test
 /// the decoder on a title's streams outside the title.
 #[cfg(feature = "diagnostics")]
 fn dump_input(index: u32, context: Context) {
     static COUNT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    let Some(dir) = std::env::var_os("MACBOX_XMA_DUMP") else {
+    let Some(dir) = std::env::var_os("PALMERA_XMA_DUMP") else {
         return;
     };
     let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -795,7 +795,7 @@ fn wake_decoder() {
     DECODER
         .get_or_init(|| {
             std::thread::Builder::new()
-                .name("macbox XMA decoder".into())
+                .name("palmera XMA decoder".into())
                 .spawn(|| {
                     #[cfg(windows)]
                     super::apu::promote_audio_thread("xma-decoder");

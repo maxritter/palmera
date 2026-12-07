@@ -1,4 +1,4 @@
-//! mac: macOS port e678253e (`MACBOX_COALESCE_PIECES=1`):
+//! mac: macOS port e678253e (`PALMERA_COALESCE_PIECES=1`):
 //! the host's side of pieces joined across queues (`crate::hold::joined`).
 //! What a list's bottom-of-pipe writes leave where a wait reads, what it
 //! does on the CPU, the barrier lists put before a segment that joined
@@ -140,7 +140,7 @@ pub(crate) fn count_run(submissions: usize, barriers: usize) {
 }
 
 /// The frame line's part for the queues' pieces (`frames` since the last
-/// one), always: with `MACBOX_COALESCE_PIECES=1` also what joining did.
+/// one), always: with `PALMERA_COALESCE_PIECES=1` also what joining did.
 pub(super) fn frame_line(frames: f64) -> String {
     let [pieces, segments, crossed, met, fences, splits, barriers, submissions] =
         JOINED.each_ref().map(|n| n.swap(0, Relaxed) as f64 / frames.max(1.0));
@@ -149,7 +149,7 @@ pub(super) fn frame_line(frames: f64) -> String {
     );
     if crate::hold::joined::on() {
         line += &format!(
-            " (MACBOX_COALESCE_PIECES: {crossed:.1} segments joined another queue's piece, {met:.1} waits met by the \
+            " (PALMERA_COALESCE_PIECES: {crossed:.1} segments joined another queue's piece, {met:.1} waits met by the \
              piece's writes and {fences:.1} fence waits by its Signals, {barriers:.1} barriers; {splits:.1} pieces \
              given early for the order of their CPU work or the cap of {})",
             crate::hold::joined::cap()
@@ -216,7 +216,7 @@ mod tests {
             return;
         }
         let parts = super::copy_order_parts(lists.iter().cloned().zip([true, true, false]).collect());
-        // Without `MACBOX_COPY_ORDER=split` in the test, one part: its first
+        // Without `PALMERA_COPY_ORDER=split` in the test, one part: its first
         // list has no barrier before it.
         assert_eq!(parts.len(), 1);
         assert_eq!(parts[0].1, [false, true, false]);

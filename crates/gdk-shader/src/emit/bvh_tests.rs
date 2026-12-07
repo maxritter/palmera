@@ -830,7 +830,7 @@ fn missed(ty: u32) -> [u32; 4] {
     }
 }
 
-/// With `Mac::bvh_miss` (`MACBOX_BVH_MISS`) every node misses, whatever
+/// With `Mac::bvh_miss` (`PALMERA_BVH_MISS`) every node misses, whatever
 /// it holds, in both pointer widths and from title memory.
 #[test]
 fn with_bvh_miss_every_node_misses_on_the_gpu() {

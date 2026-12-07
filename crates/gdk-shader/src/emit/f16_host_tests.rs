@@ -1,4 +1,4 @@
-//! `MACBOX_F16_HOST=1` (`lower::host16`, `Mac::f16_host`): 16-bit float
+//! `PALMERA_F16_HOST=1` (`lower::host16`, `Mac::f16_host`): 16-bit float
 //! results through the host's conversion, the fused `v_fma_f16` through an
 //! f32 multiply-add.
 //!
@@ -670,7 +670,7 @@ fn mac(f16_host: bool) -> Mac {
 /// Whether this test run forces the switch on everywhere (`host16::forced`):
 /// then "off" cannot be had and the comparisons are skipped.
 fn forced() -> bool {
-    std::env::var("MACBOX_F16_HOST").is_ok_and(|v| v == "1")
+    std::env::var("PALMERA_F16_HOST").is_ok_and(|v| v == "1")
 }
 
 /// The f16 operations the title's matrix multiplies use, and the others
@@ -680,7 +680,7 @@ fn forced() -> bool {
 #[test]
 fn the_switch_narrows_through_the_hosts_conversion() {
     if forced() {
-        eprintln!("MACBOX_F16_HOST=1 forces the switch: skipped");
+        eprintln!("PALMERA_F16_HOST=1 forces the switch: skipped");
         return;
     }
     let (v1, v2, v3) = (v(1), v(2), v(3));

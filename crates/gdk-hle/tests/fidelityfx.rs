@@ -1,7 +1,7 @@
 //! The host's FidelityFX through our entry points, called as a console
 //! title calls the console's: the title's descriptions, console objects,
 //! one upscaling of a flat colour, the output read back. Needs the PC build
-//! (`MACBOX_FIDELITYFX_DIR`) and a host GPU; skipped without them.
+//! (`PALMERA_FIDELITYFX_DIR`) and a host GPU; skipped without them.
 #![cfg(windows)]
 
 use std::ffi::c_void;
@@ -157,8 +157,8 @@ fn half(bits: u16) -> f32 {
 
 #[test]
 fn the_titles_upscaler_runs_on_the_host() {
-    let Some(dir) = std::env::var_os("MACBOX_FIDELITYFX_DIR") else {
-        eprintln!("MACBOX_FIDELITYFX_DIR not set; skipped");
+    let Some(dir) = std::env::var_os("PALMERA_FIDELITYFX_DIR") else {
+        eprintln!("PALMERA_FIDELITYFX_DIR not set; skipped");
         return;
     };
     // The debug layer, before anything makes the host device: it checks

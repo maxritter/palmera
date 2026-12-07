@@ -1,5 +1,5 @@
 //! mac: the clamps of a run of indirect dispatches as one dispatch of ours
-//! in the title's own host list (`MACBOX_DISPATCH_BATCH=1`, off by
+//! in the title's own host list (`PALMERA_DISPATCH_BATCH=1`, off by
 //! default). From upstream's staged-copy (`indirect/dispatch_batch.rs`,
 //! itself adapted from upstream/AMD backend 037596241 and 8d6b1a6c7);
 //! Credit: upstream (IR cleanup). Here it runs this line's batch program
@@ -22,7 +22,7 @@
 //! The later dispatches of the run only add their entry to that table
 //! while the list is still being recorded (the GPU reads it when the list
 //! runs) and read their clamped record from their own slot: nothing of ours
-//! comes between them. The same cut as `MACBOX_DISPATCH_CLAMPS`
+//! comes between them. The same cut as `PALMERA_DISPATCH_CLAMPS`
 //! (`crate::list`), without cutting the title list: a run ends at the
 //! title's next barrier, pipeline sync, copy, clear or immediate write, or
 //! at a clamp recorded in the list itself ([`HostList::orders`]). By
@@ -150,7 +150,7 @@ unsafe fn fill(table: usize, i: u64, (slot, offset): (u32, u32), stride: u32, to
 
 /// The clamped record of an indirect dispatch of one record and no count,
 /// at host address `gpu` in the buffer that starts at `base`, with
-/// `MACBOX_DISPATCH_BATCH`: in the open batch of `list` if the run goes
+/// `PALMERA_DISPATCH_BATCH`: in the open batch of `list` if the run goes
 /// on, else in a new batch recorded here. The buffer, the record's offset
 /// in it, and whether a batch was recorded (then our pipeline and root
 /// signature are bound: the caller binds the title's again). `None`: clamp
@@ -288,7 +288,7 @@ pub(crate) fn log(frames: f64) {
         return;
     }
     tracing::info!(
-        "dispatch clamps in batches (MACBOX_DISPATCH_BATCH): {:.1} batches/frame for {:.1} indirect dispatches ({:.1} a batch)",
+        "dispatch clamps in batches (PALMERA_DISPATCH_BATCH): {:.1} batches/frame for {:.1} indirect dispatches ({:.1} a batch)",
         opened as f64 / frames,
         (opened + joined) as f64 / frames,
         (opened + joined) as f64 / opened as f64,

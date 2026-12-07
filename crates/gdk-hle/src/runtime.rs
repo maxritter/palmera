@@ -233,8 +233,8 @@ pub fn use_console_timers() {
     };
     // Also opt out of OS efficiency mode (reduced clocks / slow cores when
     // unfocused). A console has uniform cores and no such mode.
-    // `MACBOX_EFFICIENCY_MODE=1` leaves the host its default choice.
-    let execution = if std::env::var_os("MACBOX_EFFICIENCY_MODE").is_some_and(|v| v == "1") {
+    // `PALMERA_EFFICIENCY_MODE=1` leaves the host its default choice.
+    let execution = if std::env::var_os("PALMERA_EFFICIENCY_MODE").is_some_and(|v| v == "1") {
         0
     } else {
         PROCESS_POWER_THROTTLING_EXECUTION_SPEED
@@ -259,20 +259,20 @@ pub fn use_console_timers() {
 
 /// Raises the process priority class above normal so low-priority title
 /// streaming and audio workers are not starved by background host work.
-/// `MACBOX_PROCESS_PRIORITY=normal` (or `0`) keeps the inherited priority.
+/// `PALMERA_PROCESS_PRIORITY=normal` (or `0`) keeps the inherited priority.
 #[cfg(windows)]
 fn ahead_of_other_programs() {
     use windows_sys::Win32::System::Threading::{
         ABOVE_NORMAL_PRIORITY_CLASS, GetCurrentProcess, SetPriorityClass,
     };
-    if std::env::var_os("MACBOX_PROCESS_PRIORITY").is_some_and(|v| v == "normal" || v == "0") {
+    if std::env::var_os("PALMERA_PROCESS_PRIORITY").is_some_and(|v| v == "normal" || v == "0") {
         return;
     }
     // SAFETY: a plain process setting.
     let set = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } != 0;
     tracing::info!(
         set,
-        "process runs above normal priority (MACBOX_PROCESS_PRIORITY=normal: not)"
+        "process runs above normal priority (PALMERA_PROCESS_PRIORITY=normal: not)"
     );
 }
 

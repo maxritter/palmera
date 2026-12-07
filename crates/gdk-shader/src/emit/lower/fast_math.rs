@@ -1,5 +1,5 @@
 //! Exact shortcuts in the float lowering ([`Mac::fast_math`],
-//! `emit::Options::fast_math`, `MACBOX_FAST_MATH=1`). After staged-copy's
+//! `emit::Options::fast_math`, `PALMERA_FAST_MATH=1`). After staged-copy's
 //! `FAST_MATH` (upstream, `fork/gdk-shader-speed.patch`: `max_min` and
 //! `legacy_mul`), adapted to this line's float mode.
 //!
@@ -42,7 +42,7 @@
 //! # Values known flushed
 //!
 //! Mac ([`Mac::fast_flush`], `emit::Options::fast_flush`,
-//! `MACBOX_FAST_FLUSH=1`; this line's, in the same spirit). The flush
+//! `PALMERA_FAST_FLUSH=1`; this line's, in the same spirit). The flush
 //! ([`Lower::ftz`]: five instructions on the bits) is the identity on a
 //! value that is no denormal, and some values the lowering makes cannot
 //! be one ([`Known::flushed`]):

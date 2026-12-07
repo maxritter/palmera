@@ -2,13 +2,13 @@
 //! the host copies of title memory that no view or list asked for lately,
 //! and a line every 5 s of what went.
 //!
-//! `MACBOX_RELEASE_COPIES` (upstream it is on unless `0`; on this line it
+//! `PALMERA_RELEASE_COPIES` (upstream it is on unless `0`; on this line it
 //! is off unless set, so that a run with it is a clean A/B):
 //!
 //! - unset or `0`: never.
 //! - `1` (or any value other than the two below, as upstream): while less
-//!   than `MACBOX_RAM_LOW` (0.10) of the computer's memory is free as Wine
-//!   counts it, until `MACBOX_RAM_FREE` (0.15) is, together with the host
+//!   than `PALMERA_RAM_LOW` (0.10) of the computer's memory is free as Wine
+//!   counts it, until `PALMERA_RAM_FREE` (0.15) is, together with the host
 //!   textures (`crate::resource::evict_unused`). Wine counts free plus
 //!   inactive pages (`host_statistics64`, `free_count + inactive_count`,
 //!   `ntdll/unix/system.c`; `GlobalMemoryStatusEx` keeps it for a second).
@@ -35,7 +35,7 @@
 
 const GB: f64 = (1u64 << 30) as f64;
 
-/// The `low` mark of `MACBOX_RELEASE_COPIES=host`, in GB. In heavy test scenes on
+/// The `low` mark of `PALMERA_RELEASE_COPIES=host`, in GB. In heavy test scenes on
 /// the 48 GB M4 Pro, macOS's count fell from 68 % to 28-30 % (13-14 GB)
 /// while the title loaded and stayed there, so 15 GB acts once loading is
 /// done and on through the run.
@@ -55,7 +55,7 @@ pub(crate) enum Mode {
     Host { low: u64, free: u64 },
 }
 
-/// The mode for a value of `MACBOX_RELEASE_COPIES`. A mark that is not a
+/// The mode for a value of `PALMERA_RELEASE_COPIES`. A mark that is not a
 /// number of GB from 0 to [`HOST_MOST_GB`] is left out; `free` is never
 /// under `low`.
 pub(crate) fn mode_from(value: Option<&str>) -> Mode {
@@ -125,21 +125,21 @@ mod imp {
     use std::sync::{Mutex, OnceLock};
     use std::time::{Duration, Instant};
 
-    /// `MACBOX_RELEASE_COPIES`, read once and logged when set.
+    /// `PALMERA_RELEASE_COPIES`, read once and logged when set.
     pub(crate) fn mode() -> Mode {
         static MODE: OnceLock<Mode> = OnceLock::new();
         *MODE.get_or_init(|| {
-            let mode = mode_from(std::env::var("MACBOX_RELEASE_COPIES").ok().as_deref());
+            let mode = mode_from(std::env::var("PALMERA_RELEASE_COPIES").ok().as_deref());
             match mode {
                 Mode::Off => {}
                 Mode::Wine => tracing::info!(
-                    "MACBOX_RELEASE_COPIES: idle host copies of title memory are given up with the host textures, \
-                     while Wine counts less than MACBOX_RAM_LOW of the memory free (free + inactive pages)"
+                    "PALMERA_RELEASE_COPIES: idle host copies of title memory are given up with the host textures, \
+                     while Wine counts less than PALMERA_RAM_LOW of the memory free (free + inactive pages)"
                 ),
                 Mode::Host { low, free } => tracing::info!(
                     low_mb = low >> 20,
                     free_mb = free >> 20,
-                    "MACBOX_RELEASE_COPIES=host: idle host copies of title memory are given up while macOS counts \
+                    "PALMERA_RELEASE_COPIES=host: idle host copies of title memory are given up while macOS counts \
                      less than `low` available (kern.memorystatus_level), until `free` is; textures keep Wine's count"
                 ),
             }

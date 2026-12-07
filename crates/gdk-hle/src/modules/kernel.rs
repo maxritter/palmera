@@ -246,7 +246,7 @@ pub extern "C" fn exit(code: i32) -> ! {
     host::exit(code)
 }
 
-/// The title ends the process: a frame capture under way (`MACBOX_RECORD`,
+/// The title ends the process: a frame capture under way (`PALMERA_RECORD`,
 /// docs/replay.md) gets to write down what it is in the middle of.
 fn recorder_ending() {
     #[cfg(windows)]
@@ -377,7 +377,7 @@ const ERROR_MOD_NOT_FOUND: u32 = 126;
 /// held for good, and every thread that allocated or faulted waited on it
 /// (: a shader pipeline worker suspended inside a server call made from
 /// `NtQueryVolumeInformationFile`). Threads that start outside the title's
-/// images (MacBox's, Wine's, D3DMetal's) are reported as suspended
+/// images (Palmera's, Wine's, D3DMetal's) are reported as suspended
 /// without being stopped; the title cannot tell, as it never made them.
 pub extern "system" fn SuspendThread(thread: *mut c_void) -> u32 {
     host::suspend_thread(thread)

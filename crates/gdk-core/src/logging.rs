@@ -1,7 +1,7 @@
 //! One tracing setup for every binary.
 //!
-//! Filter with `MACBOX_LOG` (falls back to `RUST_LOG`), e.g.
-//! `MACBOX_LOG=gdk_loader=trace,info`. Debug and trace output exist
+//! Filter with `PALMERA_LOG` (falls back to `RUST_LOG`), e.g.
+//! `PALMERA_LOG=gdk_loader=trace,info`. Debug and trace output exist
 //! only in builds with the `diagnostics` feature; a plain release build
 //! logs info and above whatever the filter asks for.
 
@@ -18,7 +18,7 @@ const CAP: LevelFilter = if cfg!(feature = "diagnostics") {
 };
 
 pub fn init(default_level: &str) {
-    let filter = std::env::var("MACBOX_LOG")
+    let filter = std::env::var("PALMERA_LOG")
         .or_else(|_| std::env::var("RUST_LOG"))
         .ok()
         .and_then(|v| EnvFilter::try_new(v).ok())

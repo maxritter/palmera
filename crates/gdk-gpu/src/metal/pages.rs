@@ -1,4 +1,4 @@
-//! mac: the title-memory page table on Metal (`MACBOX_GPU=metal`), to the
+//! mac: the title-memory page table on Metal (`PALMERA_GPU=metal`), to the
 //! contract of `gdk_shader::emit` ("Title memory"): per 64 KiB page
 //! below 2^40, the resource-heap index of a pair of raw views (SRV, then
 //! UAV) of the memory holding the page, and the low dword of that memory's

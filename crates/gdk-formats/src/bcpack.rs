@@ -2406,13 +2406,13 @@ mod tests {
     }
 
     /// Compares with reference outputs made outside the repository:
-    /// `MACBOX_BCPACK_TABLES` (the table file) and `MACBOX_BCPACK_CASES`, a
+    /// `PALMERA_BCPACK_TABLES` (the table file) and `PALMERA_BCPACK_CASES`, a
     /// directory of `<name>.bc<n>` packed chunks with `<name>.out` beside them.
     #[test]
     #[ignore = "needs the format tables and reference chunks"]
     fn reference_chunks() {
-        let tables = std::env::var_os("MACBOX_BCPACK_TABLES").expect("MACBOX_BCPACK_TABLES");
-        let cases = std::env::var_os("MACBOX_BCPACK_CASES").expect("MACBOX_BCPACK_CASES");
+        let tables = std::env::var_os("PALMERA_BCPACK_TABLES").expect("PALMERA_BCPACK_TABLES");
+        let cases = std::env::var_os("PALMERA_BCPACK_CASES").expect("PALMERA_BCPACK_CASES");
         let t = Tables::parse(&std::fs::read(tables).unwrap()).unwrap();
         let mut n = 0;
         for entry in std::fs::read_dir(cases).unwrap() {

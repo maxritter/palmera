@@ -432,7 +432,7 @@ pub(crate) fn decode_store(code: &[u8], at: usize) -> Option<Store> {
 /// VEX prefix. Rosetta can fail these the same way when they fault
 /// partway . They are far more common than
 /// masked stores and the scan does not look for them, so only RVAs named
-/// in `MACBOX_PATCH_MASKED` are decoded this way. Under 5 bytes there is
+/// in `PALMERA_PATCH_MASKED` are decoded this way. Under 5 bytes there is
 /// no room for the jump, so those are left alone.
 #[cfg(any(windows, test))]
 pub(crate) fn decode_wide_move(code: &[u8], at: usize) -> Option<Store> {
@@ -703,7 +703,7 @@ pub fn patch(base: u64, info: &ImageInfo, file: &[u8], wanted: &Wanted) -> usize
     patched
 }
 
-/// What to patch, from `MACBOX_PATCH_MASKED`: its value (`all` or hex
+/// What to patch, from `PALMERA_PATCH_MASKED`: its value (`all` or hex
 /// RVAs, for [`wanted_from`]), nothing for `none`, and `all` when it is
 /// unset and `needed` (fault tracking under Rosetta).
 pub fn choice(value: Option<String>, needed: bool) -> Option<String> {
@@ -714,7 +714,7 @@ pub fn choice(value: Option<String>, needed: bool) -> Option<String> {
     }
 }
 
-/// The stores `MACBOX_PATCH_MASKED` asks to patch.
+/// The stores `PALMERA_PATCH_MASKED` asks to patch.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Wanted {
     /// Every masked store the scan finds.
@@ -731,7 +731,7 @@ impl Wanted {
     }
 }
 
-/// What `MACBOX_PATCH_MASKED` asks for: a comma list of `all` and hex
+/// What `PALMERA_PATCH_MASKED` asks for: a comma list of `all` and hex
 /// RVAs, such as `all,2000`. Nothing when unset.
 pub fn wanted_from(value: Option<&str>) -> Wanted {
     let mut wanted = Wanted::default();

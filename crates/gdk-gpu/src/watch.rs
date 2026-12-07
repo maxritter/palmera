@@ -54,14 +54,14 @@ use std::sync::{Arc, LazyLock, Mutex};
 /// ([`stores_need_patching`]). Earlier Rosetta also stops on a plain 32-byte
 /// `vmovups` across pages (macOS 26.6), and hung on an M1 with
 /// both switches on, so under Rosetta tracking stays off unless
-/// `MACBOX_FAULT_TRACKING=1` asks for it. Without tracking, copies take
+/// `PALMERA_FAULT_TRACKING=1` asks for it. Without tracking, copies take
 /// their memory whole every time, as they do for memory that is not the
 /// runtime's (tens of GB per world frame). `0` turns tracking off
 /// anywhere. Tests keep it on: their stores do not cross pages.
 pub fn fault_tracking() -> bool {
     static ON: LazyLock<bool> = LazyLock::new(|| {
         decide(
-            std::env::var("MACBOX_FAULT_TRACKING").ok().as_deref(),
+            std::env::var("PALMERA_FAULT_TRACKING").ok().as_deref(),
             cfg!(test) || !rosetta(),
         )
     });
@@ -114,8 +114,8 @@ pub(crate) const PAGE: usize = 64 << 10;
 /// The pages a tracker has not taken since they changed, what it saves of
 /// pages it armed, its bit in [`DIRTY`] (none: always taken as dirty),
 /// whether it is a host buffer copy's (the only trackers [`retake`] marks),
-/// and (mac, `MACBOX_HOT_OPEN`) how many of its takes in a row found each
-/// page changed; and (mac, `MACBOX_NMT_PAGES`) what kind of tracker it is.
+/// and (mac, `PALMERA_HOT_OPEN`) how many of its takes in a row found each
+/// page changed; and (mac, `PALMERA_NMT_PAGES`) what kind of tracker it is.
 struct Changed(
     Mutex<BTreeSet<usize>>,
     Mutex<Saved>,
@@ -283,13 +283,13 @@ struct Guards {
     /// with no question to the runtime (whose lock its page mappings hold
     /// for long).
     alias_of: BTreeMap<usize, Vec<usize>>,
-    /// From 64bitMango 131721b7 (`MACBOX_VETTED_PAGES=1`): pages found to be
+    /// From 64bitMango 131721b7 (`PALMERA_VETTED_PAGES=1`): pages found to be
     /// the runtime's GPU memory when they were last guarded, with the page
     /// their region was known to end before: guarded again after a write
     /// opened them, they are not asked about again. Forgotten when the
     /// runtime maps or unmaps them and when no tracker holds them any more.
     vetted: BTreeMap<usize, usize>,
-    /// mac (`MACBOX_HOT_OPEN`): pages left unguarded because the title
+    /// mac (`PALMERA_HOT_OPEN`): pages left unguarded because the title
     /// writes them at every take, with the takes since; every tracker
     /// holding one keeps it changed, so it is copied at each take.
     open: BTreeMap<usize, AtomicU32>,
@@ -351,9 +351,9 @@ impl Guards {
     }
 }
 
-/// From staged-copy macbox-recording-and-guards.patch: a reader-writer
+/// From staged-copy palmera-recording-and-guards.patch: a reader-writer
 /// lock, taken shared by lookups that change nothing where
-/// `MACBOX_NMT_COPIES` asks for it ([`guards_read`]); everything else, and
+/// `PALMERA_NMT_COPIES` asks for it ([`guards_read`]); everything else, and
 /// everything without the switch, takes it for writing ([`guards`]).
 static GUARDS: std::sync::RwLock<Guards> = std::sync::RwLock::new(Guards {
     protected: BTreeSet::new(),
@@ -375,20 +375,20 @@ static GUARDS: std::sync::RwLock<Guards> = std::sync::RwLock::new(Guards {
 /// protection calls and their number ([`frame_line`]). A lock taken at once
 /// is not timed; a clock read costs a Wine call.
 static TIMES: [AtomicU64; 5] = [const { AtomicU64::new(0) }; 5];
-/// Detailed per-frame breakdown (only formatted when `MACBOX_METAL_STATS` is active):
+/// Detailed per-frame breakdown (only formatted when `PALMERA_METAL_STATS` is active):
 /// `[0]` stripe-lock wait us, `[1]` GUARDS wait us, `[2]` VP from `on_write`,
 /// `[3]` VP from `protect_ro_runs` (batch), `[4]` VP from `protect_ro_runs` (1-page fallback),
 /// `[5]` VP from `open_ranges`/`open_free`/`open_pages`, `[6]` read-ahead extra pages,
 /// `[7]` global heap fault delta == +1, `[8]` global heap fault delta in 2..=16,
 /// `[9]` global heap fault delta == -1, `[10]` global heap fault jump.
 static DIAG: [AtomicU64; 11] = [const { AtomicU64::new(0) }; 11];
-/// `take_many` sub-phase breakdown (timed only when `MACBOX_METAL_STATS` is on):
+/// `take_many` sub-phase breakdown (timed only when `PALMERA_METAL_STATS` is on):
 /// `[0..6]` = col/srt/rd/ask/prt/spl us, `[6]` = unknown pages asked, `[7]` = need_write pages,
 /// `[8]` = same-frame repeat heap faults, `[9]` = total heap faults,
 /// `[10]` = streak gap==1, `[11]` = streak gap 2..=4, `[12]` = streak gap>4/first.
 static TM_DIAG: [AtomicU64; 13] = [const { AtomicU64::new(0) }; 13];
 static LAST_HEAP_PAGE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
-/// Per-caller `GUARDS` lock hold times (timed only when `MACBOX_METAL_STATS` is
+/// Per-caller `GUARDS` lock hold times (timed only when `PALMERA_METAL_STATS` is
 /// active): `[0]` = `(line << 1) | is_write`, `[1]` = total microseconds held.
 /// Fixed lock-free table so fault handlers never allocate.
 static GUARDS_HELD: [[AtomicU64; 2]; 32] = [const { [const { AtomicU64::new(0) }; 2] }; 32];
@@ -416,11 +416,11 @@ fn metal_switch(name: &str) -> bool {
 }
 
 /// Whether pages guarded before are guarded again without asking what memory
-/// they are (`MACBOX_VETTED_PAGES=1`, from 64bitMango 131721b7; defaults on
+/// they are (`PALMERA_VETTED_PAGES=1`, from 64bitMango 131721b7; defaults on
 /// for native Metal, override with `=0`).
 fn vetted_pages() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| metal_switch("MACBOX_VETTED_PAGES"))
+    *ON.get_or_init(|| metal_switch("PALMERA_VETTED_PAGES"))
 }
 
 /// mac: since the last frame line, the exceptions the write-fault handler
@@ -447,7 +447,7 @@ fn timed_protect(f: impl FnOnce() -> bool) -> bool {
     done
 }
 
-/// From 64bitMango e4444060 (`MACBOX_OPENED_FAULTS=1`, off by default):
+/// From 64bitMango e4444060 (`PALMERA_OPENED_FAULTS=1`, off by default):
 /// blocks a title write fault opened that nothing has guarded since, by a
 /// slot their number picks (0: none). Set under the guard lock by the fault
 /// that opened the block, after every tracker holding it was marked;
@@ -458,11 +458,11 @@ fn timed_protect(f: impl FnOnce() -> bool) -> bool {
 /// the lock, as before. Fixed and never allocated: the handler writes it.
 static OPENED_BLOCKS: [AtomicU64; 1 << 12] = [const { AtomicU64::new(0) }; 1 << 12];
 
-/// Whether faults on blocks found open skip the lock (`MACBOX_OPENED_FAULTS`;
+/// Whether faults on blocks found open skip the lock (`PALMERA_OPENED_FAULTS`;
 /// defaults on for native Metal, override with `=0`).
 fn opened_faults() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| metal_switch("MACBOX_OPENED_FAULTS"))
+    *ON.get_or_init(|| metal_switch("PALMERA_OPENED_FAULTS"))
 }
 
 fn opened_slot(page: usize) -> &'static AtomicU64 {
@@ -494,7 +494,7 @@ fn opened(page: usize) -> bool {
 /// Lock-free table of pages (and their aliases) that recently suffered a CPU
 /// write fault in `on_write`, encoding `(((frame as u32) + 1) << 32) | (page & 0xFFFF_FFFF)`.
 /// Fixed and never allocated so the fault handler can record faults without
-/// allocating, letting `MACBOX_HOT_OPEN` promote genuinely CPU-faulting pages
+/// allocating, letting `PALMERA_HOT_OPEN` promote genuinely CPU-faulting pages
 /// (including aliased staging/texture pairs) while leaving DirectStorage-only
 /// streaming pages guarded.
 static FAULTED_PAGES: [AtomicU64; 1 << 15] = [const { AtomicU64::new(0) }; 1 << 15];
@@ -589,10 +589,10 @@ pub(crate) fn frame_line(frames: f64) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     format!(
-        "; guard lock waits {:.1} ms ({:.1} ms of it in write faults; stripe={:.1}ms guards={:.1}ms top=[{top_str}]), protection calls {:.1} ms ({calls:.0}: rw={:.0} ro={:.0}+fb{:.0} open={:.0}), {vetted:.0} pages guarded again unasked (MACBOX_VETTED_PAGES); \
+        "; guard lock waits {:.1} ms ({:.1} ms of it in write faults; stripe={:.1}ms guards={:.1}ms top=[{top_str}]), protection calls {:.1} ms ({calls:.0}: rw={:.0} ro={:.0}+fb{:.0} open={:.0}), {vetted:.0} pages guarded again unasked (PALMERA_VETTED_PAGES); \
          tm(col={:.2} srt={:.2} rd={:.2} ask={:.2}({:.0}) prt={:.2}({:.0}) spl={:.2}) ra=+{:.0} heap_rep={:.0}/{:.0} strk(g1={:.0} g24={:.0} g5p={:.0}); \
          exceptions {:.0}: write faults {opened:.0} opened a guarded block, {writable:.0} found it writable, \
-         {foreign:.0} not ours, {found:.0} found it open (no lock, MACBOX_OPENED_FAULTS), {other:.0} others{}",
+         {foreign:.0} not ours, {found:.0} found it open (no lock, PALMERA_OPENED_FAULTS), {other:.0} others{}",
         (faults + others) / 1e3,
         faults / 1e3,
         d[0] / 1e3,
@@ -805,7 +805,7 @@ impl Drop for Shared {
 }
 
 /// The guard lock held for a lookup: shared, or for writing without
-/// `MACBOX_NMT_COPIES=locks` (as before).
+/// `PALMERA_NMT_COPIES=locks` (as before).
 enum Look {
     Shared(Shared),
     Sole(Held),
@@ -821,9 +821,9 @@ impl std::ops::Deref for Look {
     }
 }
 
-/// From staged-copy macbox-recording-and-guards.patch (`guards_read`): the
+/// From staged-copy palmera-recording-and-guards.patch (`guards_read`): the
 /// guard lock for a lookup that changes nothing in it, shared with other
-/// lookups where `MACBOX_NMT_COPIES` asks for it (`crate::nmt_copies::
+/// lookups where `PALMERA_NMT_COPIES` asks for it (`crate::nmt_copies::
 /// locks`), else taken for writing as before. The trackers' own sets have
 /// their own locks, which are taken after this one either way.
 ///
@@ -933,7 +933,7 @@ pub(crate) fn track_copy(start: usize, len: usize, views: bool) -> Option<Tracke
 }
 
 /// mac: [`track`] for a shader-visible descriptor heap in title memory, the
-/// same but for its kind (counted, `MACBOX_NMT_PAGES`).
+/// same but for its kind (counted, `PALMERA_NMT_PAGES`).
 pub(crate) fn track_heap(start: usize, len: usize, views: bool) -> Option<Tracked> {
     track_as(start, len, views, crate::nmt_pages::Kind::Heap)
 }
@@ -1096,10 +1096,10 @@ fn track_as(start: usize, len: usize, views: bool, kind: crate::nmt_pages::Kind)
 }
 
 /// Whether `protect_noting` asks about runs of pages at once
-/// (`MACBOX_WATCH_RUNS=1`, defaults on for native Metal, override with `=0`).
+/// (`PALMERA_WATCH_RUNS=1`, defaults on for native Metal, override with `=0`).
 fn watch_runs() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| metal_switch("MACBOX_WATCH_RUNS"))
+    *ON.get_or_init(|| metal_switch("PALMERA_WATCH_RUNS"))
 }
 
 /// Whether all of `[at, at + len)` lies in one write-watched pool (one
@@ -1181,7 +1181,7 @@ pub(crate) fn with_metal_physical_guard<R>(f: impl FnOnce(&BTreeMap<usize, usize
 
 /// Non-blocking [`with_metal_physical_guard`]: returns `None` immediately when a
 /// writer holds or is queued on `METAL_PHYSICAL_RESERVATIONS` so background
-/// maintenance on `macbox metal submit` never stalls behind reservation churn.
+/// maintenance on `palmera metal submit` never stalls behind reservation churn.
 pub(crate) fn try_with_metal_physical_guard<R>(f: impl FnOnce(&BTreeMap<usize, usize>) -> R) -> Option<R> {
     let map = match METAL_PHYSICAL_RESERVATIONS.try_read() {
         Ok(g) => g,
@@ -1592,7 +1592,7 @@ impl Drop for Tracked {
     }
 }
 
-/// mac: `MACBOX_HOT_OPEN=<k>` (`k` from 2 to 64; defaults to 4 on native Metal,
+/// mac: `PALMERA_HOT_OPEN=<k>` (`k` from 2 to 64; defaults to 4 on native Metal,
 /// off on D3D12, `0` turns it off everywhere): a page a tracker found changed
 /// at `k` takes in a row (the title writes it every time) is left unguarded at
 /// the take, and every tracker holding it keeps it changed: copied at each
@@ -1607,25 +1607,25 @@ fn hot_open() -> Option<u32> {
     }
     static K: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
     *K.get_or_init(|| {
-        let var = std::env::var("MACBOX_HOT_OPEN").ok();
+        let var = std::env::var("PALMERA_HOT_OPEN").ok();
         let k = hot_open_with_default(var.as_deref(), !cfg!(test) && crate::metal::on());
         if let Some(k) = k {
             tracing::info!(
                 k,
-                "MACBOX_HOT_OPEN: pages found changed at k takes in a row are left unguarded and copied at each take"
+                "PALMERA_HOT_OPEN: pages found changed at k takes in a row are left unguarded and copied at each take"
             );
         }
         k
     })
 }
 
-/// `MACBOX_HOT_OPEN`'s rule: a streak from 2 to 64, else off.
+/// `PALMERA_HOT_OPEN`'s rule: a streak from 2 to 64, else off.
 fn hot_open_rule(value: Option<&str>) -> Option<u32> {
     value?.trim().parse().ok().filter(|k| (2..=64).contains(k))
 }
 
 /// [`hot_open_rule`] with a backend default (native Metal defaults to 4 when
-/// `MACBOX_HOT_OPEN` is unset; explicit `0` disables it).
+/// `PALMERA_HOT_OPEN` is unset; explicit `0` disables it).
 fn hot_open_with_default(value: Option<&str>, default_metal: bool) -> Option<u32> {
     match value {
         Some(v) => hot_open_rule(Some(v)),
@@ -1819,7 +1819,7 @@ fn close(g: &mut Guards, page: usize) {
     }
 }
 
-/// The frame line's part for `MACBOX_HOT_OPEN` (`frames` since the last
+/// The frame line's part for `PALMERA_HOT_OPEN` (`frames` since the last
 /// one), empty without it.
 fn open_line(frames: f64) -> String {
     if hot_open().is_none() {
@@ -1827,7 +1827,7 @@ fn open_line(frames: f64) -> String {
     }
     let [opened, closed, takes] = OPEN_COUNTS.each_ref().map(|c| c.swap(0, Ordering::Relaxed) as f64 / frames.max(1.0));
     format!(
-        "; hot pages left open (MACBOX_HOT_OPEN): {} now, {opened:.0} opened, {closed:.0} guarded again, {takes:.0} takes of open pages a frame",
+        "; hot pages left open (PALMERA_HOT_OPEN): {} now, {opened:.0} opened, {closed:.0} guarded again, {takes:.0} takes of open pages a frame",
         OPEN_PAGES.load(Ordering::Relaxed)
     )
 }
@@ -1869,7 +1869,7 @@ fn split_runs(pages: &[usize], from: usize, to: usize, unmapped: &[usize]) -> (R
     (copy, zero)
 }
 
-/// mac (`MACBOX_NMT_COPIES=count`): of the pages a take guarded (page
+/// mac (`PALMERA_NMT_COPIES=count`): of the pages a take guarded (page
 /// numbers, in order), those in aliased memory, counted by runs of
 /// consecutive pages (asked outside the guard lock: the aliased copies'
 /// registry has a lock of its own).
@@ -1891,13 +1891,13 @@ fn count_aliased(taken: &[usize]) {
     }
 }
 
-/// mac (`MACBOX_NMT_PAGES`): of `pages` (page numbers, in order), how many
+/// mac (`PALMERA_NMT_PAGES`): of `pages` (page numbers, in order), how many
 /// are in zero-copy memory ([`zero_copy_pages`]).
 fn aliased_pages(pages: &[usize]) -> u64 {
     zero_copy_pages(pages).len() as u64
 }
 
-/// mac (`MACBOX_NMT_PAGES`): those of `pages` (page numbers, in order) in
+/// mac (`PALMERA_NMT_PAGES`): those of `pages` (page numbers, in order) in
 /// zero-copy memory, in order, asked by runs of consecutive pages outside
 /// the guard lock (the aliased copies' registry has a lock of its own).
 fn zero_copy_pages(pages: &[usize]) -> Vec<usize> {
@@ -1919,7 +1919,7 @@ fn zero_copy_pages(pages: &[usize]) -> Vec<usize> {
     out
 }
 
-/// mac (`MACBOX_NMT_PAGES`): a write fault opened the guarded page `page`
+/// mac (`PALMERA_NMT_PAGES`): a write fault opened the guarded page `page`
 /// (under the guard lock): counted by the kinds of tracker holding it at
 /// that address, whether it is zero-copy memory (asked without waiting: the
 /// handler never waits for another lock) and whether it is shown at more
@@ -1934,7 +1934,7 @@ fn count_fault(g: &Guards, page: usize) {
     crate::nmt_pages::faulted(kinds, aliased, many);
 }
 
-/// mac (`MACBOX_NMT_PAGES`'s line): pages guarded now and pages held by a
+/// mac (`PALMERA_NMT_PAGES`'s line): pages guarded now and pages held by a
 /// tracker, if the guard lock is free (never waited for).
 pub(crate) fn guarded_now() -> crate::nmt_pages::Now {
     let g = GUARDS.try_read().ok()?;
@@ -1986,9 +1986,9 @@ impl Tracked {
             drop(waited);
             changed.range(from / PAGE..to.div_ceil(PAGE)).copied().collect()
         };
-        // mac: `MACBOX_HOT_PAGES` (one load without it).
+        // mac: `PALMERA_HOT_PAGES` (one load without it).
         crate::hot_pages::taken(from / PAGE, to.div_ceil(PAGE), &pages);
-        // mac: `MACBOX_HOT_OPEN`: the pages this tracker found changed at
+        // mac: `PALMERA_HOT_OPEN`: the pages this tracker found changed at
         // its last `k` takes and this one (never descriptor heaps, which are
         // synced dozens of times per frame).
         let hot = if self.changed.5 == crate::nmt_pages::Kind::Heap {
@@ -2011,13 +2011,13 @@ impl Tracked {
             .copied()
             .filter(|&p| (p * PAGE).max(self.start) >= from && ((p + 1) * PAGE).min(self.end) <= to)
             .collect();
-        // From staged-copy (`MACBOX_NMT_PAGES=copies`): a host copy's pages
+        // From staged-copy (`PALMERA_NMT_PAGES=copies`): a host copy's pages
         // in zero-copy memory that shaders may not write stay changed,
         // unguarded, and are copied at every take.
         if self.changed.3 && crate::nmt_pages::copies() {
             self.keep_zero_copy_open(&mut whole);
         }
-        // From staged-copy (`MACBOX_NMT_COPIES=locks`): taken with the guard
+        // From staged-copy (`PALMERA_NMT_COPIES=locks`): taken with the guard
         // lock shared if nothing is to be guarded (all pages already guarded
         // or hot-open), else what Windows says of the pages to guard, asked
         // before the lock is taken for writing.
@@ -2030,7 +2030,7 @@ impl Tracked {
         } else {
             Vec::new()
         };
-        // mac: `MACBOX_HOT_OPEN` + alias discovery in a brief `GUARDS` hold
+        // mac: `PALMERA_HOT_OPEN` + alias discovery in a brief `GUARDS` hold
         // (zero `VirtualProtect` syscalls under `GUARDS`).
         let counting = crate::nmt_copies::counting();
         crate::nmt_copies::add(crate::nmt_copies::C::WriteTakes, 1);
@@ -2122,13 +2122,13 @@ impl Tracked {
         split_runs(&pages, from, to, &unmapped)
     }
 
-    /// mac (`MACBOX_PREP_FLUSH`, `crate::prep_cut`): [`Tracked::take_split`]
+    /// mac (`PALMERA_PREP_FLUSH`, `crate::prep_cut`): [`Tracked::take_split`]
     /// of many ranges of many trackers at once (`reqs`: tracker, from, to),
     /// in that order: all unique pages are globally sorted, deduplicated, and
     /// guarded per 4 MiB stripe completely outside `GUARDS` so `VirtualProtect`
     /// syscalls never stall write faults on unrelated stripes.
     ///
-    /// `MACBOX_NMT_PAGES=copies|views` leave pages unguarded per request as
+    /// `PALMERA_NMT_PAGES=copies|views` leave pages unguarded per request as
     /// in [`Tracked::take_split`]; its `count` line does not count the pages
     /// guarded here.
     pub(crate) fn take_many(reqs: &[(&Tracked, usize, usize)]) -> Vec<(Runs, Runs)> {
@@ -2176,7 +2176,7 @@ impl Tracked {
                         .collect(),
                 )
             };
-            // `MACBOX_NMT_PAGES`, as in `take_split`: pages left unguarded
+            // `PALMERA_NMT_PAGES`, as in `take_split`: pages left unguarded
             // for this tracker stay in its changed set and are copied again.
             if t.changed.3 && copies_on {
                 let w = whole_opt.get_or_insert_with(|| pages.clone());
@@ -2191,7 +2191,7 @@ impl Tracked {
             }
             asked.push((from, to, pages, whole_opt));
         }
-        // Check `MACBOX_NMT_PAGES=views` under a single shared `GUARDS` hold
+        // Check `PALMERA_NMT_PAGES=views` under a single shared `GUARDS` hold
         // only when at least one page actually exceeds `MANY_VIEWS`.
         if crate::nmt_pages::views() && any_whole && MANY_VIEW_PAGES.load(Ordering::Acquire) > 0 {
             let g = guards_read();
@@ -2427,7 +2427,7 @@ impl Tracked {
                 if timed {
                     TM_DIAG[7].fetch_add(need_write.len() as u64, Ordering::Relaxed);
                 }
-                // Step 1: update `MACBOX_HOT_OPEN` and collect unguarded alias pages
+                // Step 1: update `PALMERA_HOT_OPEN` and collect unguarded alias pages
                 // in one microsecond `GUARDS` hold (zero `VirtualProtect` inside `GUARDS`).
                 let (opening, to_open_vp, alias_pages) = {
                     let mut g = guards();
@@ -2552,9 +2552,9 @@ impl Tracked {
         out
     }
 
-    /// From staged-copy macbox-fault-tracking.patch (`exclude_in_place`,
+    /// From staged-copy palmera-fault-tracking.patch (`exclude_in_place`,
     /// `protect`: "untracked or in-place blocks stay dirty";
-    /// `MACBOX_NMT_PAGES=copies`): of the whole pages `whole` (sorted) a
+    /// `PALMERA_NMT_PAGES=copies`): of the whole pages `whole` (sorted) a
     /// host copy's take is about to guard, those in zero-copy memory are
     /// taken out: they stay in the changed set, so this take and every one
     /// after copies them, and no guard is set for this copy's sake (another
@@ -2570,7 +2570,7 @@ impl Tracked {
     /// title's bytes of a page found changed with nothing saved, so a page
     /// left open there would lose the shaders' writes; armed before the
     /// submission's take, such a page is guarded at it, as before
-    /// (`MACBOX_HOT_OPEN` keeps the same rule).
+    /// (`PALMERA_HOT_OPEN` keeps the same rule).
     fn keep_zero_copy_open(&self, whole: &mut Vec<usize>) {
         let zero_copy = zero_copy_pages(whole);
         if zero_copy.is_empty() {
@@ -2589,9 +2589,9 @@ impl Tracked {
         whole.retain(|p| kept.binary_search(p).is_err());
     }
 
-    /// From staged-copy macbox-fault-tracking.patch (`MANY_VIEWS` in
+    /// From staged-copy palmera-fault-tracking.patch (`MANY_VIEWS` in
     /// `protect`: a block shown at more than 64 addresses is not guarded;
-    /// `MACBOX_NMT_PAGES=views`): of the whole pages `whole` (sorted) a
+    /// `PALMERA_NMT_PAGES=views`): of the whole pages `whole` (sorted) a
     /// take is about to guard, those shown at more than `MANY_VIEWS`
     /// addresses (the runtime's links, under the guard lock `g`) are taken
     /// out, with how many: they stay changed, so this take and every one
@@ -2618,7 +2618,7 @@ impl Tracked {
         (rest, kept.len() as u64)
     }
 
-    /// From staged-copy macbox-recording-and-guards.patch (`guard`'s read
+    /// From staged-copy palmera-recording-and-guards.patch (`guard`'s read
     /// side: a range its sets show settled needs no write lock, and what
     /// memory a range is is asked with no lock held): [`Tracked::take_split`]
     /// of the whole pages `whole` (sorted) under the guard lock shared,
@@ -2634,7 +2634,7 @@ impl Tracked {
     /// held: under it every fault and every other take waited for those
     /// questions. Their answers change only when the runtime maps or unmaps
     /// the memory, which marks the pages changed again (as for
-    /// `MACBOX_VETTED_PAGES`).
+    /// `PALMERA_VETTED_PAGES`).
     ///
     /// Ours: no blocks opened by a fault under the lock may wait to be
     /// marked ([`OPENED`]): the next writer marks them, and until then a
@@ -2649,7 +2649,7 @@ impl Tracked {
         let vetted = vetted_pages();
         let mut unknown: Vec<usize> = {
             let g = guards_read();
-            // From staged-copy (`MACBOX_NMT_PAGES=views`): pages shown at
+            // From staged-copy (`PALMERA_NMT_PAGES=views`): pages shown at
             // many addresses stay changed, unguarded.
             let whole_owned;
             let kept;
@@ -2766,7 +2766,7 @@ impl Tracked {
 
     /// From macOS port : whether no page of `[from, to)` is in the
     /// changed set, so that [`Tracked::take`] of the range would find
-    /// nothing (`MACBOX_SYNC_EPOCH`, `crate::shadow::Shadow::synced`). A
+    /// nothing (`PALMERA_SYNC_EPOCH`, `crate::shadow::Shadow::synced`). A
     /// page leaves the set only as a take guards it (or finds nothing
     /// mapped) or [`Tracked::taken`] guards it after a copy-back, and comes
     /// back at a fault, a [`writing`] (at its start and its end), a remap, a
@@ -2802,7 +2802,7 @@ impl Tracked {
     /// first ([`Tracked::saved`]).
     pub(crate) fn arm(&self, from: usize, to: usize) {
         let (from, to) = (from.max(self.start), to.min(self.end));
-        // mac: pages shaders may write are guarded again (`MACBOX_HOT_OPEN`).
+        // mac: pages shaders may write are guarded again (`PALMERA_HOT_OPEN`).
         if from < to && OPEN_PAGES.load(Ordering::Relaxed) > 0 {
             let mut g = guards();
             let (p0, p1) = (from / PAGE, to.div_ceil(PAGE));
@@ -2834,7 +2834,7 @@ impl Tracked {
         }
     }
 
-    /// mac (`MACBOX_RELAY_DECLARE_ALL`): whether page `page` (a page
+    /// mac (`PALMERA_RELAY_DECLARE_ALL`): whether page `page` (a page
     /// number) has bytes saved ([`Tracked::saved`] without taking them).
     pub(crate) fn has_saved(&self, page: usize) -> bool {
         self.changed.1.lock().unwrap_or_else(|e| e.into_inner()).bytes.contains_key(&page)
@@ -3169,7 +3169,7 @@ impl RuntimeRegions {
             return Some(b);
         }
         // mac: one lookup for the whole run when one pool holds all of it
-        // (`MACBOX_WATCH_RUNS=1`): the profile of counted 9.7 ms
+        // (`PALMERA_WATCH_RUNS=1`): the profile of counted 9.7 ms
         // a frame of `NtGetWriteWatch`, 94 % of it here, page by page, under
         // the guard lock. The range question answers as the page ones do
         // (`runtime_pages` asks it so).
@@ -3309,7 +3309,7 @@ fn mark_changed(g: &mut Guards, first: usize, last: usize, save: bool) {
                     set_dirty(c.2, true);
                     set.insert(page)
                 };
-                // mac: by what and the kind of memory (`MACBOX_MEMORY_KINDS`).
+                // mac: by what and the kind of memory (`PALMERA_MEMORY_KINDS`).
                 if first_write {
                     crate::memory_kinds::marked(page * PAGE);
                 }
@@ -3332,7 +3332,7 @@ fn mark_changed(g: &mut Guards, first: usize, last: usize, save: bool) {
 /// writes we make, a landing's copy-back and tells, remaps).
 static TEXTURE_MARKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// mac (E2c of flights, `MACBOX_FLIGHTS_WITH=alias,uploads2`):
+/// mac (E2c of flights, `PALMERA_FLIGHTS_WITH=alias,uploads2`):
 /// [`TEXTURE_MARKS`] now. Read at an upload check and again once the
 /// submission left is finished: the same count means no texture's tracker
 /// was marked in between, so none of the check's textures was told of a
@@ -3628,9 +3628,9 @@ pub fn writing(at: usize, len: usize) -> Writing {
     Writing { first, last }
 }
 
-/// mac (`MACBOX_LANDER=verify`'s detail lines, `crate::host::lander`): what
+/// mac (`PALMERA_LANDER=verify`'s detail lines, `crate::host::lander`): what
 /// the guards hold of page `page` (a page number): read-only, a write the
-/// guards do not see under way, left open (`MACBOX_HOT_OPEN`), the trackers
+/// guards do not see under way, left open (`PALMERA_HOT_OPEN`), the trackers
 /// holding it, the pages known to show the same memory.
 pub(crate) fn page_state(page: usize) -> (bool, bool, bool, usize, usize) {
     let g = guards_read();
@@ -3741,7 +3741,7 @@ pub fn title_memory_remapped(at: usize, len: usize) {
         // Any former alias outside `[first, last)` that lost its last watched
         // partner is unguarded so no orphan guards remain in `g.protected`.
         let stale: Vec<usize> = g.alias_of.range(first..last).map(|(&p, _)| p).collect();
-        // mac: under the guard lock, as [`LINKS_MADE`] (`MACBOX_FLIGHTS_FOOTPRINT`).
+        // mac: under the guard lock, as [`LINKS_MADE`] (`PALMERA_FLIGHTS_FOOTPRINT`).
         if !stale.is_empty() {
             LINKS_GONE.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
@@ -3794,7 +3794,7 @@ pub(crate) fn notify_written(at: usize, len: usize) -> usize {
     }
     #[cfg(feature = "diagnostics")]
     {
-        // From staged-copy (`MACBOX_NMT_COPIES=locks`): nothing held there is
+        // From staged-copy (`PALMERA_NMT_COPIES=locks`): nothing held there is
         // found with the lock shared; held is marked with it held for writing.
         let held = |g: &Guards| {
             g.holders.range(first..last).next().is_some() || g.alias_of.range(first..last).next().is_some()
@@ -3920,7 +3920,7 @@ pub fn title_memory_aliased(at: usize, others: &[usize]) {
     let page = at / PAGE;
     let need_protect = {
         let mut g = guards();
-        // mac: a page shown twice is guarded again (`MACBOX_HOT_OPEN`).
+        // mac: a page shown twice is guarded again (`PALMERA_HOT_OPEN`).
         for p in std::iter::once(page).chain(others.iter().map(|&o| o / PAGE)) {
             if g.open.contains_key(&p) {
                 close(&mut g, p);
@@ -3976,7 +3976,7 @@ pub(crate) fn links_made() -> u64 {
 
 /// mac: remappings that took links away so far ([`title_memory_remapped`]):
 /// with [`LINKS_MADE`], what [`shown_elsewhere`] finds is the same while
-/// neither has moved (`MACBOX_FLIGHTS_FOOTPRINT=fast` keeps it).
+/// neither has moved (`PALMERA_FLIGHTS_FOOTPRINT=fast` keeps it).
 static LINKS_GONE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// mac: [`LINKS_GONE`] now (read as [`links_made`]).
@@ -4011,7 +4011,7 @@ fn install() {
     };
     unsafe extern "system" fn on_write(info: *mut EXCEPTION_POINTERS) -> i32 {
         // mac: the sampler leaves a thread alone while it takes exceptions
-        // (`crate::profile::excepted`; one load without `MACBOX_PROFILE`).
+        // (`crate::profile::excepted`; one load without `PALMERA_PROFILE`).
         crate::profile::excepted();
         // SAFETY: the system passes the exception being dispatched.
         let r = unsafe { &*(*info).ExceptionRecord };
@@ -4029,7 +4029,7 @@ fn install() {
         // From 64bitMango e4444060: another thread's fault opened the block
         // while this one was on its way here; every tracker is marked and
         // write access is back, so there is nothing to do and no lock to
-        // wait for (`MACBOX_OPENED_FAULTS`).
+        // wait for (`PALMERA_OPENED_FAULTS`).
         if opened(at / PAGE) {
             let again = FOUND_OPEN.with(|f| {
                 let (last, n) = f.get();
@@ -4164,7 +4164,7 @@ fn install() {
                 mark_changed_with_aliases(&mut g, page, end, true);
                 drop(why);
                 // Record aliased pages in `FAULTED_PAGES` under `g` so genuinely
-                // CPU-faulting aliased dynamic pages promote to `MACBOX_HOT_OPEN`
+                // CPU-faulting aliased dynamic pages promote to `PALMERA_HOT_OPEN`
                 // while DirectStorage-only pages stay guarded; non-alias `page..end`
                 // are recorded outside `GUARDS`.
                 if !heap_page {
@@ -4174,7 +4174,7 @@ fn install() {
                         }
                     }
                 }
-                // mac: by what holds the page (`MACBOX_NMT_PAGES`; one load without it).
+                // mac: by what holds the page (`PALMERA_NMT_PAGES`; one load without it).
                 count_fault(&g, page);
                 (end, heap_page, next_thread_streak)
             } else {
@@ -4221,12 +4221,12 @@ fn install() {
             for p in page..open_end {
                 crate::hot_pages::faulted(p);
             }
-            // mac: by the kind of memory (`MACBOX_MEMORY_KINDS`; one load without it).
+            // mac: by the kind of memory (`PALMERA_MEMORY_KINDS`; one load without it).
             crate::memory_kinds::faulted(at);
             #[cfg(feature = "diagnostics")]
             crate::copystat::add(crate::copystat::C::GuardFaults, 1);
             // mac: who wrote a block of the title's view heap last
-            // (`MACBOX_HEAP_REPORTS`; one load without it).
+            // (`PALMERA_HEAP_REPORTS`; one load without it).
             crate::descriptor::reports::faulted(at, r.ExceptionAddress as usize);
             return EXCEPTION_CONTINUE_EXECUTION;
         }
@@ -4289,7 +4289,7 @@ impl Drop for Timed {
     }
 }
 
-/// One marked page prepared for `MACBOX_COPY_BACK_SPANS`: its base address,
+/// One marked page prepared for `PALMERA_COPY_BACK_SPANS`: its base address,
 /// clamped byte range `[from, to)`, and any pre-fault bytes saved while armed.
 pub(crate) struct MarkedPage {
     pub(crate) page: usize,
@@ -4529,7 +4529,7 @@ pub(crate) mod tests {
         assert!(!decide(None, false));
         assert!(!decide(Some("yes"), false));
         // Tests keep tracking on, under Rosetta too.
-        assert!(fault_tracking() || std::env::var("MACBOX_FAULT_TRACKING").as_deref() == Ok("0"));
+        assert!(fault_tracking() || std::env::var("PALMERA_FAULT_TRACKING").as_deref() == Ok("0"));
     }
 
     #[test]
@@ -4641,7 +4641,7 @@ pub(crate) mod tests {
     }
 
     thread_local! {
-        /// `MACBOX_HOT_OPEN` for this test thread's takes (0: as the variable).
+        /// `PALMERA_HOT_OPEN` for this test thread's takes (0: as the variable).
         pub(super) static HOT_OPEN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     }
 
@@ -4708,7 +4708,7 @@ pub(crate) mod tests {
     #[test]
     fn aliased_write_faults_promote_to_hot_open_and_sequential_heap_faults_read_ahead() {
         // 1. Aliased CPU write faults on staging VA `b` (aliased to tracked texture VA `a`)
-        //    must record `a` as faulted so `a` and `b` promote to `MACBOX_HOT_OPEN` across
+        //    must record `a` as faulted so `a` and `b` promote to `PALMERA_HOT_OPEN` across
         //    consecutive frames instead of faulting forever.
         HOT_OPEN.with(|k| k.set(2));
         let a = pool(1);
@@ -4851,7 +4851,7 @@ pub(crate) mod tests {
         // Batched external write notification marks all 4 trackers dirty while
         // keeping pages guarded (`PAGE_READONLY`) so the follow-up `take_many`
         // takes them without any `VirtualProtect` syscalls and never promotes
-        // external-write-only pages to `MACBOX_HOT_OPEN`.
+        // external-write-only pages to `PALMERA_HOT_OPEN`.
         HOT_OPEN.with(|k| k.set(2));
         for _ in 0..3 {
             crate::frame::advance_for_test();
@@ -5106,7 +5106,7 @@ pub(crate) mod tests {
         unsafe { VirtualFree(p as *mut _, 0, MEM_RELEASE) };
     }
 
-    /// From staged-copy (`MACBOX_NMT_PAGES=views`): a page shown at more
+    /// From staged-copy (`PALMERA_NMT_PAGES=views`): a page shown at more
     /// than 64 addresses is left unguarded and copied at every take; armed,
     /// it is guarded at its take as before.
     #[test]
@@ -5135,7 +5135,7 @@ pub(crate) mod tests {
     }
 
 
-    /// `MACBOX_NMT_PAGES=views` holds in the batched take as in a single one.
+    /// `PALMERA_NMT_PAGES=views` holds in the batched take as in a single one.
     #[test]
     fn take_many_leaves_pages_shown_at_many_addresses_open_with_views() {
         crate::nmt_pages::tests::set(Some("views"));
@@ -5191,7 +5191,7 @@ pub(crate) mod tests {
         free(p);
     }
 
-    /// mac (`MACBOX_PREP_FLUSH`): takes made together take what each take
+    /// mac (`PALMERA_PREP_FLUSH`): takes made together take what each take
     /// would on its own: the same runs, the pages guarded (a write faults and
     /// marks every tracker again), a page two trackers hold guarded once.
     #[test]
@@ -5231,7 +5231,7 @@ pub(crate) mod tests {
         // This test tracks a mostly free address range. In the parallel suite,
         // other tests can map their views in its holes even after both of our
         // allocations succeed. Keep those views out of this address space.
-        const CHILD: &str = "MACBOX_TEST_FOREIGN_WINDOW_CHILD";
+        const CHILD: &str = "PALMERA_TEST_FOREIGN_WINDOW_CHILD";
         if std::env::var_os(CHILD).is_none() {
             let name = "watch::tests::a_range_over_foreign_memory_guards_only_the_runtimes";
             let result = std::process::Command::new(std::env::current_exe().unwrap())
@@ -5722,7 +5722,7 @@ pub(crate) mod tests {
         assert!(t.clean());
     }
 
-    /// From staged-copy (`MACBOX_NMT_COPIES=locks`): a take of pages that
+    /// From staged-copy (`PALMERA_NMT_COPIES=locks`): a take of pages that
     /// are still guarded, with every other mapping of them (a retake marked
     /// them), is made with the lock shared and no protection call; a title
     /// write after it still faults and is seen through both mappings, and

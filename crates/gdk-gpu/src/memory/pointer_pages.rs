@@ -1,5 +1,5 @@
 //! Title memory shaders reach only through pointers gets copies
-//! (`MACBOX_POINTER_PAGES=1`, off by default; `internal notes`,
+//! (`PALMERA_POINTER_PAGES=1`, off by default; `internal notes`,
 //! section 7).
 //!
 //! The page table names the host copies that draws and dispatches made
@@ -21,7 +21,7 @@
 //! missing, as before.
 //!
 //! The idea is upstream/upstream port 578d459c and 9a9091d1 ("copies shaders
-//! reached through pointers", from fault notes) and DexNom/MacBox
+//! reached through pointers", from fault notes) and DexNom/Palmera
 //! bc3cd4b0; their title memory has another layout, so the code is this
 //! line's. As upstream/AMD backend b0ba5faa found, a bound on such
 //! pages (2,048 there) is met within a minute of ray tracing: there is
@@ -30,7 +30,7 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// `MACBOX_POINTER_PAGES=1` (or `2`, [`null_page_free`]): missed pages
+/// `PALMERA_POINTER_PAGES=1` (or `2`, [`null_page_free`]): missed pages
 /// get copies. Unset or anything else: off.
 pub(crate) fn on() -> bool {
     #[cfg(test)]
@@ -42,17 +42,17 @@ pub(crate) fn on() -> bool {
         let on = matches!(level(), 1..=3);
         if on {
             tracing::info!(
-                "MACBOX_POINTER_PAGES=1: title memory shaders reach by address with no copy gets one from the next submission on"
+                "PALMERA_POINTER_PAGES=1: title memory shaders reach by address with no copy gets one from the next submission on"
             );
         }
         on
     })
 }
 
-/// `MACBOX_POINTER_PAGES`'s value: 0 (off), 1 or 2.
+/// `PALMERA_POINTER_PAGES`'s value: 0 (off), 1 or 2.
 fn level() -> u8 {
     static LEVEL: OnceLock<u8> = OnceLock::new();
-    *LEVEL.get_or_init(|| match std::env::var("MACBOX_POINTER_PAGES").as_deref().map(str::trim) {
+    *LEVEL.get_or_init(|| match std::env::var("PALMERA_POINTER_PAGES").as_deref().map(str::trim) {
         Ok("1") => 1,
         Ok("2") => 2,
         Ok("3") => 3,
@@ -60,7 +60,7 @@ fn level() -> u8 {
     })
 }
 
-/// `MACBOX_POINTER_PAGES=2`: also, a read of the null page (an address
+/// `PALMERA_POINTER_PAGES=2`: also, a read of the null page (an address
 /// below 64 KiB, which no copy can hold) is no miss: the list's writes are
 /// not withheld for it.
 ///
@@ -74,9 +74,9 @@ fn level() -> u8 {
 /// lanes of empty slots, which read zeros there too). Its writes are still
 /// dropped.
 ///
-/// `MACBOX_NULL_PAGE=1` (unset or `0`: off) turns on this alone, without
+/// `PALMERA_NULL_PAGE=1` (unset or `0`: off) turns on this alone, without
 /// the copies of `=1`. Upstream macOS port (7a489245) makes the
-/// same exemption, on by default there (`MACBOX_NULL_PAGE=0` turns it off).
+/// same exemption, on by default there (`PALMERA_NULL_PAGE=0` turns it off).
 /// The frame line then counts the reads let pass ([`note_null_read`]) and the
 /// MB of views that went back into title memory only because of it
 /// ([`note_spared`]).
@@ -87,10 +87,10 @@ pub(crate) fn null_page_free() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let alone = crate::switch::on("MACBOX_NULL_PAGE");
+        let alone = crate::switch::on("PALMERA_NULL_PAGE");
         let on = level() >= 2 || alone;
         if on {
-            let by = if alone { "MACBOX_NULL_PAGE=1" } else { "MACBOX_POINTER_PAGES=2" };
+            let by = if alone { "PALMERA_NULL_PAGE=1" } else { "PALMERA_POINTER_PAGES=2" };
             tracing::info!("{by}: reads of the null page are no miss (the list's writes are not withheld for them)");
         }
         on
@@ -138,7 +138,7 @@ pub(crate) fn take_null() -> (u64, u64) {
     (NULL_READS.swap(0, Ordering::Relaxed), SPARED_BYTES.swap(0, Ordering::Relaxed))
 }
 
-/// `MACBOX_POINTER_PAGES=3` (includes 2): also, a read of memory no one
+/// `PALMERA_POINTER_PAGES=3` (includes 2): also, a read of memory no one
 /// allocated (`MEM_FREE` in the host's memory map: a page, or a whole
 /// 256 MiB region with no block) is no miss.
 ///
@@ -159,7 +159,7 @@ pub(crate) fn unallocated_free() -> bool {
     *ON.get_or_init(|| {
         let on = level() == 3;
         if on {
-            tracing::info!("MACBOX_POINTER_PAGES=3: reads of memory no one allocated are no miss (the list's writes are not withheld for them)");
+            tracing::info!("PALMERA_POINTER_PAGES=3: reads of memory no one allocated are no miss (the list's writes are not withheld for them)");
         }
         on
     })
@@ -297,7 +297,7 @@ static HELD: std::sync::Mutex<(std::collections::BTreeSet<(u64, u64)>, u64)> =
 /// ([`budget`]), since the last [`take_over`].
 static OVER: AtomicU64 = AtomicU64::new(0);
 
-/// `MACBOX_POINTER_PAGES_MB`: how many MB of copies pointer misses may
+/// `PALMERA_POINTER_PAGES_MB`: how many MB of copies pointer misses may
 /// make in all (default 4,096); past it a miss gets no copy and reads 0, as
 /// without the switch.
 ///
@@ -313,7 +313,7 @@ static OVER: AtomicU64 = AtomicU64::new(0);
 fn budget() -> u64 {
     static MB: OnceLock<u64> = OnceLock::new();
     *MB.get_or_init(|| {
-        std::env::var("MACBOX_POINTER_PAGES_MB")
+        std::env::var("PALMERA_POINTER_PAGES_MB")
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(4096)
@@ -368,7 +368,7 @@ pub(crate) fn learn(missed: &[Missed]) {
         // against the budget. The window or buffer a new copy would take is
         // known only once made: a copy past the budget is made, and stays
         // (views may take it), but nothing more is made after it.
-        // mac: a view of a piece of a reservation (`MACBOX_ALIAS_PHYSICAL=gpu`)
+        // mac: a view of a piece of a reservation (`PALMERA_ALIAS_PHYSICAL=gpu`)
         // copies nothing, and is no part of the budget.
         let view = made.is_some_and(|at| crate::alias_physical::piece_at(at as usize).is_some());
         if made.is_some() && !view {
@@ -392,7 +392,7 @@ pub(crate) fn learn(missed: &[Missed]) {
                     tracing::warn!(
                         held_mb = held.1 >> 20,
                         budget_mb = budget() >> 20,
-                        "MACBOX_POINTER_PAGES: the copies pointer misses made fill the budget (MACBOX_POINTER_PAGES_MB); later misses get none"
+                        "PALMERA_POINTER_PAGES: the copies pointer misses made fill the budget (PALMERA_POINTER_PAGES_MB); later misses get none"
                     );
                 }
             }
@@ -432,7 +432,7 @@ fn describe_once(missed: Missed) {
         page = matches!(missed, Missed::Page(_)),
         ?here,
         ?first,
-        "title memory reached by a pointer has no committed memory to copy (MACBOX_POINTER_PAGES)"
+        "title memory reached by a pointer has no committed memory to copy (PALMERA_POINTER_PAGES)"
     );
 }
 

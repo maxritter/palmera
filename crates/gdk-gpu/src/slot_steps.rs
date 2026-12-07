@@ -1,6 +1,6 @@
 //! mac: the lists' slot steps at submission (`Step::Slot` in
 //! `crate::host`'s `HostList::run_deferred`), counted on a line every five
-//! seconds, and with `MACBOX_SLOT_STEPS` made with fewer census lock takes
+//! seconds, and with `PALMERA_SLOT_STEPS` made with fewer census lock takes
 //! and clock reads.
 //!
 //! A slot step brings the buffer range of the view now in a table slot that
@@ -11,7 +11,7 @@
 //! lock, holds that lock while it asks for the refresh, and reads the clock
 //! (`run_deferred` times every step).
 //!
-//! `MACBOX_SLOT_STEPS`:
+//! `PALMERA_SLOT_STEPS`:
 //!
 //! - unset, `0` or `off`: as before, counted for the line.
 //! - `batch`: the slot steps of a list are looked up [`CHUNK`] at a time
@@ -33,7 +33,7 @@
 //! on this thread changes the census; and the title may not write a slot
 //! that lists it submitted read before they ran (D3D12's rule for
 //! descriptors), so its threads should not either. `verify` counts it if
-//! they do. A list run with a gate (`MACBOX_FLIGHTS`: the submission beside
+//! they do. A list run with a gate (`PALMERA_FLIGHTS`: the submission beside
 //! may be finished before any step) keeps the old way.
 
 #![cfg_attr(not(windows), allow(dead_code))]
@@ -59,7 +59,7 @@ impl Mode {
     }
 }
 
-/// The mode for a value of `MACBOX_SLOT_STEPS` (none: a value it does not
+/// The mode for a value of `PALMERA_SLOT_STEPS` (none: a value it does not
 /// know, which leaves it off).
 pub(crate) fn mode_from(value: Option<&str>) -> Option<Mode> {
     match value.map(str::trim) {
@@ -70,18 +70,18 @@ pub(crate) fn mode_from(value: Option<&str>) -> Option<Mode> {
     }
 }
 
-/// `MACBOX_SLOT_STEPS`, read once.
+/// `PALMERA_SLOT_STEPS`, read once.
 pub(crate) fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let value = std::env::var("MACBOX_SLOT_STEPS").ok();
+        let value = std::env::var("PALMERA_SLOT_STEPS").ok();
         let mode = mode_from(value.as_deref()).unwrap_or_else(|| {
-            tracing::warn!("MACBOX_SLOT_STEPS={value:?} is none of off, batch, verify: off");
+            tracing::warn!("PALMERA_SLOT_STEPS={value:?} is none of off, batch, verify: off");
             Mode::Off
         });
         if mode != Mode::Off {
             tracing::info!(
-                "MACBOX_SLOT_STEPS={}: a list's slot steps looked up {CHUNK} at a time under one census lock take, \
+                "PALMERA_SLOT_STEPS={}: a list's slot steps looked up {CHUNK} at a time under one census lock take, \
                  no clock read for a slot or refresh step after one of its kind{}",
                 mode.name(),
                 if mode == Mode::Verify { "; each looked up again as before, differences counted" } else { "" }
@@ -139,7 +139,7 @@ fn line(mode: Mode, n: &[u64; COUNTS], ever: u64, frames: f64) -> String {
         String::new()
     };
     format!(
-        "slot steps (MACBOX_SLOT_STEPS={}): {:.0}/frame in {:.0} lists, {:.0} of them buffer views, {:.0} asked into \
+        "slot steps (PALMERA_SLOT_STEPS={}): {:.0}/frame in {:.0} lists, {:.0} of them buffer views, {:.0} asked into \
          the refreshes; census lock takes {:.0}/frame, {:.1} of them waited, {:.2} ms/frame{verify}",
         mode.name(),
         per(STEPS),
@@ -390,7 +390,7 @@ mod tests {
         n[WAIT_NS] = 3_000_000;
         n[DIFFS] = 0;
         let off = line(Mode::Off, &n, 0, 10.0);
-        assert!(off.starts_with("slot steps (MACBOX_SLOT_STEPS=off): 100/frame in 2 lists, 40 of them buffer views, 3 asked"), "{off}");
+        assert!(off.starts_with("slot steps (PALMERA_SLOT_STEPS=off): 100/frame in 2 lists, 40 of them buffer views, 3 asked"), "{off}");
         assert!(off.contains("census lock takes 5/frame, 0.5 of them waited, 0.30 ms/frame"), "{off}");
         assert!(!off.contains("verify"), "{off}");
         let verify = line(Mode::Verify, &n, 7, 10.0);

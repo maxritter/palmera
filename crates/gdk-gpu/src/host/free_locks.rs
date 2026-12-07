@@ -1,4 +1,4 @@
-//! mac: `MACBOX_FREE_LOCKS=1` (off by default): the lock words of emulated
+//! mac: `PALMERA_FREE_LOCKS=1` (off by default): the lock words of emulated
 //! 64-bit image atomics (`gdk_shader::emit`, "Atomic locks") are freed
 //! after every submission in which lanes gave up waiting for a lock, not
 //! only after one the host GPU ended before its mark ([`Host::lost`]).
@@ -32,14 +32,14 @@ use std::sync::atomic::Ordering::Relaxed;
 use super::*;
 
 /// Whether locks are freed after submissions with give-ups
-/// (`MACBOX_FREE_LOCKS=1`), read once.
+/// (`PALMERA_FREE_LOCKS=1`), read once.
 pub(super) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_FREE_LOCKS");
+        let on = crate::switch::on("PALMERA_FREE_LOCKS");
         if on {
             tracing::info!(
-                "MACBOX_FREE_LOCKS=1: the locks of emulated 64-bit atomics are freed after every submission \
+                "PALMERA_FREE_LOCKS=1: the locks of emulated 64-bit atomics are freed after every submission \
                  in which lanes gave up waiting for one"
             );
         }

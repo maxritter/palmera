@@ -1,4 +1,4 @@
-//! Mac (`Mac::quad_swap`, `emit::Options::quad_swap`, `MACBOX_QUAD_SWAP=1`;
+//! Mac (`Mac::quad_swap`, `emit::Options::quad_swap`, `PALMERA_QUAD_SWAP=1`;
 //! from staged-copy's `quad_pick`, credit upstream): quad permutations as
 //! one quad operation.
 //!
@@ -77,7 +77,7 @@ impl Lower<'_> {
     /// Whether quad permutations take their quad form
     /// ([`super::Mac::quad_swap`]; the module notes).
     pub(super) fn quad_swap(&self) -> bool {
-        self.x.mac.quad_swap || forced("MACBOX_QUAD_SWAP")
+        self.x.mac.quad_swap || forced("PALMERA_QUAD_SWAP")
     }
 
     /// `x` of the quad lane `pattern` names for this lane, as one quad

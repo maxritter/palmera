@@ -1,5 +1,5 @@
 //! `cargo xtask wide-stores <image>`: lists the title's 256-bit vector stores
-//! for `MACBOX_PATCH_WIDE` (`gdk-loader/src/wide.rs`).
+//! for `PALMERA_PATCH_WIDE` (`gdk-loader/src/wide.rs`).
 //!
 //! Rosetta 2 stops ("unexpectedly need to EmulateForward on a synchronous
 //! exception") when a 32-byte store begins in writable memory and faults in
@@ -9,8 +9,8 @@
 //! 128-bit halves. This finds the stores with `llvm-objdump` and prints the
 //! list; nothing of the title is in it but offsets and lengths.
 //!
-//! The image is the mapped copy MacBox writes to its cache
-//! (`<cache_dir>/images/macbox-image-<hash>.dll`), whose bytes are the
+//! The image is the mapped copy Palmera writes to its cache
+//! (`<cache_dir>/images/palmera-image-<hash>.dll`), whose bytes are the
 //! title's.
 //!
 //! A store of 5 bytes or more becomes a 5-byte jump in place. A 4-byte store
@@ -102,7 +102,7 @@ fn is_masked(text: &str) -> bool {
     text.starts_with("vmaskmov") || text.starts_with("vpmaskmov")
 }
 
-/// What cannot be moved out of place (or is patched by `MACBOX_PATCH_MASKED`).
+/// What cannot be moved out of place (or is patched by `PALMERA_PATCH_MASKED`).
 fn is_fixed(text: &str) -> bool {
     const PREFIXES: [&str; 19] = [
         "vextract",

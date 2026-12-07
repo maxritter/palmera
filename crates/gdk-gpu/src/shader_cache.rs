@@ -1,7 +1,7 @@
 //! Translated shaders kept on disk: under the configured
 //! cache folder, keyed by the container's content and by what the
 //! translation depends on ([`build`]), so a changed translator never serves
-//! an old translation, while rebuilding the rest of MacBox keeps them.
+//! an old translation, while rebuilding the rest of Palmera keeps them.
 //! Each translator's entries are in a folder of their own, named by the
 //! start of that key: older translators' folders can be deleted whole.
 //! Entries go through `gdk-pipeline`'s content-addressed cache, which
@@ -9,7 +9,7 @@
 //! again. A container that does not translate is kept too, with the reason,
 //! so it is not tried again on every run.
 //!
-//! `macbox translate --cache` fills the same cache ahead of a run, through
+//! `palmera translate --cache` fills the same cache ahead of a run, through
 //! [`host_shader`].
 //!
 //! The entry is our own encoding of [`HostShader`]; this file's text is part
@@ -62,7 +62,7 @@ fn build() -> &'static [u8; 32] {
         if limit != gdk_shader::emit::DEFAULT_LOOP_LIMIT {
             tracing::warn!(
                 limit,
-                "MACBOX_SHADER_LOOP_LIMIT: translated loops stop sooner"
+                "PALMERA_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
         key(gdk_shader::SOURCE_HASH, ENCODING, limit, host_wave32())
@@ -90,10 +90,10 @@ fn key(translator: &str, encoding: &[u8], limit: u32, wave32: bool) -> [u8; 32] 
 
 /// Whether translations put 64-bit image atomics under locks: under Wine,
 /// whose D3DMetal claims the atomics and leaves the texels untouched.
-/// `MACBOX_ATOMIC_LOCKS=0` or `1` overrides.
+/// `PALMERA_ATOMIC_LOCKS=0` or `1` overrides.
 fn atomic_locks() -> bool {
     static LOCKS: OnceLock<bool> = OnceLock::new();
-    *LOCKS.get_or_init(|| match std::env::var("MACBOX_ATOMIC_LOCKS").as_deref() {
+    *LOCKS.get_or_init(|| match std::env::var("PALMERA_ATOMIC_LOCKS").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
         _ => under_wine(),
@@ -105,11 +105,11 @@ fn atomic_locks() -> bool {
 /// locks";): wherever [`atomic_locks`] are on. In practice the rounds
 /// took a world frame from 7.9 to 2.5 s on an M2 Max, from 5.29 to 0.71 s
 /// on an M4 Pro and from 2.9 to 0.88 s on an M4, and left no GPU resets.
-/// `MACBOX_ATOMIC_LOCK_ROUNDS=0` goes back to the turns alone.
+/// `PALMERA_ATOMIC_LOCK_ROUNDS=0` goes back to the turns alone.
 fn atomic_lock_rounds() -> bool {
     static ROUNDS: OnceLock<bool> = OnceLock::new();
     *ROUNDS.get_or_init(|| {
-        let var = std::env::var("MACBOX_ATOMIC_LOCK_ROUNDS").ok();
+        let var = std::env::var("PALMERA_ATOMIC_LOCK_ROUNDS").ok();
         rounds_on(atomic_locks(), var.as_deref())
     })
 }
@@ -117,26 +117,26 @@ fn atomic_lock_rounds() -> bool {
 /// Whether a glc-clear 64-bit `umax` first reduces each texel's lanes of
 /// a wave to their maximum key, one representative locking (`emit`,
 /// "Atomic locks";): opt-in while it is measured,
-/// `MACBOX_ATOMIC_UMAX=1`. Only with [`atomic_lock_rounds`].
+/// `PALMERA_ATOMIC_UMAX=1`. Only with [`atomic_lock_rounds`].
 fn atomic_umax() -> bool {
     static UMAX: OnceLock<bool> = OnceLock::new();
     *UMAX.get_or_init(|| {
-        atomic_lock_rounds() && std::env::var("MACBOX_ATOMIC_UMAX").as_deref() == Ok("1")
+        atomic_lock_rounds() && std::env::var("PALMERA_ATOMIC_UMAX").as_deref() == Ok("1")
     })
 }
 
 /// The rounds, given whether the locks are on and
-/// `MACBOX_ATOMIC_LOCK_ROUNDS`: on with the locks unless it is `0`.
+/// `PALMERA_ATOMIC_LOCK_ROUNDS`: on with the locks unless it is `0`.
 fn rounds_on(locks: bool, var: Option<&str>) -> bool {
     locks && var != Some("0")
 }
 
 /// Whether compute shaders' biased samples run as scaled gradient samples:
 /// under Wine, whose D3DMetal ignores the bias there .
-/// `MACBOX_BIAS_AS_GRADIENTS=0` or `1` overrides.
+/// `PALMERA_BIAS_AS_GRADIENTS=0` or `1` overrides.
 fn bias_as_gradients() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("MACBOX_BIAS_AS_GRADIENTS").as_deref() {
+    *ON.get_or_init(|| match std::env::var("PALMERA_BIAS_AS_GRADIENTS").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
         _ => under_wine(),
@@ -145,10 +145,10 @@ fn bias_as_gradients() -> bool {
 
 /// Whether translations take wave64 programs to run in 32-lane host waves:
 /// under Wine, whose D3DMetal reports 32 lanes and ignores `WaveSize(64)`.
-/// `MACBOX_NARROW_WAVES=0` or `1` overrides.
+/// `PALMERA_NARROW_WAVES=0` or `1` overrides.
 fn narrow_waves() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var("MACBOX_NARROW_WAVES").as_deref() {
+    *ON.get_or_init(|| match std::env::var("PALMERA_NARROW_WAVES").as_deref() {
         Ok("0") => false,
         Ok("1") => true,
         _ => under_wine(),
@@ -159,14 +159,14 @@ fn narrow_waves() -> bool {
 /// that reads across the two halves run with each half answering from its
 /// own lanes, instead of refusing it
 /// (`gdk_shader::emit::Options::halves_local`): only with
-/// `MACBOX_HALVES_LOCAL=1`. An approximation, so never on by itself.
+/// `PALMERA_HALVES_LOCAL=1`. An approximation, so never on by itself.
 pub fn halves_local() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_HALVES_LOCAL");
+        let on = crate::switch::on("PALMERA_HALVES_LOCAL");
         if on {
             tracing::info!(
-                "MACBOX_HALVES_LOCAL=1: wave64 programs that read across 32-lane halves run with each half as its own wave"
+                "PALMERA_HALVES_LOCAL=1: wave64 programs that read across 32-lane halves run with each half as its own wave"
             );
         }
         on
@@ -177,14 +177,14 @@ pub fn halves_local() -> bool {
 /// console wave64 share LDS between its two halves with nothing ordering
 /// them, instead of refusing it
 /// (`gdk_shader::emit::Options::halves_shared_lds`): only with
-/// `MACBOX_HALVES_SHARED_LDS=1`. The halves race, so a test, not a fix.
+/// `PALMERA_HALVES_SHARED_LDS=1`. The halves race, so a test, not a fix.
 pub fn halves_shared_lds() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_HALVES_SHARED_LDS");
+        let on = crate::switch::on("PALMERA_HALVES_SHARED_LDS");
         if on {
             tracing::info!(
-                "MACBOX_HALVES_SHARED_LDS=1: one-wave64 groups share LDS between their two 32-lane halves without sync"
+                "PALMERA_HALVES_SHARED_LDS=1: one-wave64 groups share LDS between their two 32-lane halves without sync"
             );
         }
         on
@@ -193,7 +193,7 @@ pub fn halves_shared_lds() -> bool {
 
 /// Whether one-wave groups that share LDS get the exact order of
 /// `gdk_shader::emit::Options::lds_order` where there is one
-/// (`MACBOX_HALVES_LDS_ORDER=1`; the rule is in `mac_switches`).
+/// (`PALMERA_HALVES_LDS_ORDER=1`; the rule is in `mac_switches`).
 pub fn halves_lds_order() -> bool {
     crate::mac_switches::lds_order()
 }
@@ -201,27 +201,27 @@ pub fn halves_lds_order() -> bool {
 /// Whether lane reads across 32-lane halves are handed over through
 /// group-shared memory where every lane runs
 /// (`gdk_shader::emit::Options::halves_exchange`,
-/// `MACBOX_HALVES_EXCHANGE=1`; the rule is in `mac_switches`).
+/// `PALMERA_HALVES_EXCHANGE=1`; the rule is in `mac_switches`).
 pub fn halves_exchange() -> bool {
     crate::mac_switches::exchange()
 }
 
 /// Whether buffer loads through a descriptor around the code's constant
 /// table read it (`gdk_shader::emit::Options::code_table_loads`,
-/// `MACBOX_CODE_TABLE_LOADS=1`; the rule is in `mac_switches`).
+/// `PALMERA_CODE_TABLE_LOADS=1`; the rule is in `mac_switches`).
 pub fn code_table_loads() -> bool {
     crate::mac_switches::code_table_loads()
 }
 
 /// Whether the dwords of one console load are read four a call
-/// (`gdk_shader::emit::Options::wide_loads`, `MACBOX_SHADER_OPT=64`;
+/// (`gdk_shader::emit::Options::wide_loads`, `PALMERA_SHADER_OPT=64`;
 /// the rule is in `mac_switches`).
 pub fn wide_loads() -> bool {
     crate::mac_switches::wide_loads()
 }
 
 /// Whether, with that, every lane walks the skips around a hand-over
-/// (`gdk_shader::emit::Options::halves_walk`, `MACBOX_HALVES_WALK=1`;
+/// (`gdk_shader::emit::Options::halves_walk`, `PALMERA_HALVES_WALK=1`;
 /// the rule is in `mac_switches`).
 pub fn halves_walk() -> bool {
     crate::mac_switches::walk()
@@ -231,15 +231,15 @@ pub fn halves_walk() -> bool {
 /// reads as numbers come from the descriptor's source instead of stopping
 /// the program (`gdk_shader::emit::Options::descriptor_as_data`; the
 /// host then fills a buffer's record count into the view addresses,
-/// `descriptor::host`): only with `MACBOX_DESCRIPTOR_AS_DATA=1`, off by
+/// `descriptor::host`): only with `PALMERA_DESCRIPTOR_AS_DATA=1`, off by
 /// default.
 pub fn descriptor_as_data() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_DESCRIPTOR_AS_DATA");
+        let on = crate::switch::on("PALMERA_DESCRIPTOR_AS_DATA");
         if on {
             tracing::info!(
-                "MACBOX_DESCRIPTOR_AS_DATA=1: a program reading a descriptor's dwords as numbers \
+                "PALMERA_DESCRIPTOR_AS_DATA=1: a program reading a descriptor's dwords as numbers \
                  is translated where the descriptor's source answers them"
             );
         }
@@ -249,7 +249,7 @@ pub fn descriptor_as_data() -> bool {
 
 /// Whether, with half-local reads, the Mac port's hand-over across the
 /// halves comes before them (`gdk_shader::emit::Options::halves_across`,
-/// `MACBOX_HALVES_ACROSS=1`; the rule is in `mac_switches`).
+/// `PALMERA_HALVES_ACROSS=1`; the rule is in `mac_switches`).
 pub fn halves_across() -> bool {
     crate::mac_switches::across()
 }
@@ -257,7 +257,7 @@ pub fn halves_across() -> bool {
 /// Whether one-wave groups that share LDS across loop rounds get barriers
 /// where every thread that has not ended meets
 /// (`gdk_shader::emit::Options::lds_rounds`,
-/// `MACBOX_HALVES_LDS_ROUNDS=1`; the rule is in `mac_switches`).
+/// `PALMERA_HALVES_LDS_ROUNDS=1`; the rule is in `mac_switches`).
 pub fn halves_lds_rounds() -> bool {
     crate::mac_switches::lds_rounds()
 }
@@ -265,21 +265,21 @@ pub fn halves_lds_rounds() -> bool {
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over
 /// (`gdk_shader::emit::Options::halves_whole_wave`,
-/// `MACBOX_HALVES_WHOLE_WAVE=1`; the rule is in `mac_switches`).
+/// `PALMERA_HALVES_WHOLE_WAVE=1`; the rule is in `mac_switches`).
 pub fn halves_whole_wave() -> bool {
     crate::mac_switches::whole_wave()
 }
 
 /// Whether lane-dependent inputs stay out of the values one per console
 /// wave in halves (`gdk_shader::emit::Options::halves_uniform_strict`,
-/// `MACBOX_HALVES_UNIFORM_STRICT=1`; the rule is in `mac_switches`).
+/// `PALMERA_HALVES_UNIFORM_STRICT=1`; the rule is in `mac_switches`).
 pub fn halves_uniform_strict() -> bool {
     crate::mac_switches::uniform_strict()
 }
 
 /// Whether UAV loads after another lane's store get group barriers in
 /// wave64 compute programs (`gdk_shader::emit::Options::halves_order`,
-/// `MACBOX_HALVES_ORDER=1`; the rule is in `mac_switches`).
+/// `PALMERA_HALVES_ORDER=1`; the rule is in `mac_switches`).
 pub fn halves_order() -> bool {
     crate::mac_switches::halves_order()
 }
@@ -395,7 +395,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         options.halves_walk,
     );
     // And the Mac port's hand-over before half-local reads
-    // (`MACBOX_HALVES_ACROSS=1`); off, it adds nothing.
+    // (`PALMERA_HALVES_ACROSS=1`); off, it adds nothing.
     let key = if options.halves_across {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -404,7 +404,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And the four-dword loads (`MACBOX_SHADER_OPT=64`); off, nothing.
+    // And the four-dword loads (`PALMERA_SHADER_OPT=64`); off, nothing.
     let key = if options.wide_loads {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -413,7 +413,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And f16 results through the host's conversion (`MACBOX_F16_HOST=1`);
+    // And f16 results through the host's conversion (`PALMERA_F16_HOST=1`);
     // off, nothing.
     let key = if options.f16_host {
         let mut h = blake3::Hasher::new();
@@ -423,7 +423,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And quad permutations as one quad operation (`MACBOX_QUAD_SWAP=1`);
+    // And quad permutations as one quad operation (`PALMERA_QUAD_SWAP=1`);
     // off, nothing.
     let key = if options.quad_swap {
         let mut h = blake3::Hasher::new();
@@ -433,7 +433,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And the BVH tests that all miss (`MACBOX_BVH_MISS=1`); off, nothing.
+    // And the BVH tests that all miss (`PALMERA_BVH_MISS=1`); off, nothing.
     let key = if options.bvh_miss {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -442,7 +442,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And the LDS order across loop rounds (`MACBOX_HALVES_LDS_ROUNDS=1`);
+    // And the LDS order across loop rounds (`PALMERA_HALVES_LDS_ROUNDS=1`);
     // off, it adds nothing.
     let key = if options.lds_rounds {
         let mut h = blake3::Hasher::new();
@@ -452,7 +452,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And descriptor dwords read as data (`MACBOX_DESCRIPTOR_AS_DATA=1`):
+    // And descriptor dwords read as data (`PALMERA_DESCRIPTOR_AS_DATA=1`):
     // a program it translates is refused without it. Off, nothing.
     let key = if options.descriptor_as_data {
         let mut h = blake3::Hasher::new();
@@ -463,7 +463,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         key
     };
     // And the whole-wave walk and first-lane hand-over
-    // (`MACBOX_HALVES_WHOLE_WAVE=1`); off, it adds nothing.
+    // (`PALMERA_HALVES_WHOLE_WAVE=1`); off, it adds nothing.
     let key = if options.halves_whole_wave {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -472,7 +472,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And that switch without its LDS part (`MACBOX_HALVES_WHOLE_WAVE_LDS`);
+    // And that switch without its LDS part (`PALMERA_HALVES_WHOLE_WAVE_LDS`);
     // off, it adds nothing.
     let key = if options.halves_whole_wave_no_lds {
         let mut h = blake3::Hasher::new();
@@ -482,7 +482,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And buffer loads of the code's table (`MACBOX_CODE_TABLE_LOADS=1`);
+    // And buffer loads of the code's table (`PALMERA_CODE_TABLE_LOADS=1`);
     // off, nothing.
     let key = if options.code_table_loads {
         let mut h = blake3::Hasher::new();
@@ -492,7 +492,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And title-memory reads across a page (`MACBOX_CROSS_PAGE_READS=1`);
+    // And title-memory reads across a page (`PALMERA_CROSS_PAGE_READS=1`);
     // off, nothing.
     let key = if options.cross_page_reads {
         let mut h = blake3::Hasher::new();
@@ -513,7 +513,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         key
     };
     // And the form for dispatches counted in threads (the BVH builder's,
-    // `MACBOX_BVH_BUILDER=1`); off, it adds nothing.
+    // `PALMERA_BVH_BUILDER=1`); off, it adds nothing.
     let key = if options.thread_counts {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -523,7 +523,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         key
     };
     // And lane-dependent inputs kept out of the values one per console wave
-    // (`MACBOX_HALVES_UNIFORM_STRICT=1`); off, nothing.
+    // (`PALMERA_HALVES_UNIFORM_STRICT=1`); off, nothing.
     let key = if options.halves_uniform_strict {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -532,7 +532,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And the UAV order across 32-lane halves (`MACBOX_HALVES_ORDER=1`);
+    // And the UAV order across 32-lane halves (`PALMERA_HALVES_ORDER=1`);
     // off, nothing.
     let key = if options.halves_order {
         let mut h = blake3::Hasher::new();
@@ -542,7 +542,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And the clean-up passes over each module (`MACBOX_SHADER_CLEAN=1`,
+    // And the clean-up passes over each module (`PALMERA_SHADER_CLEAN=1`,
     // which of them); off, nothing.
     let key = if options.shader_clean != 0 {
         let mut h = blake3::Hasher::new();
@@ -553,7 +553,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
     } else {
         key
     };
-    // And the float shortcuts (`MACBOX_FAST_MATH=1`); off, nothing.
+    // And the float shortcuts (`PALMERA_FAST_MATH=1`); off, nothing.
     let key = if options.fast_math {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -563,7 +563,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         key
     };
     // And the first lane handed over at one barrier
-    // (`MACBOX_HALVES_FAST_FIRST=1`); off, nothing.
+    // (`PALMERA_HALVES_FAST_FIRST=1`); off, nothing.
     let key = if options.halves_fast_first {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -573,7 +573,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         key
     };
     // And no flush of values that cannot be denormals
-    // (`MACBOX_FAST_FLUSH=1`); off, nothing.
+    // (`PALMERA_FAST_FLUSH=1`); off, nothing.
     let key = if options.fast_flush {
         let mut h = blake3::Hasher::new();
         h.update(&key);
@@ -583,7 +583,7 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
         key
     };
     // And the marks left out or left to the host (mac, prep115:
-    // `MACBOX_READ_MARKS=0|host|verify`, `MACBOX_WRITE_MARKS=0`); both
+    // `PALMERA_READ_MARKS=0|host|verify`, `PALMERA_WRITE_MARKS=0`); both
     // in the shader, as before, nothing.
     let key = marks_key(key, options);
     // Metal omits view-mark writes (`view_marks: false`), which gets its own cache key.
@@ -618,9 +618,9 @@ pub(crate) fn translation_build(options: gdk_shader::emit::Options) -> &'static 
 }
 
 /// How the BVH builder's own forms are translated under
-/// `MACBOX_BVH_BUILDER=1` (`crate::pipeline::builder`): as this run's
+/// `PALMERA_BVH_BUILDER=1` (`crate::pipeline::builder`): as this run's
 /// settings say, but with no half of a console wave answering on its own
-/// (`MACBOX_HALVES_LOCAL` and `MACBOX_HALVES_SHARED_LDS` off), so that a
+/// (`PALMERA_HALVES_LOCAL` and `PALMERA_HALVES_SHARED_LDS` off), so that a
 /// read across the halves is handed over exactly or the program is refused;
 /// `thread_counts` for the form of dispatches counted in threads.
 pub(crate) fn exact_options(thread_counts: bool) -> gdk_shader::emit::Options {
@@ -674,7 +674,7 @@ pub(crate) fn runtime_options() -> gdk_shader::emit::Options {
         lds_rounds: crate::mac_switches::lds_rounds(),
         descriptor_as_data: descriptor_as_data(),
         halves_whole_wave: crate::mac_switches::whole_wave(),
-        // Per program (`host_shader_with`, `MACBOX_HALVES_WHOLE_WAVE_LDS`).
+        // Per program (`host_shader_with`, `PALMERA_HALVES_WHOLE_WAVE_LDS`).
         halves_whole_wave_no_lds: false,
         code_table_loads: crate::mac_switches::code_table_loads(),
         cross_page_reads: crate::mac_switches::cross_page_reads(),
@@ -687,7 +687,7 @@ pub(crate) fn runtime_options() -> gdk_shader::emit::Options {
         fast_math: crate::mac_switches::fast_math(),
         halves_fast_first: crate::mac_switches::fast_first(),
         fast_flush: crate::mac_switches::fast_flush(),
-        // mac (prep115): `MACBOX_READ_MARKS`, `MACBOX_WRITE_MARKS`.
+        // mac (prep115): `PALMERA_READ_MARKS`, `PALMERA_WRITE_MARKS`.
         no_read_marks: crate::marks::read_marks() == crate::marks::ReadMarks::Off,
         no_write_marks: !crate::marks::write_marks(),
         host_read_marks: crate::marks::host_on(),
@@ -711,7 +711,7 @@ pub(crate) fn host_shader_with(
     let mut options = options;
     // One program at a time, if the switch lists hashes (mac).
     options.uav_size_level0 = crate::mac_switches::uav_size_level0_for(container);
-    // Selective host FP16 allowlist/denylist (`MACBOX_F16_HOST` / `MACBOX_F16_HOST_DENY`).
+    // Selective host FP16 allowlist/denylist (`PALMERA_F16_HOST` / `PALMERA_F16_HOST_DENY`).
     options.f16_host = crate::mac_switches::f16_host_for(container);
     // The whole-wave switch's LDS part, if a list leaves this program out.
     options.halves_whole_wave_no_lds =
@@ -1210,7 +1210,7 @@ fn decode_linked(bytes: &[u8]) -> Option<Result<(HostShader, Option<HostShader>)
 mod tests {
     use super::*;
 
-    /// The rounds are on wherever the locks are, `MACBOX_ATOMIC_LOCK_ROUNDS=0`
+    /// The rounds are on wherever the locks are, `PALMERA_ATOMIC_LOCK_ROUNDS=0`
     /// turns them off, and without the locks there are none .
     #[test]
     fn lock_rounds_are_on_with_the_locks_unless_turned_off() {
@@ -1221,7 +1221,7 @@ mod tests {
         assert!(!rounds_on(false, Some("1")), "nor when asked for");
     }
 
-    /// `MACBOX_BVH_MISS` changes the translation, so the cache keys on it;
+    /// `PALMERA_BVH_MISS` changes the translation, so the cache keys on it;
     /// off, the key is the one without it.
     #[test]
     fn the_cache_keys_on_bvh_miss() {
@@ -1231,7 +1231,7 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(gdk_shader::emit::Options { bvh_miss: false, ..off }));
     }
 
-    /// `MACBOX_DESCRIPTOR_AS_DATA` changes the translation, so the cache
+    /// `PALMERA_DESCRIPTOR_AS_DATA` changes the translation, so the cache
     /// keys on it; off, the key is the one without it.
     #[test]
     fn the_cache_keys_on_descriptor_as_data() {
@@ -1243,7 +1243,7 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(gdk_shader::emit::Options { descriptor_as_data: false, ..off }));
     }
 
-    /// `MACBOX_HALVES_WHOLE_WAVE` changes translations, so the cache keys on
+    /// `PALMERA_HALVES_WHOLE_WAVE` changes translations, so the cache keys on
     /// it; off, the key is the one without it.
     #[test]
     fn the_cache_keys_on_halves_whole_wave() {
@@ -1253,7 +1253,7 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(gdk_shader::emit::Options { halves_whole_wave: false, ..off }));
     }
 
-    /// `MACBOX_SHADER_CLEAN` changes translations, so the cache keys on it
+    /// `PALMERA_SHADER_CLEAN` changes translations, so the cache keys on it
     /// and on which passes; off, the key is the one without it.
     #[test]
     fn the_cache_keys_on_shader_clean() {
@@ -1406,9 +1406,9 @@ mod tests {
         assert_eq!(translation_build(off), translation_build(gdk_shader::emit::Options { fast_flush: false, ..off }));
     }
 
-    /// Each kind of mark left out (mac, prep115: `MACBOX_READ_MARKS=0`,
-    /// `MACBOX_WRITE_MARKS=0`), and read marks left to the host
-    /// (`MACBOX_READ_MARKS=host`, `verify`), change translations, so the
+    /// Each kind of mark left out (mac, prep115: `PALMERA_READ_MARKS=0`,
+    /// `PALMERA_WRITE_MARKS=0`), and read marks left to the host
+    /// (`PALMERA_READ_MARKS=host`, `verify`), change translations, so the
     /// cache keys on each apart; both kept in the shader, the key is the
     /// one before the switches.
     #[test]
@@ -1558,8 +1558,8 @@ mod tests {
                 host_wave32()
             )
         );
-        // Half-local reads (`MACBOX_HALVES_LOCAL=1`) and shared LDS in
-        // halves (`MACBOX_HALVES_SHARED_LDS=1`) are entries of their own
+        // Half-local reads (`PALMERA_HALVES_LOCAL=1`) and shared LDS in
+        // halves (`PALMERA_HALVES_SHARED_LDS=1`) are entries of their own
         // in every combination; off, the key is what it was without them.
         for n in 0..8u8 {
             let (l, b, w) = (n & 1 != 0, n & 2 != 0, n & 4 != 0);

@@ -1,9 +1,9 @@
-//! mac: the calls into `macbox_metal.so`, the unix side of the Metal
+//! mac: the calls into `palmera_metal.so`, the unix side of the Metal
 //! backend (built with the stub DLL by tools/macos/metal-bridge.sh).
 //!
-//! Wine loads the stub `macbox_metal.dll` as a builtin DLL and binds the
+//! Wine loads the stub `palmera_metal.dll` as a builtin DLL and binds the
 //! library to it, when the library's folder is on `WINEDLLPATH`. The stub
-//! has to be found first: by its full path in `MACBOX_METAL_DLL`, else
+//! has to be found first: by its full path in `PALMERA_METAL_DLL`, else
 //! beside gdk-run.exe (Wine does not search `WINEDLLPATH` for a builtin it
 //! is asked for by name). `NtQueryVirtualMemory` with class 1000 gives the
 //! library's handle, and ntdll's `__wine_unix_call(handle, code, args)`
@@ -43,7 +43,7 @@ pub(crate) enum Call {
     View = 14,
     BufferView = 15,
     NewBuffer = 16,
-    #[cfg(all(test, macbox_dxc_metal))]
+    #[cfg(all(test, palmera_dxc_metal))]
     ArchiveStats = 17,
     PollMouse = 18,
     PollGamepad = 19,
@@ -151,8 +151,8 @@ pub(crate) struct InitArgs {
     pub(crate) working_set: u64,
     pub(crate) unified: u64,
     pub(crate) max_samplers: u64,
-    /// The pipeline cache folder (`MACBOX_METAL_CACHE`, else
-    /// `MACBOX_CACHE_DIR`; a POSIX or Wine `Z:` path), NUL-ended; empty: none.
+    /// The pipeline cache folder (`PALMERA_METAL_CACHE`, else
+    /// `PALMERA_CACHE_DIR`; a POSIX or Wine `Z:` path), NUL-ended; empty: none.
     pub(crate) cache: [u8; 1024],
     pub(crate) name: [u8; 64],
     pub(crate) err: [u8; 128],
@@ -356,7 +356,7 @@ pub(crate) struct SamplerArgs {
 
 /// The pipeline archive's counters (`archive_stats`); `flush` first waits
 /// for queued registrations and writes the shard if it changed.
-#[cfg(all(test, macbox_dxc_metal))]
+#[cfg(all(test, palmera_dxc_metal))]
 #[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 pub(crate) struct ArchiveStatsArgs {
@@ -420,14 +420,14 @@ fn wide(text: &str) -> Vec<u16> {
 impl Bridge {
     /// Loads the stub and finds its unix library.
     pub(crate) fn load() -> Result<Bridge, String> {
-        let path = std::env::var("MACBOX_METAL_DLL").unwrap_or_else(|_| "macbox_metal.dll".into());
+        let path = std::env::var("PALMERA_METAL_DLL").unwrap_or_else(|_| "palmera_metal.dll".into());
         // SAFETY: plain loader calls with NUL-ended names; the function
         // pointers have the types of Wine's exports.
         unsafe {
             let module = LoadLibraryW(wide(&path).as_ptr());
             if module.is_null() {
                 return Err(format!(
-                    "{path} did not load (set MACBOX_METAL_DLL to the stub's path, and put its folder's parent on WINEDLLPATH)"
+                    "{path} did not load (set PALMERA_METAL_DLL to the stub's path, and put its folder's parent on WINEDLLPATH)"
                 ));
             }
             let ntdll = GetModuleHandleW(wide("ntdll.dll").as_ptr());
@@ -450,7 +450,7 @@ impl Bridge {
             if status != 0 || handle == 0 {
                 return Err(format!(
                     "{path} loaded without its unix library (status {status:#x}): is it the stamped stub, and is \
-                     macbox_metal.so in x86_64-unix beside its folder on WINEDLLPATH?"
+                     palmera_metal.so in x86_64-unix beside its folder on WINEDLLPATH?"
                 ));
             }
             let unix_call: UnixCall = std::mem::transmute(call);

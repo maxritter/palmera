@@ -22,10 +22,10 @@ use super::xasync::{E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL};
 use super::xgameruntime::{HRESULT, S_OK};
 use crate::{HleExport, HleModule};
 
-// macOS port: input switches of our own (`MACBOX_INPUT_*`), off by default.
+// macOS port: input switches of our own (`PALMERA_INPUT_*`), off by default.
 #[path = "gameinput_mac.rs"]
 mod mac;
-/// A `MACBOX_KEYS` key: a letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`,
+/// A `PALMERA_KEYS` key: a letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`,
 /// `Up`, `Down`, `Left`, `Right` (the stand-in pad's table maps them to
 /// buttons).
 #[cfg(windows)]
@@ -136,7 +136,7 @@ trait Source: Send {
     fn pad(&mut self, slot: usize) -> Option<PadState>;
     /// Keys held down; none while the title's window lacks focus.
     fn keys(&mut self) -> Vec<KeyState>;
-    /// Scripted diagnostic keys (`MACBOX_KEYS`), independent of focus.
+    /// Scripted diagnostic keys (`PALMERA_KEYS`), independent of focus.
     #[cfg(any(test, feature = "diagnostics"))]
     fn scripted_keys(&mut self) -> Vec<KeyState> {
         Vec::new()
@@ -149,7 +149,7 @@ trait Source: Send {
     fn rumble(&mut self, slot: usize, low: u16, high: u16);
 }
 
-/// Default right-stick deflection per unit of mouse delta (`MACBOX_MOUSE_SENS`;
+/// Default right-stick deflection per unit of mouse delta (`PALMERA_MOUSE_SENS`;
 /// `0.025` = 40 px per poll tick for full deflection).
 #[cfg(any(windows, test))]
 const DEFAULT_MOUSE_SENS: f64 = 0.025;
@@ -202,7 +202,7 @@ fn fallback(keys: &[KeyState]) -> PadState {
     }
 }
 
-/// Combines `extra` (from mouse look or `MACBOX_KEYS`) onto `base`.
+/// Combines `extra` (from mouse look or `PALMERA_KEYS`) onto `base`.
 fn merge_pad(base: PadState, extra: PadState) -> PadState {
     PadState {
         buttons: base.buttons | extra.buttons,
@@ -215,7 +215,7 @@ fn merge_pad(base: PadState, extra: PadState) -> PadState {
     }
 }
 
-/// Applies `scripted` keys to the first connected host pad, so `MACBOX_KEYS`
+/// Applies `scripted` keys to the first connected host pad, so `PALMERA_KEYS`
 /// works even when an XInput or virtual controller disables `FALLBACK`.
 #[cfg(any(test, feature = "diagnostics"))]
 fn merge_scripted(pads: &mut [Option<PadState>; PADS], scripted: &[KeyState]) {
@@ -285,7 +285,7 @@ fn kind(index: usize) -> u32 {
 impl Device {
     fn new(index: usize, one_pad: bool) -> Device {
         let mut id = [0; 32];
-        id[..6].copy_from_slice(b"macbox");
+        id[..7].copy_from_slice(b"palmera");
         id[31] = index as u8 + 1;
         let info = DeviceInfo {
             size: size_of::<DeviceInfo>() as u32,
@@ -293,7 +293,7 @@ impl Device {
             root_id: id,
             supported_input: kind(index),
             // Low and high frequency.
-            // macOS port: the one pad's too (`MACBOX_ONE_PAD`).
+            // macOS port: the one pad's too (`PALMERA_ONE_PAD`).
             rumble_motors: if index < PADS || one_pad && index == FALLBACK {
                 0x3
             } else {
@@ -433,7 +433,7 @@ pub struct Hub {
     /// Apart from the state: XInput can be slow, and the title reads
     /// readings every frame.
     source: Mutex<Box<dyn Source>>,
-    /// macOS port: the title sees one pad (`MACBOX_ONE_PAD`, gameinput_mac.rs).
+    /// macOS port: the title sees one pad (`PALMERA_ONE_PAD`, gameinput_mac.rs).
     one_pad: bool,
     state: Mutex<State>,
     /// A device callback returned.
@@ -630,7 +630,7 @@ impl State {
         events
     }
 
-    /// macOS port: [`State::poll`] with `MACBOX_ONE_PAD` (gameinput_mac.rs):
+    /// macOS port: [`State::poll`] with `PALMERA_ONE_PAD` (gameinput_mac.rs):
     /// the host slots stay empty and the keyboard's stand-in, always there,
     /// takes the keys, scripted keys and every host pad.
     fn poll_one_pad(
@@ -1141,7 +1141,7 @@ extern "system" fn device_status(this: *const Device) -> u32 {
 extern "system" fn set_rumble(this: *const Device, params: *const [f32; 4]) {
     // SAFETY: one of our devices.
     let device = unsafe { &*this };
-    // macOS port: the one pad is every host pad (`MACBOX_ONE_PAD`).
+    // macOS port: the one pad is every host pad (`PALMERA_ONE_PAD`).
     let one_pad = device.hub().one_pad && device.index == FALLBACK;
     if device.index >= PADS && !one_pad {
         return;
@@ -1384,12 +1384,12 @@ mod host {
         fn enabled() -> bool {
             static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             *ON.get_or_init(|| {
-                let on = !std::env::var("MACBOX_MOUSE_PAD")
+                let on = !std::env::var("PALMERA_MOUSE_PAD")
                     .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"));
                 if on {
                     tracing::info!(
                         sens = Self::sensitivity(),
-                        "mouse-to-gamepad look enabled (MACBOX_MOUSE_PAD=1): click game window to capture cursor for right stick, LMB=RT, RMB=LT, Scroll=LB/RB, Esc or F8 releases"
+                        "mouse-to-gamepad look enabled (PALMERA_MOUSE_PAD=1): click game window to capture cursor for right stick, LMB=RT, RMB=LT, Scroll=LB/RB, Esc or F8 releases"
                     );
                 }
                 on
@@ -1399,7 +1399,7 @@ mod host {
         fn sensitivity() -> f64 {
             static SENS: std::sync::OnceLock<f64> = std::sync::OnceLock::new();
             *SENS.get_or_init(|| {
-                std::env::var("MACBOX_MOUSE_SENS")
+                std::env::var("PALMERA_MOUSE_SENS")
                     .ok()
                     .and_then(|v| v.trim().parse::<f64>().ok())
                     .filter(|v| v.is_finite() && *v > 0.0)
@@ -1519,11 +1519,11 @@ mod host {
     #[derive(Default)]
     pub(super) struct Host {
         empty_until: [Option<Instant>; PADS],
-        /// macOS port: `MACBOX_INPUT_REFOCUS`.
+        /// macOS port: `PALMERA_INPUT_REFOCUS`.
         refocus: super::mac::Refocus,
-        /// macOS port: `MACBOX_INPUT_WATCH`.
+        /// macOS port: `PALMERA_INPUT_WATCH`.
         watch: super::mac::Watch,
-        /// macOS port: `MACBOX_PAD_REARM`.
+        /// macOS port: `PALMERA_PAD_REARM`.
         rearm: super::mac::PadRearm,
         /// Virtual-gamepad right stick and triggers from host mouse.
         mouse: MousePad,
@@ -1546,12 +1546,12 @@ mod host {
 
     impl Source for Host {
         fn pad(&mut self, slot: usize) -> Option<PadState> {
-            // macOS port: `MACBOX_HOST_PADS=0` leaves every XInput slot empty, so
+            // macOS port: `PALMERA_HOST_PADS=0` leaves every XInput slot empty, so
             // only the keyboard's stand-in pad exists (bench runs: a controller
             // waking over Bluetooth took over from the scripted keys and paused
             // the title, queue89).
             static HOST_PADS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            if !*HOST_PADS.get_or_init(|| std::env::var("MACBOX_HOST_PADS").as_deref() != Ok("0")) {
+            if !*HOST_PADS.get_or_init(|| std::env::var("PALMERA_HOST_PADS").as_deref() != Ok("0")) {
                 return self.rearm.pad(slot, Some(None), now());
             }
             // Native macOS GameController.framework (DualShock 4, DualSense,
@@ -1581,7 +1581,7 @@ mod host {
                 self.watch.pad(slot, None, now());
                 return self.rearm.pad(slot, Some(None), now());
             }
-            // macOS port: XInput is not asked while `MACBOX_PAD_REARM`
+            // macOS port: XInput is not asked while `PALMERA_PAD_REARM`
             // re-arms its reads; the slot reports what the watchdog says.
             if !self.rearm.may_ask(now()) {
                 return self.rearm.pad(slot, None, now());
@@ -1602,7 +1602,7 @@ mod host {
 
         fn keys(&mut self) -> Vec<KeyState> {
             // macOS port: scripted keys also in the normal build, so a test
-            // run needs nobody at the keyboard (empty unless MACBOX_KEYS is set).
+            // run needs nobody at the keyboard (empty unless PALMERA_KEYS is set).
             let mut down = scripted();
             let focused = focused();
             let mut held = Vec::new();
@@ -1639,8 +1639,8 @@ mod host {
 
         fn rumble(&mut self, slot: usize, low: u16, high: u16) {
             self.watch.rumble(slot, low, high, now());
-            // macOS port: `MACBOX_PAD_RUMBLE=0` drops it; not while
-            // `MACBOX_PAD_REARM` re-arms XInput.
+            // macOS port: `PALMERA_PAD_RUMBLE=0` drops it; not while
+            // `PALMERA_PAD_REARM` re-arms XInput.
             if super::mac::rumble_dropped() || !self.rearm.rumble(slot, low, high, now()) {
                 return;
             }
@@ -1653,7 +1653,7 @@ mod host {
         }
     }
 
-    /// Debugging aid: `MACBOX_KEYS=<seconds>:<key>,...` holds each key for
+    /// Debugging aid: `PALMERA_KEYS=<seconds>:<key>,...` holds each key for
     /// 0.2 s that long after input starts, with or without focus. A key is a
     /// letter, a digit, or `Enter`, `Esc`, `Tab`, `Back`, `Up`, `Down`,
     /// `Left`, `Right` (the stand-in pad's table maps them to buttons).
@@ -1662,7 +1662,7 @@ mod host {
     fn scripted() -> Vec<u8> {
         type Script = (Instant, Vec<(Duration, u8, Duration)>);
         static SCRIPT: LazyLock<Script> = LazyLock::new(|| {
-            let list = std::env::var("MACBOX_KEYS").unwrap_or_default();
+            let list = std::env::var("PALMERA_KEYS").unwrap_or_default();
             let keys = list.split(',').filter_map(|entry| {
                 let (at, key) = entry.split_once(':')?;
                 let (key, held) = match key.split_once(':') {
@@ -1895,7 +1895,7 @@ mod tests {
         assert_eq!(r.classify("GameInput.dll", &ImportSymbol::Ordinal(2)), None);
     }
 
-    /// `MACBOX_ONE_PAD` (from trustno1 e878a2dd1): a host pad switched on
+    /// `PALMERA_ONE_PAD` (from trustno1 e878a2dd1): a host pad switched on
     /// feeds the stand-in beside the keyboard and the scripted keys, takes
     /// its rumble, and no device comes or goes.
     #[test]

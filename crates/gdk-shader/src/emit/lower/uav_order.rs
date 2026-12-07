@@ -29,7 +29,7 @@
 //! The count is always made and logged once per translation
 //! ([`take_halves_order`], `gdk_gpu`'s "UAV order across 32-lane
 //! halves" line); the barriers only with `emit::Options::halves_order`
-//! (`MACBOX_HALVES_ORDER=1`, mac).
+//! (`PALMERA_HALVES_ORDER=1`, mac).
 
 use super::*;
 

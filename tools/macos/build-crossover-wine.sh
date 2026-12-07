@@ -1,7 +1,7 @@
 #!/bin/zsh
 # Builds CodeWeavers' CrossOver Wine (GPL source, published by CodeWeavers)
 # for x86_64 under Rosetta and installs it into target/wine-cx. D3DMetal is
-# made for this Wine, and its memory APIs are new enough for MacBox.
+# made for this Wine, and its memory APIs are new enough for Palmera.
 #
 # DEPS names an x86_64 prefix with FreeType, GnuTLS and SDL2, as
 # tools/macos/build-deps.sh builds it.
@@ -21,7 +21,7 @@ DEPS_REAL="${DEPS:?set DEPS to an x86_64 prefix with FreeType, GnuTLS and SDL2}"
 # Wine's build splits flags at spaces, and both the project and the deps
 # can live under folders with spaces in their names. Space-free links to
 # them keep every path in the build free of spaces.
-ALIAS="$HOME/Library/Caches/macbox-gdk"
+ALIAS="$HOME/Library/Caches/palmera"
 mkdir -p "$ALIAS" "$ROOT/target"
 ln -sfn "$ROOT/target" "$ALIAS/target"
 # The deps are copied, and each library's recorded path is pointed at the
@@ -74,8 +74,8 @@ SRC="$WORK/sources/wine"
 # Vulkan. A fallback name lets it compile, and loading it then fails
 # cleanly at run time. D3DMetal does not use Vulkan.
 VK="$SRC/dlls/win32u/vulkan.c"
-if ! grep -q 'macbox-gdk fallback' "$VK"; then
-  printf '%s\n' '/* macbox-gdk fallback */' '#ifndef SONAME_LIBVULKAN' '#define SONAME_LIBVULKAN "libvulkan.1.dylib"' '#endif' | cat - "$VK" > "$VK.new"
+if ! grep -q 'palmera fallback' "$VK"; then
+  printf '%s\n' '/* palmera fallback */' '#ifndef SONAME_LIBVULKAN' '#define SONAME_LIBVULKAN "libvulkan.1.dylib"' '#endif' | cat - "$VK" > "$VK.new"
   mv "$VK.new" "$VK"
 fi
 
@@ -147,5 +147,5 @@ else
     install -m 755 "$DEPS/lib/lib$lib.dylib" "$PREFIX/lib/"
   done
 fi
-stamp > "$PREFIX/.macbox-patches"
+stamp > "$PREFIX/.palmera-patches"
 echo "installed in $PREFIX"

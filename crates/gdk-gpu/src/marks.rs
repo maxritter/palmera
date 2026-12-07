@@ -2,7 +2,7 @@
 //! (`gdk_shader::emit`, "Read marks" and "Write marks"), each its own
 //! part of the shader cache's key (`crate::shader_cache::translation_build`).
 //!
-//! * `MACBOX_READ_MARKS`: `1` or unset, as before: every image read of a
+//! * `PALMERA_READ_MARKS`: `1` or unset, as before: every image read of a
 //!   texture view a program takes from the heap itself marks the view's
 //!   heap index in the bitmap (`crate::shadow::take_reads`), so that views
 //!   left null until read are made, and the eviction pass sees what is
@@ -31,7 +31,7 @@
 //!   submission the host counts the slots shaders marked there that it did
 //!   not work out within the last two frames ([`check`]; must be 0), and
 //!   takes them as read marks, so the picture is `host`'s.
-//! * `MACBOX_WRITE_MARKS`: `1` or unset, as before: stores and atomics
+//! * `PALMERA_WRITE_MARKS`: `1` or unset, as before: stores and atomics
 //!   through heap buffer views mark the pages they write, which go back
 //!   into title memory (`crate::shadow::take_marks`; the lander's and the
 //!   relay's write sets read them). `0`: none, for measurements only
@@ -45,7 +45,7 @@
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering::Relaxed};
 use std::sync::{Mutex, OnceLock};
 
-/// How image reads of heap texture views are marked (`MACBOX_READ_MARKS`).
+/// How image reads of heap texture views are marked (`PALMERA_READ_MARKS`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ReadMarks {
     /// In the shader, as before.
@@ -58,7 +58,7 @@ pub(crate) enum ReadMarks {
     Verify,
 }
 
-/// `MACBOX_READ_MARKS`'s rule: `0` is [`ReadMarks::Off`], `host` and
+/// `PALMERA_READ_MARKS`'s rule: `0` is [`ReadMarks::Off`], `host` and
 /// `verify` theirs, anything else (unset, `1`) [`ReadMarks::Gpu`].
 pub(crate) fn read_rule(value: Option<&str>) -> ReadMarks {
     match value.map(str::trim) {
@@ -70,18 +70,18 @@ pub(crate) fn read_rule(value: Option<&str>) -> ReadMarks {
 }
 
 /// Whether translations leave the read marks of user-data indices to the
-/// host (`MACBOX_READ_MARKS=host` or `verify`).
+/// host (`PALMERA_READ_MARKS=host` or `verify`).
 pub(crate) fn host_on() -> bool {
     matches!(read_marks(), ReadMarks::Host | ReadMarks::Verify)
 }
 
-/// `MACBOX_READ_MARKS`, read once; defaults to [`ReadMarks::Off`] on native
+/// `PALMERA_READ_MARKS`, read once; defaults to [`ReadMarks::Off`] on native
 /// Metal (where descriptors mirror immediately and the scratch marks buffer is
 /// never read back) and [`ReadMarks::Gpu`] elsewhere.
 pub(crate) fn read_marks() -> ReadMarks {
     static MODE: OnceLock<ReadMarks> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let env = std::env::var("MACBOX_READ_MARKS").ok();
+        let env = std::env::var("PALMERA_READ_MARKS").ok();
         let mode = match env.as_deref() {
             Some(v) => read_rule(Some(v)),
             #[cfg(windows)]
@@ -90,15 +90,15 @@ pub(crate) fn read_marks() -> ReadMarks {
         };
         match mode {
             ReadMarks::Off => tracing::warn!(
-                "MACBOX_READ_MARKS=0: shaders set no read marks (a measurement): texture views left null until a \
+                "PALMERA_READ_MARKS=0: shaders set no read marks (a measurement): texture views left null until a \
                  shader reads them stay null, and the eviction pass sees no heap reads"
             ),
             ReadMarks::Host => tracing::info!(
-                "MACBOX_READ_MARKS=host: reads of heap texture views at indices made of user data and constants \
+                "PALMERA_READ_MARKS=host: reads of heap texture views at indices made of user data and constants \
                  are marked by the host at each draw, not in the shader (the line \"read marks by the host\")"
             ),
             ReadMarks::Verify => tracing::info!(
-                "MACBOX_READ_MARKS=verify: as host, and those reads are marked in the shader too, in bits of \
+                "PALMERA_READ_MARKS=verify: as host, and those reads are marked in the shader too, in bits of \
                  their own, against which the host's are checked (the line \"read marks by the host\": \
                  not worked out must be 0)"
             ),
@@ -108,18 +108,18 @@ pub(crate) fn read_marks() -> ReadMarks {
     })
 }
 
-/// `MACBOX_WRITE_MARKS`'s rule: on unless `0`.
+/// `PALMERA_WRITE_MARKS`'s rule: on unless `0`.
 pub(crate) fn write_rule(value: Option<&str>) -> bool {
     value.map(str::trim) != Some("0")
 }
 
-/// `MACBOX_WRITE_MARKS`, read once; defaults to `false` on native Metal (where
+/// `PALMERA_WRITE_MARKS`, read once; defaults to `false` on native Metal (where
 /// title buffers are zero-copy wrapped and `view_writes` marks are scratch)
 /// and `true` elsewhere.
 pub(crate) fn write_marks() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let env = std::env::var("MACBOX_WRITE_MARKS").ok();
+        let env = std::env::var("PALMERA_WRITE_MARKS").ok();
         let on = match env.as_deref() {
             Some(v) => write_rule(Some(v)),
             #[cfg(windows)]
@@ -128,7 +128,7 @@ pub(crate) fn write_marks() -> bool {
         };
         if !on {
             tracing::warn!(
-                "MACBOX_WRITE_MARKS=0: shaders set no write marks (a measurement): their writes through heap buffer \
+                "PALMERA_WRITE_MARKS=0: shaders set no write marks (a measurement): their writes through heap buffer \
                  views go back into title memory only where a list declared them"
             );
         }
@@ -369,7 +369,7 @@ pub(crate) fn check(bits: &mut [u32]) -> Vec<u32> {
             tracing::warn!(
                 missed = missed.len(),
                 first = ?&missed[..missed.len().min(8)],
-                "MACBOX_READ_MARKS=verify: shaders read heap texture views the host did not work out (must be 0)"
+                "PALMERA_READ_MARKS=verify: shaders read heap texture views the host did not work out (must be 0)"
             );
         }
     }
@@ -418,7 +418,7 @@ static MISSED_TOTAL: AtomicU64 = AtomicU64::new(0);
 fn line(frames: f64, counts: [u64; 8], total: u64, verify: bool) -> String {
     let [lists, slots, checks, marked, missed, draws, failed, micros] = counts;
     let mut text = format!(
-        "read marks by the host (MACBOX_READ_MARKS={}): {:.1} slots/frame in {:.1} lists/frame; {:.1} draws/frame \
+        "read marks by the host (PALMERA_READ_MARKS={}): {:.1} slots/frame in {:.1} lists/frame; {:.1} draws/frame \
          read title memory for theirs at the submission, in {:.2} ms/frame, {failed} programs not worked out \
          (a view or memory not there)",
         if verify { "verify" } else { "host" },
@@ -530,7 +530,7 @@ mod tests {
     #[test]
     fn the_line_names_its_mode_and_the_misses() {
         let host = line(2.0, [4, 10, 0, 0, 0, 6, 1, 3000], 0, false);
-        assert!(host.contains("MACBOX_READ_MARKS=host") && host.contains("5.0 slots/frame in 2.0 lists"), "{host}");
+        assert!(host.contains("PALMERA_READ_MARKS=host") && host.contains("5.0 slots/frame in 2.0 lists"), "{host}");
         assert!(host.contains("3.0 draws/frame") && host.contains("1.50 ms/frame, 1 programs"), "{host}");
         assert!(!host.contains("verify:"), "{host}");
         let verify = line(1.0, [1, 3, 2, 3, 1, 0, 0, 0], 4, true);

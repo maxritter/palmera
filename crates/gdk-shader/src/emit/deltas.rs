@@ -21,7 +21,7 @@ use crate::ShaderError;
 use crate::dxbc::{Container, FourCC};
 
 /// The semantics of P10 and P20 inputs; the index is the attribute's row.
-pub const VERTEX_DELTAS: [&str; 2] = ["MACBOX_P10", "MACBOX_P20"];
+pub const VERTEX_DELTAS: [&str; 2] = ["PALMERA_P10", "PALMERA_P20"];
 
 /// The row of the first such input; the next ones go below it.
 pub const VERTEX_DELTA_TOP: u32 = 31;

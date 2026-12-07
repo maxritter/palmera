@@ -1,4 +1,4 @@
-//! mac: the title's queues on Metal (`MACBOX_GPU=metal`).
+//! mac: the title's queues on Metal (`PALMERA_GPU=metal`).
 //!
 //! What the title submits is held per queue in order, behind the memory
 //! values its segments wait for (`crate::hold`, as on the D3D12 path).
@@ -227,7 +227,7 @@ fn try_state() -> Option<std::sync::MutexGuard<'static, State>> {
     }
 }
 
-/// At a present of frame `frame` (called on `macbox metal submit` or after
+/// At a present of frame `frame` (called on `palmera metal submit` or after
 /// `flush_submits`, so all prior submissions are already committed): reaps
 /// finished deferred frees.
 fn note_present_on_submit(frame: u64) {
@@ -274,11 +274,11 @@ pub(crate) fn present(
     enqueue_submit(SubmitJob::Present { frame, size, texture, overlay });
 }
 
-/// Diagnostic (`MACBOX_METAL_SYNC=1`, off by default): each submission
+/// Diagnostic (`PALMERA_METAL_SYNC=1`, off by default): each submission
 /// waits until the GPU ran it, so the GPU never lags the title.
 fn sync() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("MACBOX_METAL_SYNC"))
+    *ON.get_or_init(|| crate::switch::on("PALMERA_METAL_SYNC"))
 }
 
 /// A memory value the title's waits read.
@@ -444,7 +444,7 @@ fn pump(s: &mut State) -> u32 {
         enqueue_submit(SubmitJob::Batch { seq: 0, words: batch_words, keep_bytes, owed: o });
     };
     // Stream large batches as reasonably-sized command buffers: first chunk
-    // smaller so the GPU wakes up in < 0.7 ms while `macbox metal submit`
+    // smaller so the GPU wakes up in < 0.7 ms while `palmera metal submit`
     // encodes the rest in parallel, without over-splitting into tiny CBs.
     let submit_batch = |items: Vec<(Arc<Segment>, bool)>| {
         const FIRST_MAX_SEGS: usize = 16;
@@ -555,7 +555,7 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
         COMPLETE_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
     // Apply any descriptor-slot evictions/refreshes queued by background
-    // `evict_unused` on `macbox metal submit`, and promote any trimmed streamed
+    // `evict_unused` on `palmera metal submit`, and promote any trimmed streamed
     // textures whose leading mips just mapped into `WRAPS`, before `sync_heaps`
     // runs so slots re-bind and upload atomically in this very submission.
     super::texture::drain_pending_descriptor_updates();
@@ -593,10 +593,10 @@ static SUBMIT_WAIT_NS: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn stats_timing_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_METAL_STATS").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_METAL_STATS").is_some_and(|v| v != "0"))
 }
 
-/// Takes per-frame CPU phase timings (only meaningful when `MACBOX_METAL_STATS` is set).
+/// Takes per-frame CPU phase timings (only meaningful when `PALMERA_METAL_STATS` is set).
 pub(crate) fn take_phase_stats(frames: f64) -> String {
     let f = frames.max(1.0);
     let comp = COMPLETE_NS.swap(0, Ordering::Relaxed) as f64 / 1e6 / f;
@@ -739,7 +739,7 @@ pub(crate) fn holds(queue: usize) -> bool {
 fn workers() {
     static STARTED: OnceLock<()> = OnceLock::new();
     STARTED.get_or_init(|| {
-        let _ = std::thread::Builder::new().name("macbox metal submit".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("palmera metal submit".into()).spawn(|| {
             let Some(m) = super::metal() else { return };
             loop {
                 let job = {
@@ -878,7 +878,7 @@ fn workers() {
                 }
             }
         });
-        let _ = std::thread::Builder::new().name("macbox metal completion".into()).spawn(|| {
+        let _ = std::thread::Builder::new().name("palmera metal completion".into()).spawn(|| {
             let Some(m) = super::metal() else { return };
             loop {
                 let next = {

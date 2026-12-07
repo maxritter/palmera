@@ -102,7 +102,7 @@ fn texel_per_thread_container() -> Vec<u8> {
     out
 }
 
-/// Under `MACBOX_BVH_BUILDER=1` a builder compute pipeline gets its forms:
+/// Under `PALMERA_BVH_BUILDER=1` a builder compute pipeline gets its forms:
 /// its dispatches of groups run its plain form, and `DispatchX` with the
 /// flag that its counts are threads (0x20) runs the thread form in the
 /// groups that hold them: 70 threads in groups of 64 run two groups, and

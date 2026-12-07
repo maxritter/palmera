@@ -6,7 +6,7 @@ or switching the macOS output device mid-session leaves playback stuck on
 the original device until restart.
 
 For render streams opened on the current macOS default output device (unless
-MACBOX_AUDIO_FOLLOW_DEFAULT=0 is set), use kAudioUnitSubType_DefaultOutput
+PALMERA_AUDIO_FOLLOW_DEFAULT=0 is set), use kAudioUnitSubType_DefaultOutput
 so CoreAudio hot-switches output devices and resamples live, and query the
 unit's active device ID for stream, latency, and volume properties. Streams
 explicitly opened on a non-default render endpoint stay pinned to their
@@ -33,7 +33,7 @@ diff --git a/dlls/winecoreaudio.drv/coreaudio.c b/dlls/winecoreaudio.drv/coreaud
 -static AudioComponentInstance get_audiounit(EDataFlow dataflow, AudioDeviceID adevid)
 +static BOOL follow_default_output(void)
  {
-+    const char *env = getenv("MACBOX_AUDIO_FOLLOW_DEFAULT");
++    const char *env = getenv("PALMERA_AUDIO_FOLLOW_DEFAULT");
 +    return !env || strcmp(env, "0") != 0;
 +}
 +

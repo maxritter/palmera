@@ -1,6 +1,6 @@
 //! The visible window caption: the title's text followed by our statistics.
 
-const SEPARATOR: &str = " | MacBox ";
+const SEPARATOR: &str = " | Palmera ";
 
 /// Replaces the suffix left by an earlier presenter. A replacement swap
 /// chain reads the visible caption, which already contains that suffix.
@@ -23,7 +23,7 @@ pub(crate) fn with_stats(caption: &[u16], stats: &str) -> Vec<u16> {
 }
 
 /// Whether `text` has the exact shape Meter appends. The separator alone is
-/// not enough: a title's own caption may contain ` | MacBox `.
+/// not enough: a title's own caption may contain ` | Palmera `.
 fn looks_like_stats(text: &[u16]) -> bool {
     let Ok(text) = String::from_utf16(text) else {
         return false;
@@ -48,20 +48,20 @@ mod tests {
 
     #[test]
     fn statistics_replace_the_previous_suffix_and_preserve_the_base_title() {
-        let base = "Synthetic base | MacBox base | window";
+        let base = "Synthetic base | Palmera base | window";
         let mut caption: Vec<u16> = base.encode_utf16().collect();
 
         caption = with_stats(&caption, "0 fps 2973.1 ms/frame 4456 draws/frame");
         assert_eq!(
             text(&caption),
-            "Synthetic base | MacBox base | window | MacBox 0 fps 2973.1 ms/frame 4456 draws/frame"
+            "Synthetic base | Palmera base | window | Palmera 0 fps 2973.1 ms/frame 4456 draws/frame"
         );
 
         // A replacement presenter reads the caption left by the previous one.
         caption = with_stats(&caption, "1 fps 1425.4 ms/frame 4715 draws/frame");
         assert_eq!(
             text(&caption),
-            "Synthetic base | MacBox base | window | MacBox 1 fps 1425.4 ms/frame 4715 draws/frame"
+            "Synthetic base | Palmera base | window | Palmera 1 fps 1425.4 ms/frame 4715 draws/frame"
         );
     }
 }

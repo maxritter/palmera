@@ -2037,7 +2037,7 @@ impl<'a> Lower<'a> {
         let view_addresses = self.s.view_addresses.is_some();
         let cmp_samplers = self.s.cmp_samplers;
         // Re-enable hardware Early-Z / TBDR HSR on opaque pixel shaders whose
-        // only UAV is MacBox's own read-mark bitmap (`mark_view_read`):
+        // only UAV is Palmera's own read-mark bitmap (`mark_view_read`):
         // without ForceEarlyDepthStencil, the injected UAV forces late-Z and
         // shades occluded pixels behind closer geometry.
         if self.s.pixel

@@ -15,7 +15,7 @@
 //! Its pipelines are known by where they come from: created by its code (a
 //! return address in its image on the stack) or from bytecode in its image.
 //!
-//! Mac, `MACBOX_BVH_BUILDER=1`:
+//! Mac, `PALMERA_BVH_BUILDER=1`:
 //! the builder may run. Each of its compute pipelines then gets two forms
 //! of its own ([`forms`]), translated with no half of a console wave
 //! answering on its own (`shader_cache::exact_options`): the plain one, and
@@ -89,7 +89,7 @@ fn callers() -> Vec<usize> {
     Vec::new()
 }
 
-/// `MACBOX_BVH_BUILDER=1`: the builder may run, from forms of its own
+/// `PALMERA_BVH_BUILDER=1`: the builder may run, from forms of its own
 /// (the module notes). Unset or anything else: off.
 pub(crate) fn on() -> bool {
     #[cfg(test)]
@@ -98,22 +98,22 @@ pub(crate) fn on() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_BVH_BUILDER").is_ok_and(|v| matches!(v.trim(), "1" | "keep"));
+        let on = std::env::var("PALMERA_BVH_BUILDER").is_ok_and(|v| matches!(v.trim(), "1" | "keep"));
         if on {
             tracing::info!(
-                "MACBOX_BVH_BUILDER=1: the BVH builder runs from forms of its own with no half answering alone, once all are made; DispatchX thread counts are honoured"
+                "PALMERA_BVH_BUILDER=1: the BVH builder runs from forms of its own with no half answering alone, once all are made; DispatchX thread counts are honoured"
             );
         }
         on
     })
 }
 
-/// `MACBOX_BVH_BUILDER=keep`: as `1`, but a submission the host GPU ended
+/// `PALMERA_BVH_BUILDER=keep`: as `1`, but a submission the host GPU ended
 /// while the builder ran does not stop it ([`submission_lost`]): for runs
 /// that find what faults, where each frame may lose a submission.
 fn keep() -> bool {
     static KEEP: OnceLock<bool> = OnceLock::new();
-    *KEEP.get_or_init(|| std::env::var("MACBOX_BVH_BUILDER").is_ok_and(|v| v.trim() == "keep"))
+    *KEEP.get_or_init(|| std::env::var("PALMERA_BVH_BUILDER").is_ok_and(|v| v.trim() == "keep"))
 }
 
 /// What a pipeline of the builder is to [`runs`].
@@ -226,7 +226,7 @@ pub(crate) fn submission_lost() {
     if keep() && ran_lately(ran, crate::frame::current()) {
         static SAID: AtomicBool = AtomicBool::new(false);
         if !SAID.swap(true, Ordering::Relaxed) {
-            tracing::warn!("the host GPU ended a submission while the BVH builder ran; it runs on (MACBOX_BVH_BUILDER=keep)");
+            tracing::warn!("the host GPU ended a submission while the BVH builder ran; it runs on (PALMERA_BVH_BUILDER=keep)");
         }
         return;
     }
@@ -318,11 +318,11 @@ pub(crate) fn runs() -> bool {
             } else if let Some(why) = tripped {
                 why.as_str()
             } else if on() && shared > 0 {
-                "held back: a pipeline of it has no exact form of its own (MACBOX_BVH_BUILDER=1)"
+                "held back: a pipeline of it has no exact form of its own (PALMERA_BVH_BUILDER=1)"
             } else if on() {
-                "held back: not all its exact forms are made or refused (MACBOX_BVH_BUILDER=1)"
+                "held back: not all its exact forms are made or refused (PALMERA_BVH_BUILDER=1)"
             } else if halves {
-                "held back: its 64-lane programs would run as 32-lane halves on their own (MACBOX_HALVES_LOCAL, MACBOX_HALVES_SHARED_LDS)"
+                "held back: its 64-lane programs would run as 32-lane halves on their own (PALMERA_HALVES_LOCAL, PALMERA_HALVES_SHARED_LDS)"
             } else {
                 "held back: not all its pipelines are made"
             }
@@ -352,7 +352,7 @@ fn all_made(states: &[Option<bool>]) -> bool {
 
 /// Whether the builder runs: every pipeline made, and its 64-lane programs
 /// not run as two 32-lane halves that each act as a wave (`halves`:
-/// `MACBOX_HALVES_LOCAL=1` or `MACBOX_HALVES_SHARED_LDS=1` on a host of
+/// `PALMERA_HALVES_LOCAL=1` or `PALMERA_HALVES_SHARED_LDS=1` on a host of
 /// 32-lane waves). The builder's
 /// programs exchange across the halves; run that way they hung the GPU
 /// within two minutes on an RTX 4070 SUPER (macOS port, from which
@@ -440,7 +440,7 @@ mod tests {
         assert!(!ran_lately(7, 9));
     }
 
-    /// Under `MACBOX_BVH_BUILDER=1`: every plain pipeline must be an exact
+    /// Under `PALMERA_BVH_BUILDER=1`: every plain pipeline must be an exact
     /// form of its own and made; thread forms must be made or refused.
     #[test]
     fn the_exact_builder_runs_with_every_form_settled() {

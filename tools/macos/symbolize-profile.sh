@@ -1,5 +1,5 @@
 #!/bin/zsh
-# Names the gdk-run.exe addresses in a MACBOX_PROFILE report (crates/gdk-gpu/src/profile.rs).
+# Names the gdk-run.exe addresses in a PALMERA_PROFILE report (crates/gdk-gpu/src/profile.rs).
 #
 #   tools/macos/symbolize-profile.sh <report> [<gdk-run.exe>] > <report>.named.txt
 #

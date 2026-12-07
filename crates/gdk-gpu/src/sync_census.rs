@@ -1,4 +1,4 @@
-//! `MACBOX_SYNC_CENSUS=1` (off by default): which cache flushes, syncs and
+//! `PALMERA_SYNC_CENSUS=1` (off by default): which cache flushes, syncs and
 //! submission flags the title asks for, counted and logged every 10 s.
 //! Nothing acts on them; this only measures, so a later switch can copy
 //! GPU writes back to title memory when and where the title asks for them
@@ -53,10 +53,10 @@ const EVERY: Duration = Duration::from_secs(10);
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_SYNC_CENSUS").is_ok_and(|v| v == "1");
+        let on = std::env::var("PALMERA_SYNC_CENSUS").is_ok_and(|v| v == "1");
         if on {
             tracing::info!(
-                "MACBOX_SYNC_CENSUS=1: the title's flushes, syncs and submission flags are counted (sync census lines, every 10 s)"
+                "PALMERA_SYNC_CENSUS=1: the title's flushes, syncs and submission flags are counted (sync census lines, every 10 s)"
             );
         }
         on

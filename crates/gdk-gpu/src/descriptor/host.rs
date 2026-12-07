@@ -38,18 +38,18 @@ impl Drop for PublishingGuard {
 }
 
 /// Whether due texture slots in [`UploadQueue`] alternate retries and fresh
-/// slots 1:1 (`MACBOX_FAIR_DUE=0` restores retries-first ordering).
+/// slots 1:1 (`PALMERA_FAIR_DUE=0` restores retries-first ordering).
 fn fair_due() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_FAIR_DUE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_FAIR_DUE").is_none_or(|v| v != "0"))
 }
 
 /// Maximum backoff interval in milliseconds for re-checking unmapped slots
-/// (`MACBOX_RELOOK_MS`, default 20,000 ms).
+/// (`PALMERA_RELOOK_MS`, default 20,000 ms).
 pub(crate) fn relook_ms() -> u64 {
     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *MS.get_or_init(|| {
-        std::env::var("MACBOX_RELOOK_MS")
+        std::env::var("PALMERA_RELOOK_MS")
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(20_000)
@@ -256,7 +256,7 @@ pub(crate) struct HostHeap {
     sampler: bool,
     /// The record (view index and generation) each slot was last made from,
     /// and the lock a slot is made under: one for the heap, or (mac:
-    /// `MACBOX_HEAP_LOCKS=1`, `super::slots`) one of many by the slot.
+    /// `PALMERA_HEAP_LOCKS=1`, `super::slots`) one of many by the slot.
     made: Made,
     /// mac: what heap syncs ahead of a submission left for a later sync
     /// (`super::ahead`): slots found rewritten whose views are left for a
@@ -265,7 +265,7 @@ pub(crate) struct HostHeap {
     /// and did not look at (for the next sync of any kind).
     left: Mutex<Left>,
     /// Per `SYNC_BLOCK_SLOTS` block, the `views_forgot` epoch last verified
-    /// (macOS port's quick look, `MACBOX_HEAP_FAST_SKIP=1`; the
+    /// (macOS port's quick look, `PALMERA_HEAP_FAST_SKIP=1`; the
     /// records themselves are atomics here, so its bit per made slot is
     /// [`Made::peek`]).
     block_forgot: Box<[AtomicU64]>,
@@ -282,10 +282,10 @@ pub(crate) struct HostHeap {
     /// With it the view's own copy of title memory, if it has one. Paged:
     /// the title views through a fraction of the slots, and a dense table
     /// of them all was 37.7 MB, written when the heap was made. Behind one
-    /// lock, or (mac: `MACBOX_HEAP_LOCKS=1`) in pieces with a lock each.
+    /// lock, or (mac: `PALMERA_HEAP_LOCKS=1`) in pieces with a lock each.
     kept: Pieces<Held>,
     /// Unordered views of textures left null by [`HostHeap::evict`]
-    /// (`MACBOX_EVICT_HEAP_UAV`), made again by
+    /// (`PALMERA_EVICT_HEAP_UAV`), made again by
     /// [`HostHeap::remake_unordered`] once shaders write through heaps.
     nulled_unordered: Mutex<Vec<u32>>,
     /// Where the search for free dynamic slots starts, and which are taken
@@ -323,7 +323,7 @@ pub(crate) struct HostHeap {
     widened: Mutex<HashMap<usize, (usize, std::sync::Weak<crate::shadow::Widened>)>>,
     /// Slots queued for background texture upload (`crate::heap_worker`).
     uploads: Mutex<UploadQueue>,
-    /// mac (`MACBOX_HEAP_SYNC_FAST=1`): staged CPU descriptors for buffer
+    /// mac (`PALMERA_HEAP_SYNC_FAST=1`): staged CPU descriptors for buffer
     /// views and `null_view`, copied via `CopyDescriptorsSimple`.
     staged_fast: Mutex<Option<sync_fast::StagedState>>,
 }
@@ -848,7 +848,7 @@ impl HostHeap {
         }
     }
 
-    /// mac (`MACBOX_PREP_NULLS`): whether the view slot `index` holds marks
+    /// mac (`PALMERA_PREP_NULLS`): whether the view slot `index` holds marks
     /// shader writes (an unordered buffer view's mark bit); true where the
     /// heap has no mark table, or the slot lies past it.
     fn marks_writes(&self, index: u32) -> bool {
@@ -865,7 +865,7 @@ impl HostHeap {
         word != gdk_shader::emit::VIEW_MARK_NONE
     }
 
-    /// mac (`MACBOX_PREP_NULLS=verify`): whether slot `index`, whose record
+    /// mac (`PALMERA_PREP_NULLS=verify`): whether slot `index`, whose record
     /// starts with `tag` now, holds a view made from a record that is no
     /// view any more (left so by the heap sync, `crate::prep_cut`).
     pub(crate) fn holds_past_record(&self, index: u32, tag: u32) -> bool {
@@ -1114,7 +1114,7 @@ impl HostHeap {
     /// (`[buf_start, buf_start + buf.len)`) are read from it, and empty
     /// and already-verified slots are passed by without the view lock when
     /// no views were forgotten. On this line only with
-    /// `MACBOX_HEAP_FAST_SKIP=1` (`super::fast_skip`).
+    /// `PALMERA_HEAP_FAST_SKIP=1` (`super::fast_skip`).
     pub(crate) fn sync_slots_bytes(
         &self,
         first: u32,
@@ -1253,7 +1253,7 @@ impl HostHeap {
         let at = |i: u32| start + u64::from(i) * step;
         // mac: the census updates of the slots made here held and entered a
         // batch at a time, all of them before this returns
-        // (`MACBOX_CENSUS_BATCH=1`, `crate::bindless::Pass`).
+        // (`PALMERA_CENSUS_BATCH=1`, `crate::bindless::Pass`).
         let pass = self.viewed.pass();
         if super::ahead::on() {
             super::ahead::changed(stale.len());
@@ -1283,7 +1283,7 @@ impl HostHeap {
     /// that reads it: a placed texture's view left null is made when a draw
     /// reads the slot through a table (heap syncs revisit it at every
     /// submission), a texture's unordered view left null when the texture was
-    /// given up (`MACBOX_EVICT_HEAP_UAV`) is made again like a shader view (a
+    /// given up (`PALMERA_EVICT_HEAP_UAV`) is made again like a shader view (a
     /// table copying the null slot loses writes), and a later unordered or
     /// renderable view that upgraded the memory's `HostTexture` leaves the
     /// made view on the old one.
@@ -1332,7 +1332,7 @@ impl HostHeap {
         pool.run(parts.len(), &|k| {
             let _syncing = super::slots::Syncing::enter();
             // mac: each thread's part holds its census updates, entered
-            // before the part ends (`MACBOX_CENSUS_BATCH=1`).
+            // before the part ends (`PALMERA_CENSUS_BATCH=1`).
             let pass = self.viewed.pass();
             super::ahead::as_round(round, || {
                 crate::host::as_holder(holds, || {
@@ -1376,7 +1376,7 @@ impl HostHeap {
         left.sort_unstable();
         left.dedup();
         super::ahead::changed(left.len());
-        // mac: as a sync pass's (`MACBOX_CENSUS_BATCH=1`).
+        // mac: as a sync pass's (`PALMERA_CENSUS_BATCH=1`).
         let pass = self.viewed.pass();
         for i in left {
             let at = start + u64::from(i) * step;
@@ -1455,7 +1455,7 @@ impl HostHeap {
         // when a draw reads them through a table: a host texture (and a
         // staging copy) for each of the ~20,000 the title has views of
         // ran the host out of memory (run b2).
-        // mac: with `MACBOX_PLACED_AT_ONCE=1` (or `keep`), not when the
+        // mac: with `PALMERA_PLACED_AT_ONCE=1` (or `keep`), not when the
         // texture's host texture is made already: then the view makes nothing
         // new; with `=all`, never; with `=read`, not when a shader read the
         // slot through the heap lately (`crate::placed_read`).
@@ -1496,7 +1496,7 @@ impl HostHeap {
             }
         }
         {
-            // mac: with `MACBOX_PLACED_AT_ONCE=keep`, a slot left for later
+            // mac: with `PALMERA_PLACED_AT_ONCE=keep`, a slot left for later
             // that holds a host view keeps it (and its mark) until a shader
             // reads the slot: `make_read` then makes it, as the held texture
             // is not the view's (`needs_remake`).
@@ -1509,7 +1509,7 @@ impl HostHeap {
             if later {
                 // Made once a shader reads it (`crate::shadow::take_reads`).
                 crate::shadow::forget_read(index);
-                // mac: `MACBOX_FLICKER_WATCH=1`: why it is null when read.
+                // mac: `PALMERA_FLICKER_WATCH=1`: why it is null when read.
                 if crate::flicker::on() && !keep_old {
                     let shown = self.kept.get(index as usize, |held| held.is_some());
                     crate::flicker::nulled(index, if shown { crate::flicker::Why::Shown } else { crate::flicker::Why::Fresh });
@@ -1769,7 +1769,7 @@ impl HostHeap {
         }
     }
 
-    /// mac (prep115, `MACBOX_READ_MARKS=host`): the title range (address,
+    /// mac (prep115, `PALMERA_READ_MARKS=host`): the title range (address,
     /// bytes) of the buffer view title slot `index` holds by its record;
     /// None for a slot past the title's or of anything else.
     pub(crate) fn title_range(&self, index: u32) -> Option<(u64, u64)> {
@@ -1781,7 +1781,7 @@ impl HostHeap {
         buffer_range(&view)
     }
 
-    /// mac (prep115, `MACBOX_READ_MARKS=host`): slot `index`'s view-stride
+    /// mac (prep115, `PALMERA_READ_MARKS=host`): slot `index`'s view-stride
     /// table dword as shaders will read it: for a title slot, of the view
     /// its record names ([`HostHeap::set_stride`] enters it when the slot is
     /// made, even left null); for a dynamic one, the table's.
@@ -2011,7 +2011,7 @@ fn element_size(desc: &D3D12_SHADER_RESOURCE_VIEW_DESC) -> u64 {
 /// Writes slot `index`'s words into the view addresses at `data` (the
 /// caller keeps `index` below [`HostHeap::address_slots`]), 16 bytes a
 /// slot: a buffer view's title address (dword 0 low, dword 1 bits 0-15
-/// high) and, with `MACBOX_DESCRIPTOR_AS_DATA=1`, its record count (dword
+/// high) and, with `PALMERA_DESCRIPTOR_AS_DATA=1`, its record count (dword
 /// 2), a texture view's size fields ([`texture_words`]), zeros for
 /// anything else.
 fn write_address(data: usize, index: usize, view: Option<&View>) {
@@ -2213,7 +2213,7 @@ pub(crate) fn buffer_range(view: &View) -> Option<(u64, u64)> {
 
 /// mac: a buffer view's title range and its element's bytes, as
 /// [`view_copy`] asks [`crate::shadow::for_view`] for them
-/// (`crate::alias_verify`, `MACBOX_ALIAS_PHYSICAL=verify`).
+/// (`crate::alias_verify`, `PALMERA_ALIAS_PHYSICAL=verify`).
 pub(crate) fn view_layout(view: &View) -> Option<(u64, u64, u64)> {
     let (address, len) = buffer_range(view)?;
     Some((address, len, u64::from(view_stride(view))))
@@ -2656,7 +2656,7 @@ fn make(view: &View, at: D3D12_CPU_DESCRIPTOR_HANDLE) -> Option<Kept> {
             copy.viewed.store(true, std::sync::atomic::Ordering::Relaxed);
             // Shaders indexing the heap write through this view without
             // moving the texture to a write state: kept from now on, unless
-            // `MACBOX_EVICT_HEAP_UAV` lets it go until shaders write
+            // `PALMERA_EVICT_HEAP_UAV` lets it go until shaders write
             // through heaps (`crate::resource::evictable`).
             if crate::resource::evict_heap_uav() {
                 copy.note_heap_writable();
@@ -2743,7 +2743,7 @@ fn is_placed_texture(view: &View) -> bool {
 }
 
 /// mac: whether a heap sync makes the slot of placed texture view `view` at
-/// once (`MACBOX_PLACED_AT_ONCE=1` or `keep`, `at_once` as the caller read
+/// once (`PALMERA_PLACED_AT_ONCE=1` or `keep`, `at_once` as the caller read
 /// it): its host texture is made already (`crate::resource::placed_made`),
 /// so making the view makes no texture.
 fn made_at_once(view: &View, at_once: crate::mac_switches::PlacedAtOnce) -> bool {
@@ -2992,10 +2992,10 @@ pub(crate) fn raw_view_most(long: bool) -> u64 {
 }
 
 /// Whether raw views hold up to 2 GiB ([`raw_view_most`]): under Wine, unless
-/// `MACBOX_RAW_VIEWS_512MIB=1` keeps them at 2^27 elements, as before.
+/// `PALMERA_RAW_VIEWS_512MIB=1` keeps them at 2^27 elements, as before.
 pub(crate) fn raw_views_long() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::under_wine() && !crate::switch::on("MACBOX_RAW_VIEWS_512MIB"))
+    *ON.get_or_init(|| crate::under_wine() && !crate::switch::on("PALMERA_RAW_VIEWS_512MIB"))
 }
 
 #[cfg(test)]
@@ -3232,7 +3232,7 @@ mod tests {
     #[test]
     fn a_placed_texture_slot_left_null_is_made_once_a_draw_reads_it() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         if host().is_none() {
             return; // no host GPU here
@@ -3394,7 +3394,7 @@ mod tests {
     #[test]
     fn a_slot_rewritten_while_its_view_is_prepared_views_the_new_record() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         if host().is_none() {
             return; // no host GPU here
@@ -3441,7 +3441,7 @@ mod tests {
     #[test]
     fn views_bound_while_another_slot_gets_its_texture_do_not_wait() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         if host().is_none() {
             return; // no host GPU here
@@ -3488,7 +3488,7 @@ mod tests {
     #[test]
     fn views_written_while_read_slots_get_their_textures_do_not_wait() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         if host().is_none() {
             return; // no host GPU here
@@ -3569,7 +3569,7 @@ mod tests {
     #[test]
     fn a_sync_ahead_leaves_placed_texture_views_for_the_sync_before_the_submission() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         if host().is_none() {
             return; // no host GPU here
@@ -3743,7 +3743,7 @@ mod tests {
 
     /// From macOS port : a buffer view's record count, which the
     /// view addresses carry in a descriptor's dword 2 for shaders that read
-    /// it as data (`MACBOX_DESCRIPTOR_AS_DATA=1`): its elements for a
+    /// it as data (`PALMERA_DESCRIPTOR_AS_DATA=1`): its elements for a
     /// structured or typed view, its bytes for a raw one; and 0 there, as
     /// before, without the switch.
     #[test]
@@ -3998,7 +3998,7 @@ mod tests {
     #[test]
     fn placed_uav_textures_create_real_host_uavs() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         let Some(host) = host() else {
             return;
@@ -4354,7 +4354,7 @@ mod tests {
 
     /// Tier-0 read-marked slots preempt retries and fresh slots, `requeue`
     /// restores unqueued slots without disturbing queued ones, and relook
-    /// backoff clamps to `(MACBOX_RELOOK_MS / frame_ms).clamp(16, 1024)`.
+    /// backoff clamps to `(PALMERA_RELOOK_MS / frame_ms).clamp(16, 1024)`.
     #[test]
     fn upload_queue_prioritizes_tier0_reads_and_respects_relook_cap() {
         assert_eq!(relook_frames(1000, 20_000), 20);
@@ -4398,7 +4398,7 @@ mod tests {
     #[test]
     fn published_slot_stays_out_of_queue_and_rejects_stale_key() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         let Some(heap) = HostHeap::new(false, 8) else {
             return; // no host GPU

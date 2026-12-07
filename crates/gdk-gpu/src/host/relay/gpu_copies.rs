@@ -1,4 +1,4 @@
-//! mac (`MACBOX_LANDER=2` with `MACBOX_RELAY_GPU_COPIES=1`, off by
+//! mac (`PALMERA_LANDER=2` with `PALMERA_RELAY_GPU_COPIES=1`, off by
 //! default; `=verify` keeps the old path and checks): a title copy that
 //! would wait for a flight (into or out of what it may write, into what its
 //! shaders read, or a copy-order split's later part) is made on the GPU,
@@ -35,7 +35,7 @@ pub(crate) enum Mode {
     Verify,
 }
 
-/// `MACBOX_RELAY_GPU_COPIES`: `1` on, `verify`, else off; only with the
+/// `PALMERA_RELAY_GPU_COPIES`: `1` on, `verify`, else off; only with the
 /// relay on.
 pub(crate) fn mode() -> Mode {
     if !super::on() {
@@ -46,7 +46,7 @@ pub(crate) fn mode() -> Mode {
         return [Mode::Off, Mode::On, Mode::Verify][n as usize - 1];
     }
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| match std::env::var("MACBOX_RELAY_GPU_COPIES").as_deref().map(str::trim) {
+    *MODE.get_or_init(|| match std::env::var("PALMERA_RELAY_GPU_COPIES").as_deref().map(str::trim) {
         Ok("1") => Mode::On,
         Ok("verify") => Mode::Verify,
         _ => Mode::Off,
@@ -312,7 +312,7 @@ impl Copies {
             }
             Err(error) => {
                 static SAID: std::sync::Once = std::sync::Once::new();
-                SAID.call_once(|| tracing::warn!(%error, "MACBOX_RELAY_GPU_COPIES: no list for GPU copies; made on the CPU"));
+                SAID.call_once(|| tracing::warn!(%error, "PALMERA_RELAY_GPU_COPIES: no list for GPU copies; made on the CPU"));
                 let all: Vec<Pending> = std::mem::take(&mut self.pending);
                 for p in all.into_iter().filter(|p| p.check.is_none()) {
                     COUNTS[R_LIST].fetch_add(1, Relaxed);
@@ -365,7 +365,7 @@ impl Copies {
                                 src = %format!("{:#x}", p.src),
                                 bytes = p.len,
                                 differed,
-                                "MACBOX_RELAY_GPU_COPIES=verify: a GPU copy would have left other bytes than the CPU copy"
+                                "PALMERA_RELAY_GPU_COPIES=verify: a GPU copy would have left other bytes than the CPU copy"
                             );
                         }
                     }
@@ -385,7 +385,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     let f = frames.max(1.0);
     let c: Vec<f64> = COUNTS.iter().map(|n| n.swap(0, Relaxed) as f64 / f).collect();
     format!(
-        "; GPU copies (MACBOX_RELAY_GPU_COPIES={}): {:.1} on the GPU ({:.2} MB), old path: a move or overlapping {:.1}, \
+        "; GPU copies (PALMERA_RELAY_GPU_COPIES={}): {:.1} on the GPU ({:.2} MB), old path: a move or overlapping {:.1}, \
          destination not aliased {:.1}, shown at two addresses {:.1}, a host copy of its own {:.1}, a landing writes it \
          {:.1}, met by a later step {:.1}, no list {:.1}; verify: {:.1} qualified, {:.1} checked, {:.0} bytes differed \
          (since the start {})",

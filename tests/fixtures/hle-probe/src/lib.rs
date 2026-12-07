@@ -12,13 +12,13 @@ unsafe extern "system" {
     fn XGameRuntimeInitialize() -> i32;
 }
 
-#[link(name = "macbox-probe-missing", kind = "raw-dylib")]
+#[link(name = "palmera-probe-missing", kind = "raw-dylib")]
 unsafe extern "system" {
-    fn MacBoxProbeNotImplemented(x: u64) -> u64;
+    fn PalmeraProbeNotImplemented(x: u64) -> u64;
 }
 
 // A DLL the "title" ships; the test supplies a renamed copy of version.dll.
-#[link(name = "macbox-probe-title", kind = "raw-dylib")]
+#[link(name = "palmera-probe-title", kind = "raw-dylib")]
 unsafe extern "system" {
     fn GetFileVersionInfoSizeW(path: *const u16, handle: *mut u32) -> u32;
 }
@@ -26,14 +26,14 @@ unsafe extern "system" {
 // Delay-loaded (see build.rs): bound through the delay-load table.
 #[cfg_attr(
     any(target_env = "msvc", target_abi = "llvm"),
-    link(name = "macbox-probe-delayed", kind = "raw-dylib")
+    link(name = "palmera-probe-delayed", kind = "raw-dylib")
 )]
 #[cfg_attr(
     all(target_env = "gnu", not(target_abi = "llvm")),
     link(name = "probe_delayed", kind = "static")
 )]
 unsafe extern "system" {
-    fn MacBoxProbeDelayed() -> u32;
+    fn PalmeraProbeDelayed() -> u32;
 }
 
 #[link(name = "kernel32")]
@@ -74,13 +74,13 @@ pub extern "system" fn probe_title() -> u32 {
 /// A delay-loaded console API.
 #[unsafe(no_mangle)]
 pub extern "system" fn probe_delayed() -> u32 {
-    unsafe { MacBoxProbeDelayed() }
+    unsafe { PalmeraProbeDelayed() }
 }
 
 /// Nobody implements this one: it must land in an unimplemented-import stub.
 #[unsafe(no_mangle)]
 pub extern "system" fn probe_missing() -> u64 {
-    unsafe { MacBoxProbeNotImplemented(42) }
+    unsafe { PalmeraProbeNotImplemented(42) }
 }
 
 static TLS_THREAD_STARTS: AtomicU32 = AtomicU32::new(0);

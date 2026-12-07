@@ -1,6 +1,6 @@
 //! The recorder: what the host layer makes and records with D3D12, seen at
 //! the D3D12 boundary (`super::hook`), and one frame of it written down
-//! (`super::snap`). On with `MACBOX_RECORD=<folder>` only; without it
+//! (`super::snap`). On with `PALMERA_RECORD=<folder>` only; without it
 //! nothing is hooked.
 //!
 //! From the device's creation on it keeps what objects were made from and
@@ -46,19 +46,19 @@ pub struct Settings {
 pub use super::plain::{At, WORLD_DRAWS};
 
 impl Settings {
-    /// From `MACBOX_RECORD`, `MACBOX_RECORD_AT` (seconds, `f<frame>`, or
-    /// `w<frames after the world's first>`), `MACBOX_RECORD_FRAMES` and
-    /// `MACBOX_RECORD_ALWAYS=0`.
+    /// From `PALMERA_RECORD`, `PALMERA_RECORD_AT` (seconds, `f<frame>`, or
+    /// `w<frames after the world's first>`), `PALMERA_RECORD_FRAMES` and
+    /// `PALMERA_RECORD_ALWAYS=0`.
     pub fn from_env() -> Option<Settings> {
-        let folder = PathBuf::from(std::env::var_os("MACBOX_RECORD").filter(|v| !v.is_empty())?);
-        let at = super::plain::parse_at(&std::env::var("MACBOX_RECORD_AT").unwrap_or_default());
-        let frames = std::env::var("MACBOX_RECORD_FRAMES")
+        let folder = PathBuf::from(std::env::var_os("PALMERA_RECORD").filter(|v| !v.is_empty())?);
+        let at = super::plain::parse_at(&std::env::var("PALMERA_RECORD_AT").unwrap_or_default());
+        let frames = std::env::var("PALMERA_RECORD_FRAMES")
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(1);
         // From the start unless told otherwise: a capture that lacks a
         // list costs a run of the title.
-        let always = std::env::var_os("MACBOX_RECORD_ALWAYS").is_none_or(|v| v != "0");
+        let always = std::env::var_os("PALMERA_RECORD_ALWAYS").is_none_or(|v| v != "0");
         Some(Settings {
             folder,
             at,
@@ -76,7 +76,7 @@ fn outside_sources(path: &std::path::Path) -> std::io::Result<()> {
 /// A shader container the title passed, `hash` the name the runtime logs
 /// it by: with the recorder asked for, it is kept as `<hash>.cdxil` in
 /// `containers` in the folder captures go to, where a replay finds it to
-/// translate it again (`--retranslate`). Without `MACBOX_RECORD`, one look
+/// translate it again (`--retranslate`). Without `PALMERA_RECORD`, one look
 /// at a flag.
 pub fn container(hash: &str, bytes: &[u8]) {
     static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
@@ -396,7 +396,7 @@ pub(super) fn recorder() -> Option<&'static Recorder> {
     RECORDER.get()
 }
 
-/// mac (`MACBOX_DEPTH_TOUCH_LOG`, `crate::depth_touch`): the capture id of
+/// mac (`PALMERA_DEPTH_TOUCH_LOG`, `crate::depth_touch`): the capture id of
 /// host object `p` (`#N` in replay reports), if the recorder is on and has
 /// seen it; never takes a new one in.
 pub(crate) fn id_of(p: usize) -> Option<u32> {

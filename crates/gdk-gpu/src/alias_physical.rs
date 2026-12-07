@@ -1,4 +1,4 @@
-//! mac: stage 2's GPU side (`MACBOX_ALIAS_PHYSICAL=gpu`,
+//! mac: stage 2's GPU side (`PALMERA_ALIAS_PHYSICAL=gpu`,
 //! `internal notes` §2, increment I3b).
 //!
 //! Each placeholder reservation of the title's (`gdk_hle`'s `xmem`) gets
@@ -321,7 +321,7 @@ fn heap_piece_tiles() -> u32 {
     (crate::tile_plan::PIECE / PAGE) as u32
 }
 
-/// Whether the GPU side is on: `MACBOX_ALIAS_PHYSICAL=gpu` (or
+/// Whether the GPU side is on: `PALMERA_ALIAS_PHYSICAL=gpu` (or
 /// `gpu-single`), the heap backing on (`crate::alias::physical_on`), and the
 /// start check passed. Decided once, at the title's first reservation or
 /// physical allocation.
@@ -345,10 +345,10 @@ pub(crate) fn on() -> bool {
         // two pieces, would read stale across submissions (probes 5 and 8;
         // `internal notes` §3, stage 3's job). The aliasing,
         // and with it the heap backing, may be on with flights since
-        // `MACBOX_FLIGHTS_WITH=alias`; this side stays off.
+        // `PALMERA_FLIGHTS_WITH=alias`; this side stays off.
         if crate::host::unwaited::flights::on() {
             tracing::warn!(
-                "{}: the GPU side stays off: MACBOX_FLIGHTS is on, and pages shown at two addresses would read stale \
+                "{}: the GPU side stays off: PALMERA_FLIGHTS is on, and pages shown at two addresses would read stale \
                  across submissions (stage 3); the heap backing stays",
                 mode.name()
             );
@@ -504,7 +504,7 @@ fn section_buffers(heap: &ID3D12Heap, len: usize, per: usize) -> Vec<(ID3D12Reso
                     len,
                     at,
                     %error,
-                    "MACBOX_ALIAS_PHYSICAL=gpu: no placed buffer over this section's heap: its pages get views of \
+                    "PALMERA_ALIAS_PHYSICAL=gpu: no placed buffer over this section's heap: its pages get views of \
                      pieces only"
                 );
                 return Vec::new();
@@ -577,7 +577,7 @@ pub fn reserved(at: usize, len: usize) {
                     at = format_args!("{at:#x}"),
                     len,
                     %error,
-                    "MACBOX_ALIAS_PHYSICAL=gpu: no reserved buffer for this piece of a reservation: it keeps copies"
+                    "PALMERA_ALIAS_PHYSICAL=gpu: no reserved buffer for this piece of a reservation: it keeps copies"
                 );
                 st.fallen.insert(id);
                 count(FALLEN, 1);
@@ -630,7 +630,7 @@ pub fn mapped(at: usize, len: usize, heap: Option<u32>, first: u32) {
                         at = format_args!("{at:#x}"),
                         len,
                         piece = id,
-                        "MACBOX_ALIAS_PHYSICAL=gpu: a page of a section without a heap is mapped in a piece of a \
+                        "PALMERA_ALIAS_PHYSICAL=gpu: a page of a section without a heap is mapped in a piece of a \
                          reservation: that piece keeps copies"
                     );
                 }
@@ -982,7 +982,7 @@ pub(crate) fn view(from: usize, to: usize) -> Option<View> {
     if !on() || to <= from {
         return None;
     }
-    // Carved out of aliasing for withheld writes (`MACBOX_WITHHELD_COPIES`).
+    // Carved out of aliasing for withheld writes (`PALMERA_WITHHELD_COPIES`).
     if crate::shadow::carved(from as u64, to as u64) {
         return None;
     }
@@ -1581,7 +1581,7 @@ fn start_check() -> Result<(), String> {
         (true, true) => {
             if !never {
                 tracing::warn!(
-                    "MACBOX_ALIAS_PHYSICAL=gpu: a tile never mapped does not read zero here (the design takes it \
+                    "PALMERA_ALIAS_PHYSICAL=gpu: a tile never mapped does not read zero here (the design takes it \
                      to, as probe 7 found)"
                 );
             }
@@ -1683,12 +1683,12 @@ mod tests {
     /// default), to make heaps of a few pages with more than one piece.
     pub(super) static HEAP_PIECE_TILES: AtomicU32 = AtomicU32::new(0);
 
-    /// Canonical views are on (`MACBOX_ALIAS_PHYSICAL=gpu` under Wine).
+    /// Canonical views are on (`PALMERA_ALIAS_PHYSICAL=gpu` under Wine).
     fn canonical_on() -> bool {
         if on() && canonical() && !verifying() {
             return true;
         }
-        eprintln!("skipped: MACBOX_ALIAS_PHYSICAL=gpu (canonical views) is not on here");
+        eprintln!("skipped: PALMERA_ALIAS_PHYSICAL=gpu (canonical views) is not on here");
         false
     }
 
@@ -1698,16 +1698,16 @@ mod tests {
         if on() && !verifying() && pieces() {
             return true;
         }
-        eprintln!("skipped: needs the GPU side with pieces (MACBOX_ALIAS_PHYSICAL=gpu or =gpu-tiles) under Wine");
+        eprintln!("skipped: needs the GPU side with pieces (PALMERA_ALIAS_PHYSICAL=gpu or =gpu-tiles) under Wine");
         false
     }
 
-    /// `MACBOX_ALIAS_PHYSICAL=verify` is on (under Wine).
+    /// `PALMERA_ALIAS_PHYSICAL=verify` is on (under Wine).
     fn verify_on() -> bool {
         if verifying() && canonical() {
             return true;
         }
-        eprintln!("skipped: MACBOX_ALIAS_PHYSICAL=verify is not on here");
+        eprintln!("skipped: PALMERA_ALIAS_PHYSICAL=verify is not on here");
         false
     }
 
@@ -1799,8 +1799,8 @@ void main(uint3 id : SV_DispatchThreadID)
     /// addresses (one RAM); a remap is seen at the next submission; an
     /// unmapped page reads zero; a page written through one piece reads new
     /// through another in the next submission after a polled fence.
-    /// `MACBOX_ALIAS_PHYSICAL=gpu` (with `MACBOX_ALIAS_BUFFERS=1` and
-    /// `MACBOX_COPY_ORDER=split`) under Wine on Rosetta; else skipped.
+    /// `PALMERA_ALIAS_PHYSICAL=gpu` (with `PALMERA_ALIAS_BUFFERS=1` and
+    /// `PALMERA_COPY_ORDER=split`) under Wine on Rosetta; else skipped.
     #[test]
     fn title_pages_reach_a_dispatch_through_the_pieces_and_back() {
         if !pieces_on() {
@@ -2172,7 +2172,7 @@ void main(uint3 id : SV_DispatchThreadID)
     #[test]
     fn a_fallen_back_reservation_gives_copies() {
         if !on() || verifying() {
-            eprintln!("skipped: MACBOX_ALIAS_PHYSICAL=gpu is not on here");
+            eprintln!("skipped: PALMERA_ALIAS_PHYSICAL=gpu is not on here");
             return;
         }
         let heap = crate::alias::physical_heap(2 * PAGE).expect("a heap");
@@ -2306,7 +2306,7 @@ void main(uint3 id : SV_DispatchThreadID)
     #[test]
     fn a_mixed_range_is_a_copy() {
         if !canonical_on() || !pieces_on() || one_range() {
-            eprintln!("skipped: needs MACBOX_ALIAS_PHYSICAL=gpu-ranges-old");
+            eprintln!("skipped: needs PALMERA_ALIAS_PHYSICAL=gpu-ranges-old");
             return;
         }
         let heap = crate::alias::physical_heap(4 * PAGE).expect("a heap");
@@ -2392,7 +2392,7 @@ void main(uint3 id : SV_DispatchThreadID)
         crate::shadow::unregister(0xa1_0041, start);
     }
 
-    /// Verify mode (`MACBOX_ALIAS_PHYSICAL=verify` under Wine): a title
+    /// Verify mode (`PALMERA_ALIAS_PHYSICAL=verify` under Wine): a title
     /// buffer over a run of a section's pages keeps its copy, with the
     /// section view `=gpu` would bind beside it, and a root view checked
     /// through it equals the title's bytes. A view whose base is one page
@@ -2483,7 +2483,7 @@ void main(uint3 id : SV_DispatchThreadID)
     fn one_page_at_two_addresses_is_fresh_through_one_range() {
         let mode = crate::mac_switches::alias_physical();
         if !on() || verifying() || mode == crate::mac_switches::AliasPhysical::GpuSingle {
-            eprintln!("skipped: needs MACBOX_ALIAS_PHYSICAL=gpu or =gpu-tiles under Wine");
+            eprintln!("skipped: needs PALMERA_ALIAS_PHYSICAL=gpu or =gpu-tiles under Wine");
             return;
         }
         let host = crate::host::host().expect("a host device");
@@ -2586,7 +2586,7 @@ void main(uint3 id : SV_DispatchThreadID)
     #[test]
     fn sections_alone_map_no_tile_and_copy_the_rest() {
         if !on() || verifying() || pieces() {
-            eprintln!("skipped: MACBOX_ALIAS_PHYSICAL=gpu-sections is not on here");
+            eprintln!("skipped: PALMERA_ALIAS_PHYSICAL=gpu-sections is not on here");
             return;
         }
         let host = crate::host::host().expect("a host device");
@@ -2675,7 +2675,7 @@ void main(uint3 id : SV_DispatchThreadID)
     #[test]
     fn one_range_a_copy_takes_its_tiles_from_views_both_ways() {
         if !on() || verifying() || !one_range() {
-            eprintln!("skipped: needs MACBOX_ALIAS_PHYSICAL=gpu or =gpu-sections");
+            eprintln!("skipped: needs PALMERA_ALIAS_PHYSICAL=gpu or =gpu-sections");
             return;
         }
         let heap = crate::alias::physical_heap(8 * PAGE).expect("a heap");
@@ -2765,7 +2765,7 @@ void main(uint3 id : SV_DispatchThreadID)
     #[test]
     fn one_range_a_page_written_and_read_through_two_loose_ranges_agrees() {
         if !on() || verifying() || !canonical() {
-            eprintln!("skipped: needs MACBOX_ALIAS_PHYSICAL=gpu, =gpu-sections or =gpu-ranges-old");
+            eprintln!("skipped: needs PALMERA_ALIAS_PHYSICAL=gpu, =gpu-sections or =gpu-ranges-old");
             return;
         }
         let host = crate::host::host().expect("a host device");

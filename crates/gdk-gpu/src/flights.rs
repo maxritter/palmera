@@ -1,5 +1,5 @@
 //! mac: the plain arithmetic of the flights (`crate::host::unwaited::flights`,
-//! `MACBOX_FLIGHTS=1`) and of their frame lines: plain std, so its tests
+//! `PALMERA_FLIGHTS=1`) and of their frame lines: plain std, so its tests
 //! run everywhere.
 
 /// Title memory as ranges `[from, to)`: after [`Spans::join`], in order,
@@ -53,7 +53,7 @@ impl Spans {
         self.0.len()
     }
 
-    /// mac (`MACBOX_FLIGHTS_FOOTPRINT=fast`): both, joined, from two that
+    /// mac (`PALMERA_FLIGHTS_FOOTPRINT=fast`): both, joined, from two that
     /// are joined already, in one pass: what [`Spans::join`] makes of all
     /// their ranges together.
     pub(crate) fn union(&self, other: &Spans) -> Spans {
@@ -173,7 +173,7 @@ pub(crate) fn after_writes(writes: &[(usize, Option<u64>, usize)], address: usiz
     seen
 }
 
-/// mac: the names `MACBOX_FLIGHTS_WITH=<list>` takes, each building on the
+/// mac: the names `PALMERA_FLIGHTS_WITH=<list>` takes, each building on the
 /// ones before it, but `uploads`
 /// (E2b, a refinement of `alias`) and `uploads2` (E2c, the same at a cost
 /// proportional to what changed), which need `alias` only ([`NEEDS`]) and
@@ -187,7 +187,7 @@ const NEEDS: [u32; 8] = [0, 0b1, 0b11, 0b111, 0b1111, 0b1_1111, 0b1, 0b1];
 /// refused beside `uploads` (one rule for the texture uploads at a time).
 const EXCLUDES: [u32; 8] = [0, 0, 0, 0, 0, 0, 0, 1 << 6];
 
-/// mac: `MACBOX_FLIGHTS_WITH=alias,uploads2` (E2c of
+/// mac: `PALMERA_FLIGHTS_WITH=alias,uploads2` (E2c of
 /// `internal notes`): how the texture upload check of a
 /// submission prepared beside the one left reads a texture, from what its
 /// tracker says now and where its title memory is. Unlike E2b's rule
@@ -277,7 +277,7 @@ impl<T> Stash<T> {
     }
 }
 
-/// mac: `MACBOX_FLIGHTS_WITH=alias,uploads` (E2b of
+/// mac: `PALMERA_FLIGHTS_WITH=alias,uploads` (E2b of
 /// `internal notes`): what the texture uploads of the
 /// submission prepared beside the one left may not read before that one is
 /// finished, in whole pages (the grain of the write marks, of the trackers
@@ -381,7 +381,7 @@ pub(crate) fn union_of(
     }
 }
 
-/// `MACBOX_FLIGHTS_WITH`'s rule: of the comma list `value`, the names taken
+/// `PALMERA_FLIGHTS_WITH`'s rule: of the comma list `value`, the names taken
 /// (bit `i` for [`WITH`]`[i]`), and a line for each one refused: unknown, not
 /// in this build (`built`, the bits it has), asked without every name it
 /// needs ([`NEEDS`]: the ones before it), asked with one it cannot go with
@@ -421,7 +421,7 @@ pub(crate) fn with_names(value: &str, built: u32, refuse: impl Fn(usize) -> Opti
 /// calls us, the microseconds inside our queue calls (the outermost one),
 /// waiting for the held-work lock and waiting for the submission lock, since
 /// the last frame line. This counting runs on every queue call whatever the
-/// switches (only the line needs `MACBOX_ASYNC_SUBMIT=1`;
+/// switches (only the line needs `PALMERA_ASYNC_SUBMIT=1`;
 /// `crate::host::unwaited::lines` has its cost).
 ///
 /// A thread takes one of [`threads::SLOTS`] rows at its first count (under
@@ -651,7 +651,7 @@ mod tests {
         assert!(asked(true, Some(&every), 0x5_0000, 0x10));
     }
 
-    /// `MACBOX_FLIGHTS_WITH`: names in their order, each needing those
+    /// `PALMERA_FLIGHTS_WITH`: names in their order, each needing those
     /// before it; unknown, unbuilt and otherwise refused names named.
     #[test]
     fn flights_with_takes_each_name_after_the_ones_before_it() {
@@ -1025,7 +1025,7 @@ mod tests {
         }
     }
 
-    /// mac (`MACBOX_FLIGHTS_FOOTPRINT=fast`): the union of two joined sets
+    /// mac (`PALMERA_FLIGHTS_FOOTPRINT=fast`): the union of two joined sets
     /// of spans is what joining all their ranges gives, for random ranges
     /// that overlap, touch, nest, repeat or are empty, either side empty.
     #[test]

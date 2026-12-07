@@ -1,4 +1,4 @@
-//! mac (`MACBOX_LANDER=verify2`): for the first page a submission wrote outside its plan, the
+//! mac (`PALMERA_LANDER=verify2`): for the first page a submission wrote outside its plan, the
 //! unordered buffer views that could have marked it. The test scene's 89 pages lie
 //! directly above a declared view's last page; either the shaders stored
 //! past that view's end (its mark entry names pages from its first byte
@@ -106,7 +106,7 @@ pub(super) fn log(value: u64, first: usize, censuses: &Censuses) {
         meeting = meeting.len(),
         meeting_views = %named(&meeting),
         ending_below = %named(&below),
-        "MACBOX_LANDER=verify2: the unordered views at the first page outside (meeting: a view no list declared \
+        "PALMERA_LANDER=verify2: the unordered views at the first page outside (meeting: a view no list declared \
          holds it; none, and a view ending below: stores past that view's end)"
     );
 }

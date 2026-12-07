@@ -404,7 +404,7 @@ mod gpu {
 
     impl Messages {
         fn open() -> Option<Self> {
-            let path = std::path::PathBuf::from(std::env::var_os("MACBOX_MESH_PROBE_LOG")?);
+            let path = std::path::PathBuf::from(std::env::var_os("PALMERA_MESH_PROBE_LOG")?);
             let at = std::fs::read(&path).ok()?.len();
             Some(Messages { path, at })
         }
@@ -467,7 +467,7 @@ mod gpu {
         let mut text = messages.take();
         // The message is written before the make returns (checked: a wait
         // here never found one more); the wait is for a D3DMetal that changes.
-        let wait = std::env::var("MACBOX_MESH_PROBE_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+        let wait = std::env::var("PALMERA_MESH_PROBE_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
         if wait > 0 && total_in(&text).is_none() {
             std::thread::sleep(std::time::Duration::from_millis(wait));
             text.push_str(&messages.take());
@@ -598,13 +598,13 @@ mod gpu {
     }
 
     /// Measures the sweep (the lines of `mesh_size::MEASURED`, or those of
-    /// the file `MACBOX_MESH_PROBE_SIGS` names) on the hardware device and
+    /// the file `PALMERA_MESH_PROBE_SIGS` names) on the hardware device and
     /// prints a table, with a note at each row where the measured rule
-    /// (`mesh_size`) or the sweep's own table gives another size; `MACBOX_MESH_PROBE_OUT` names a
-    /// file that gets it too. `MACBOX_MESH_PROBE_DRAW=1` also draws each line's
+    /// (`mesh_size`) or the sweep's own table gives another size; `PALMERA_MESH_PROBE_OUT` names a
+    /// file that gets it too. `PALMERA_MESH_PROBE_DRAW=1` also draws each line's
     /// own pipeline, to see that a refused one draws nothing and the others
     /// draw. Run by `tools/macos/mesh-probe.sh`, which sends the process's
-    /// output to the file `MACBOX_MESH_PROBE_LOG` names.
+    /// output to the file `PALMERA_MESH_PROBE_LOG` names.
     #[test]
     #[ignore = "a measuring tool for D3DMetal (tools/macos/mesh-probe.sh), not a check"]
     fn mesh_output_sizes_as_d3dmetal_counts_them() {
@@ -616,7 +616,7 @@ mod gpu {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         let Some(mut messages) = Messages::open() else {
-            eprintln!("MACBOX_MESH_PROBE_LOG does not name the file this process's output goes to; skipped");
+            eprintln!("PALMERA_MESH_PROBE_LOG does not name the file this process's output goes to; skipped");
             return;
         };
         let Ok(host) = Host::new(false) else {
@@ -636,7 +636,7 @@ mod gpu {
             eprintln!("no mesh shaders on the hardware device; skipped");
             return;
         }
-        let lines: Vec<String> = match std::env::var_os("MACBOX_MESH_PROBE_SIGS") {
+        let lines: Vec<String> = match std::env::var_os("PALMERA_MESH_PROBE_SIGS") {
             Some(path) => std::fs::read_to_string(&path)
                 .unwrap_or_else(|e| panic!("{}: {e}", path.to_string_lossy()))
                 .lines()
@@ -644,12 +644,12 @@ mod gpu {
                 .collect(),
             None => mesh_size::MEASURED.iter().map(|m| m.0.to_string()).collect(),
         };
-        let draw = std::env::var("MACBOX_MESH_PROBE_DRAW").is_ok_and(|v| v == "1");
+        let draw = std::env::var("PALMERA_MESH_PROBE_DRAW").is_ok_and(|v| v == "1");
         let started = std::time::Instant::now();
         // Each row as it is measured, so a make that ends the process (D3DMetal
         // does not survive every signature) leaves the rows before it and, as
         // the output's last line, the one it was at.
-        let out = std::env::var_os("MACBOX_MESH_PROBE_OUT");
+        let out = std::env::var_os("PALMERA_MESH_PROBE_OUT");
         let mut table = String::new();
         let mut row = |text: String| {
             println!("{text}");

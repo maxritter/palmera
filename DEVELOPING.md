@@ -1,4 +1,4 @@
-# Developing MacBox GDK
+# Developing Palmera
 
 ## First-Time Setup
 
@@ -28,4 +28,4 @@ tools/macos/test-metal.sh
 
 ## Runtime Data Placement
 
-Never point caches, captures, or test binaries inside this repository. `gdk_core::ensure_outside_repo` checks for the `.macbox-root` marker file and refuses writes inside any clone. Configure external paths via `macbox.toml` (copied from [macbox.example.toml](macbox.example.toml)) or `MACBOX_*` environment variables.
+Never point caches, captures, or test binaries inside this repository. `gdk_core::ensure_outside_repo` checks for the `.palmera-root` marker file and refuses writes inside any clone. Configure external paths via `palmera.toml` (copied from [palmera.example.toml](palmera.example.toml)) or `PALMERA_*` environment variables.

@@ -1,5 +1,5 @@
 //! What a commit of title memory does to the aliased regions
-//! (`crate::alias`, `MACBOX_ALIAS_BUFFERS`), decided apart from the Mach
+//! (`crate::alias`, `PALMERA_ALIAS_BUFFERS`), decided apart from the Mach
 //! calls so the rules run as native tests.
 //!
 //! The title frees and decommits memory through the host's own `VirtualFree`,

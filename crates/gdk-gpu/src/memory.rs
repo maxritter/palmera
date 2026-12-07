@@ -92,7 +92,7 @@ struct Layout {
     bits: Vec<Option<u32>>,
     blocks: Vec<usize>,
     owner: Vec<Option<usize>>,
-    /// mac (`MACBOX_LANDER=2`): what its programs can write ([`reach`]),
+    /// mac (`PALMERA_LANDER=2`): what its programs can write ([`reach`]),
     /// made at the first ask.
     reach: std::sync::OnceLock<Arc<Vec<(usize, usize)>>>,
 }
@@ -319,17 +319,17 @@ pub(crate) fn note_submission(missed: bool) {
     if missed {
         MISSED_IN.store(FRAMES.load(Relaxed), Relaxed);
     }
-    // Mac (`MACBOX_NULL_PAGE=1`): a list's check let a null-page read pass.
+    // Mac (`PALMERA_NULL_PAGE=1`): a list's check let a null-page read pass.
     if pointer_pages::take_spared() {
         SPARED_IN.store(FRAMES.load(Relaxed), Relaxed);
     }
 }
 
-/// Mac (`MACBOX_NULL_PAGE=1`): the last frame in which a list's miss check
+/// Mac (`PALMERA_NULL_PAGE=1`): the last frame in which a list's miss check
 /// let a null-page read pass ([`MISS_NEVER`] if none has).
 static SPARED_IN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(MISS_NEVER);
 
-/// Mac (`MACBOX_NULL_PAGE=1`): whether the writes of lists using title
+/// Mac (`PALMERA_NULL_PAGE=1`): whether the writes of lists using title
 /// memory go back now only because null-page reads are no miss: no
 /// [`withholding`], but there would be if they were one (for the frame
 /// line's "MB of views no longer kept").
@@ -410,12 +410,12 @@ pub(crate) fn log_frame() {
             over_budget,
             held_mb,
             unallocated,
-            "title memory reached by pointers this frame (MACBOX_POINTER_PAGES): copies asked for missed pages and regions, and misses left with none (not committed)"
+            "title memory reached by pointers this frame (PALMERA_POINTER_PAGES): copies asked for missed pages and regions, and misses left with none (not committed)"
         );
     }
-    // mac: with `MACBOX_AB` only (`crate::ab`): the frame's side and number.
+    // mac: with `PALMERA_AB` only (`crate::ab`): the frame's side and number.
     let ab = crate::ab::label().map_or(String::new(), |side| format!("; ab={side} frame={}", crate::queue::presented()));
-    // mac: with `MACBOX_NULL_PAGE=1` (or `MACBOX_POINTER_PAGES=2`) only.
+    // mac: with `PALMERA_NULL_PAGE=1` (or `PALMERA_POINTER_PAGES=2`) only.
     let null = if pointer_pages::null_page_free() {
         let (reads, spared) = pointer_pages::take_null();
         format!(
@@ -511,7 +511,7 @@ impl Shared {
                     slot
                 }
             };
-            // mac: `MACBOX_ALIAS_PHYSICAL=verify`: the pair `=gpu` would
+            // mac: `PALMERA_ALIAS_PHYSICAL=verify`: the pair `=gpu` would
             // make of the view in the copy's place.
             let (start, len) = c.range();
             crate::alias_verify::check(crate::alias_verify::Bind::PageTable, &c, start, len);
@@ -589,7 +589,7 @@ pub(crate) fn prepare(key: usize, mut add: impl FnMut(&Arc<Shadow>, usize, usize
 /// Past this many ranges, [`reach`] joins across the smallest gaps.
 const REACH_MOST: usize = 4096;
 
-/// mac (`MACBOX_LANDER=2`, `crate::host::relay`;): what the
+/// mac (`PALMERA_LANDER=2`, `crate::host::relay`;): what the
 /// programs of a list using view heap `key`'s page table can write in title
 /// memory, as the table stands (a flight's plan at its hand-over; the table
 /// is rewritten in place only once no flight with such programs is in the
@@ -651,13 +651,13 @@ fn has_missed(marks: &[u32], l: &Layout) -> bool {
             let entry = w * 32 + bits.trailing_zeros() as usize;
             bits &= bits - 1;
             let block = entry / BLOCK;
-            // Mac (`MACBOX_NULL_PAGE=1`, `MACBOX_POINTER_PAGES=2`): the
+            // Mac (`PALMERA_NULL_PAGE=1`, `PALMERA_POINTER_PAGES=2`): the
             // null page is no miss.
             if pointer_pages::null_page_free() && pointer_pages::is_null_page(&l.blocks, entry, BLOCK) {
                 pointer_pages::note_spared_check();
                 continue;
             }
-            // Mac (`MACBOX_POINTER_PAGES=3`): memory no one allocated is no
+            // Mac (`PALMERA_POINTER_PAGES=3`): memory no one allocated is no
             // miss either.
             if pointer_pages::unallocated_free() {
                 let missed = match l.blocks.get(block) {
@@ -724,7 +724,7 @@ pub(crate) fn bind(list: &HostList, key: usize) -> Option<Map> {
             unsafe { std::slice::from_raw_parts_mut(pooled.data() as *mut u32, BITMAP_WORDS) };
         let (mut pages, mut regions, mut missed) = (0, 0, Vec::new());
         let mut writes = Vec::new();
-        // Mac (`MACBOX_POINTER_PAGES=1`): every miss, for copies of them.
+        // Mac (`PALMERA_POINTER_PAGES=1`): every miss, for copies of them.
         let learning = pointer_pages::on();
         let null_free = pointer_pages::null_page_free();
         let unallocated = pointer_pages::unallocated_free();
@@ -774,13 +774,13 @@ pub(crate) fn bind(list: &HostList, key: usize) -> Option<Map> {
         // not the console's: it does not go into title memory, where it broke
         // the title's own data (garbage pointers in title threads, run c1),
         // nor while any list using title memory misses ([`withholding`]).
-        // mac (`MACBOX_LANDER=verify2`): the pages its programs wrote,
+        // mac (`PALMERA_LANDER=verify2`): the pages its programs wrote,
         // checked against the relay's plan of them (`relay::verify_landed`).
         if crate::host::relay::verifying() {
             crate::host::relay::verify_by_table(writes.iter().map(|&(_, at)| at as usize));
         }
         let withheld = if pages + regions > 0 || withholding() { writes.len() as u64 } else { 0 };
-        // mac (`MACBOX_RELAY_TEXTURES_AHEAD`): the pages that go back, for
+        // mac (`PALMERA_RELAY_TEXTURES_AHEAD`): the pages that go back, for
         // the texture refreshes gone ahead of this landing.
         if withheld == 0 {
             crate::host::relay::textures_ahead::by_table(writes.iter().map(|&(_, at)| at as usize));
@@ -801,7 +801,7 @@ pub(crate) fn bind(list: &HostList, key: usize) -> Option<Map> {
             );
             written += 1;
         }
-        // mac (`MACBOX_LANDER`): these pages are not in the landing's write
+        // mac (`PALMERA_LANDER`): these pages are not in the landing's write
         // set (counted on the `lander:` line, must be 0).
         crate::host::lander::landed_outside(written);
         // The copies come after this list's copy-backs: a page that has one
@@ -957,7 +957,7 @@ mod tests {
         assert!(has_missed(&marks, &l));
     }
 
-    /// `MACBOX_POINTER_PAGES=2`: a read of the null page (region 0's
+    /// `PALMERA_POINTER_PAGES=2`: a read of the null page (region 0's
     /// first page, in a block) is no miss; any other page still is.
     #[test]
     fn the_null_page_is_no_miss_under_pointer_pages_2() {
@@ -1360,7 +1360,7 @@ void main() {
         drop(copy);
     }
 
-    /// `MACBOX_POINTER_PAGES=1`: memory a shader reaches only by address,
+    /// `PALMERA_POINTER_PAGES=1`: memory a shader reaches only by address,
     /// in a 256 MiB region no copy is in, reads 0; once a list marked it
     /// missed, it has a copy, and the next submission reads its bytes.
     #[test]

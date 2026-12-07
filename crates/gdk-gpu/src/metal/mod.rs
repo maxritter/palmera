@@ -1,6 +1,6 @@
-//! mac: the native Metal backend, `MACBOX_GPU=metal`.
+//! mac: the native Metal backend, `PALMERA_GPU=metal`.
 //!
-//! MacBox calls Metal directly through a Wine unix library ([`bridge`]),
+//! Palmera calls Metal directly through a Wine unix library ([`bridge`]),
 //! bypassing D3D12/D3DMetal (`crate::host::host` is `None`). Translated
 //! DXIL shaders carry serialized RTS0 root signatures converted by Apple's
 //! Metal shader converter (`libmetalirconverter`), title memory is wrapped
@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-#[cfg(all(test, macbox_dxc_metal))]
+#[cfg(all(test, palmera_dxc_metal))]
 use bridge::ArchiveStatsArgs;
 #[cfg(test)]
 use bridge::RegionArgs;
@@ -32,13 +32,13 @@ use bridge::{
 pub(crate) use bridge::{DepthArgs, SamplerArgs, TextureArgs, VertexInput, ViewArgs, blend_word};
 pub(crate) use stream::{Handle, Stream};
 
-/// Whether `MACBOX_GPU=metal` asks for this backend (read once).
+/// Whether `PALMERA_GPU=metal` asks for this backend (read once).
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_GPU").is_ok_and(|v| v.eq_ignore_ascii_case("metal"));
+        let on = std::env::var("PALMERA_GPU").is_ok_and(|v| v.eq_ignore_ascii_case("metal"));
         if on {
-            tracing::info!("MACBOX_GPU=metal: native Metal backend enabled (D3D12 host disabled)");
+            tracing::info!("PALMERA_GPU=metal: native Metal backend enabled (D3D12 host disabled)");
         }
         on
     })
@@ -58,7 +58,7 @@ pub(crate) fn metal() -> Option<&'static Metal> {
         .get_or_init(|| match make() {
             Ok(metal) => Some(metal),
             Err(e) => {
-                tracing::error!("MACBOX_GPU=metal: no Metal backend: {e}");
+                tracing::error!("PALMERA_GPU=metal: no Metal backend: {e}");
                 None
             }
         })
@@ -95,10 +95,10 @@ fn make() -> Result<Metal, String> {
     // The pipeline cache folder, from this process's environment (Wine's
     // unix side does not see variables a parent set for a child process).
     let mut cache = [0u8; 1024];
-    let folder = if std::env::var_os("MACBOX_METAL_NO_CACHE").is_some() {
+    let folder = if std::env::var_os("PALMERA_METAL_NO_CACHE").is_some() {
         None
     } else {
-        ["MACBOX_METAL_CACHE", "MACBOX_CACHE_DIR"].iter().find_map(|v| std::env::var(v).ok().filter(|p| !p.is_empty()))
+        ["PALMERA_METAL_CACHE", "PALMERA_CACHE_DIR"].iter().find_map(|v| std::env::var(v).ok().filter(|p| !p.is_empty()))
     };
     if let Some(folder) = folder.filter(|f| f.len() < cache.len()) {
         cache[..folder.len()].copy_from_slice(folder.as_bytes());
@@ -479,7 +479,7 @@ impl Metal {
 
     /// The pipeline archive's counters; with `flush`, after queued
     /// registrations are in and the shard is written.
-    #[cfg(all(test, macbox_dxc_metal))]
+    #[cfg(all(test, palmera_dxc_metal))]
     pub(crate) fn archive_stats(&self, flush: bool) -> ArchiveStatsArgs {
         let mut a = ArchiveStatsArgs { flush: u64::from(flush), ..Default::default() };
         // SAFETY: the entry's struct.
@@ -527,7 +527,7 @@ struct Presenting {
     report_ns: u64,
 }
 
-/// A frame longer than this is written on its own line (`MACBOX_METAL_STATS`).
+/// A frame longer than this is written on its own line (`PALMERA_METAL_STATS`).
 const LONG_FRAME: Duration = Duration::from_millis(100);
 
 fn frame_sums() -> [u64; 9] {
@@ -586,7 +586,7 @@ impl Metal {
     }
 
     /// Shows title frame `frame`, whose shown plane is `size` (width,
-    /// height) when known, in MacBox's window.
+    /// height) when known, in Palmera's window.
     pub(crate) fn present(&self, frame: u64, size: Option<(u32, u32)>, texture: Handle, overlay: Handle, refit: bool) {
         let mut p = self.presenting.lock().unwrap_or_else(|e| e.into_inner());
         if p.window.is_none() && !self.find_layer(&mut p, size) {
@@ -660,7 +660,7 @@ impl Metal {
                 completed = self.completed(),
                 "metal frame summary"
             );
-            if std::env::var_os("MACBOX_METAL_STATS").is_some_and(|v| v != "0") {
+            if std::env::var_os("PALMERA_METAL_STATS").is_some_and(|v| v != "0") {
                 tracing::info!(
                     frame,
                     cpu = %queue::take_phase_stats(frames),

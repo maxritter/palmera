@@ -1,4 +1,4 @@
-//! mac: `MACBOX_TABLE_MEMO` (macOS port 31485db9), its two
+//! mac: `PALMERA_TABLE_MEMO` (macOS port 31485db9), its two
 //! host tests adapted: copies made are held on the test's thread, as other
 //! tests make copies meanwhile.
 

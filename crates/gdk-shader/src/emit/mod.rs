@@ -588,7 +588,7 @@ pub const DEFAULT_LOOP_LIMIT: u32 = lower::LOOP_LIMIT;
 /// The iteration count after which a translated loop is left, per lane and
 /// per entry into the loop: [`DEFAULT_LOOP_LIMIT`].
 ///
-/// With the `diagnostics` feature, `MACBOX_SHADER_LOOP_LIMIT` (decimal or
+/// With the `diagnostics` feature, `PALMERA_SHADER_LOOP_LIMIT` (decimal or
 /// `0x` hex, at least 1) sets it instead. A loop that hits the limit in
 /// every lane of a full-screen pass is still slow (2^14 times a 4K screen
 /// is about 10^11 iterations); a lower limit shows whether such loops are
@@ -599,14 +599,14 @@ pub fn loop_limit() -> u32 {
     static LIMIT: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
         if cfg!(feature = "diagnostics") {
-            parse_loop_limit(std::env::var("MACBOX_SHADER_LOOP_LIMIT").ok().as_deref())
+            parse_loop_limit(std::env::var("PALMERA_SHADER_LOOP_LIMIT").ok().as_deref())
         } else {
             lower::LOOP_LIMIT
         }
     })
 }
 
-/// `MACBOX_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
+/// `PALMERA_SHADER_LOOP_LIMIT`'s value; the default when it is unset,
 /// unreadable or 0. Pure, for testing.
 fn parse_loop_limit(value: Option<&str>) -> u32 {
     let parsed = value
@@ -859,7 +859,7 @@ pub struct Options {
     /// Every BVH node test (`image_bvh_intersect_ray`, `_bvh64_`) misses
     /// without reading the node: a box node gives no child, a triangle
     /// node the triangle miss (`lower::bvh`; after upstream
-    /// 24a479d3, `MACBOX_BVH_MISS`). For hosts where the title's
+    /// 24a479d3, `PALMERA_BVH_MISS`). For hosts where the title's
     /// structures are never built. The shader cache keys on it. Mac.
     pub bvh_miss: bool,
     /// A descriptor's dwords the program only reads as numbers come from
@@ -907,7 +907,7 @@ pub struct Options {
     pub halves_whole_wave: bool,
     /// With [`Options::halves_whole_wave`]: leave out its LDS part (the
     /// walk opening the code round unsynced one-wave LDS for barriers), as
-    /// before it came (`MACBOX_HALVES_WHOLE_WAVE_LDS` lists the programs
+    /// before it came (`PALMERA_HALVES_WHOLE_WAVE_LDS` lists the programs
     /// that keep it; mac, `internal notes`). The shader cache keys on it.
     pub halves_whole_wave_no_lds: bool,
     /// A vector buffer load (`buffer_load_dword*`) through a descriptor the
@@ -1073,7 +1073,7 @@ pub struct MeshOutputs {
 }
 
 impl MeshOutputs {
-    /// The outputs' size as MacBox and the DXIL validator count it: 4
+    /// The outputs' size as Palmera and the DXIL validator count it: 4
     /// bytes per declared component of each declared vertex and primitive
     /// (indices are not counted). This is not what Metal tests against its
     /// limit, though it was taken for that until:
@@ -2306,8 +2306,8 @@ mod tests {
                 host_reads: Default::default(),
             })
         };
-        let ps = file("MACBOX_REF_PS", crate::HwStage::Ps).unwrap_or(ps);
-        let vs = file("MACBOX_REF_VS", crate::HwStage::Vs)
+        let ps = file("PALMERA_REF_PS", crate::HwStage::Ps).unwrap_or(ps);
+        let vs = file("PALMERA_REF_VS", crate::HwStage::Vs)
             .unwrap_or_else(|| super::host::stub_vs(&ps).unwrap());
         if let Ok(mut v) = super::validator::Validator::load(
             super::validator::Validator::default_path().as_deref(),
@@ -2858,11 +2858,11 @@ mod tests {
     ];
 
     /// A translated mesh shader's declared outputs come back from its
-    /// `PSV0` and signatures, with MacBox's count (4 bytes per component
+    /// `PSV0` and signatures, with Palmera's count (4 bytes per component
     /// of each declared vertex and primitive) and Metal's (`mesh_size`;
     /// for whole rows the two are one). 17 full rows of 128 vertices are
     /// 34816 bytes; 17 rows of 59 components are under the limit by
-    /// MacBox's count and exactly at it by Metal's, whose alignment wastes
+    /// Palmera's count and exactly at it by Metal's, whose alignment wastes
     /// 20 bytes a vertex there. A shader over the limit has its counts
     /// capped at its 32 lanes, which export one vertex and one primitive
     /// each (the last two columns). Other stages have none.
@@ -3310,14 +3310,14 @@ mod tests {
     /// is installed.
     #[cfg(windows)]
     fn dump_dxil(container: &[u8]) -> Option<String> {
-        let dxc = match std::env::var_os("MACBOX_PC_DXC") {
+        let dxc = match std::env::var_os("PALMERA_PC_DXC") {
             Some(p) => std::path::PathBuf::from(p),
             None => super::validator::Validator::default_path()?.with_file_name("dxc.exe"),
         };
         if !dxc.exists() {
             return None;
         }
-        let file = std::env::temp_dir().join(format!("macbox-interp-{}.dxil", std::process::id()));
+        let file = std::env::temp_dir().join(format!("palmera-interp-{}.dxil", std::process::id()));
         std::fs::write(&file, container).ok()?;
         let out = std::process::Command::new(dxc)
             .arg("-dumpbin")

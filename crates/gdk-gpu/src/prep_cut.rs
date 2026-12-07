@@ -3,7 +3,7 @@
 //! switch, all off by default, and one line beside the `serial path` one
 //! that counts what they did.
 //!
-//! - `MACBOX_PREP_FLUSH=1`: a refresh flush in two phases. First every
+//! - `PALMERA_PREP_FLUSH=1`: a refresh flush in two phases. First every
 //!   page the flush's copies take is guarded in one hold of the guard lock,
 //!   the pages of all copies joined into runs (a page several copies hold
 //!   is guarded once, pages next to each other in one call); then the copies
@@ -12,10 +12,10 @@
 //!   (about 3,000 takes a frame at the cell, the workers waiting 40 ms of
 //!   thread time for it) and the submitting thread slept meanwhile. Same
 //!   pages guarded, same bytes copied, the copy after its guard as before.
-//! - `MACBOX_PREP_NULLS=1`: in the heap sync, a slot whose record is no
+//! - `PALMERA_PREP_NULLS=1`: in the heap sync, a slot whose record is no
 //!   view any more (the title's frame allocator reused the memory for other
 //!   data: about 21,000 slots a frame at the cell's
-//!   `MACBOX_HEAP_REPORTS=check`) keeps the host view it had instead of
+//!   `PALMERA_HEAP_REPORTS=check`) keeps the host view it had instead of
 //!   being made null, until a view record comes there again (made then as
 //!   ever), a draw reads it through a table (made null there, as before) or
 //!   its texture is given up. No shader reads such a slot as a descriptor:
@@ -23,7 +23,7 @@
 //!   made null as before, so no write set changes. `verify`: the same, and
 //!   every such slot a shader reads through the heap afterwards is counted
 //!   (texture views: the read marks; 0 if the rule holds).
-//! - `MACBOX_PREP_GATHER=1`: the upload list's walk of the textures the
+//! - `PALMERA_PREP_GATHER=1`: the upload list's walk of the textures the
 //!   heaps view (`crate::bindless::uploads_after`, under each heap's census
 //!   lock, at every submission) is made once and reused until a heap's
 //!   textures, a texture's host copy or a frame change; what can change
@@ -76,7 +76,7 @@ fn mode(which: usize) -> Mode {
         return m;
     }
     static MODES: [OnceLock<Mode>; 3] = [const { OnceLock::new() }; 3];
-    const NAMES: [&str; 3] = ["MACBOX_PREP_FLUSH", "MACBOX_PREP_NULLS", "MACBOX_PREP_GATHER"];
+    const NAMES: [&str; 3] = ["PALMERA_PREP_FLUSH", "PALMERA_PREP_NULLS", "PALMERA_PREP_GATHER"];
     const WHAT: [&str; 3] = [
         "refresh flushes in two phases: every page of the flush guarded in one hold of the guard lock, then the copies \
          made with no lock on the texture workers and the submitting thread",
@@ -94,17 +94,17 @@ fn mode(which: usize) -> Mode {
     })
 }
 
-/// `MACBOX_PREP_FLUSH`: refresh flushes in two phases.
+/// `PALMERA_PREP_FLUSH`: refresh flushes in two phases.
 pub(crate) fn flush() -> bool {
     mode(0) != Mode::Off
 }
 
-/// `MACBOX_PREP_NULLS`: slots whose record is no view keep their view.
+/// `PALMERA_PREP_NULLS`: slots whose record is no view keep their view.
 pub(crate) fn nulls() -> Mode {
     mode(1)
 }
 
-/// `MACBOX_PREP_GATHER`: the heaps' textures walked once and reused.
+/// `PALMERA_PREP_GATHER`: the heaps' textures walked once and reused.
 pub(crate) fn gather() -> Mode {
     mode(2)
 }
@@ -169,7 +169,7 @@ fn line(modes: [Mode; 3], n: &[u64; N], frames: f64) -> String {
     let f = |c: C| n[c as usize] as f64 / frames.max(1.0);
     let ms = |c: C| f(c) / 1e6;
     let mut out = format!(
-        "prep cut (MACBOX_PREP_FLUSH={}, MACBOX_PREP_NULLS={}, MACBOX_PREP_GATHER={})",
+        "prep cut (PALMERA_PREP_FLUSH={}, PALMERA_PREP_NULLS={}, PALMERA_PREP_GATHER={})",
         name(modes[0]),
         name(modes[1]),
         name(modes[2])
@@ -250,7 +250,7 @@ pub(crate) fn take_turns(next: &std::sync::atomic::AtomicUsize, n: usize, run: &
     }
 }
 
-/// Upload list (`MACBOX_PREP_GATHER`): a generation that changes whenever
+/// Upload list (`PALMERA_PREP_GATHER`): a generation that changes whenever
 /// what a walk of the heaps' textures finds can change other than through
 /// what is looked at each time: a heap gains or loses a texture, a host
 /// texture is made, replaced or given up, the title releases a texture.

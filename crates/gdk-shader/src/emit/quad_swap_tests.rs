@@ -1,4 +1,4 @@
-//! `MACBOX_QUAD_SWAP=1` (`lower::quad_swap`, `Mac::quad_swap`): quad
+//! `PALMERA_QUAD_SWAP=1` (`lower::quad_swap`, `Mac::quad_swap`): quad
 //! permutations as one quad operation. The forms are checked against the
 //! permutations they stand for, lane by lane, for every pattern and every
 //! swizzle offset; the translations for what the switch changes. They run on
@@ -249,7 +249,7 @@ fn lowered(native: &NativeProgram, quad_swap: bool) -> lower::Lowered {
 /// Whether this test run forces the switch on everywhere: then "off"
 /// cannot be had and the comparisons are skipped.
 fn forced() -> bool {
-    std::env::var("MACBOX_QUAD_SWAP").is_ok_and(|v| v == "1")
+    std::env::var("PALMERA_QUAD_SWAP").is_ok_and(|v| v == "1")
 }
 
 /// The quad reads and swaps (`[QuadReadLaneAt, QuadOp]`) one pick of a
@@ -271,7 +271,7 @@ fn calls(pattern: u8) -> [usize; 2] {
 #[test]
 fn quad_permutations_of_pixel_programs_take_their_quad_form() {
     if forced() {
-        eprintln!("MACBOX_QUAD_SWAP=1 forces the switch: skipped");
+        eprintln!("PALMERA_QUAD_SWAP=1 forces the switch: skipped");
         return;
     }
     // (what, the operation, its pattern, picks unguarded, guarded)

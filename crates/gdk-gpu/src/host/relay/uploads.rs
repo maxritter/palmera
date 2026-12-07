@@ -1,4 +1,4 @@
-//! mac (`MACBOX_LANDER=2` with `MACBOX_RELAY_UPLOADS=1`, off by
+//! mac (`PALMERA_LANDER=2` with `PALMERA_RELAY_UPLOADS=1`, off by
 //! default): texture uploads per flight. Without it a submission's upload
 //! list and staging are one list and one pool, reset by the next submission
 //! that uploads, so that one waits for the landing of the last flight with
@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use super::super::lander::Why;
 
-/// The upload slots taken in turn, 0 when off: `MACBOX_RELAY_UPLOADS`
+/// The upload slots taken in turn, 0 when off: `PALMERA_RELAY_UPLOADS`
 /// `1` (4), `2` to `4` (that many); only with the relay on.
 pub(crate) fn slots() -> usize {
     if !super::on() {
@@ -37,7 +37,7 @@ pub(crate) fn slots() -> usize {
         return (n as usize - 1).min(crate::texture::UPLOAD_SLOTS);
     }
     static SLOTS: OnceLock<usize> = OnceLock::new();
-    *SLOTS.get_or_init(|| match std::env::var("MACBOX_RELAY_UPLOADS").as_deref().map(str::trim) {
+    *SLOTS.get_or_init(|| match std::env::var("PALMERA_RELAY_UPLOADS").as_deref().map(str::trim) {
         Ok("1") => crate::texture::UPLOAD_SLOTS,
         Ok(n) => n.parse::<usize>().ok().filter(|n| (2..=crate::texture::UPLOAD_SLOTS).contains(n)).unwrap_or(0),
         _ => 0,
@@ -120,7 +120,7 @@ fn check(slot: usize) {
         EARLY_ALL.fetch_add(early as u64, Relaxed);
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
-            tracing::warn!(slot, "MACBOX_RELAY_UPLOADS: an upload slot taken again before the flight that used it ran on the GPU")
+            tracing::warn!(slot, "PALMERA_RELAY_UPLOADS: an upload slot taken again before the flight that used it ran on the GPU")
         });
     }
 }
@@ -142,7 +142,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     let f = frames.max(1.0);
     let c = COUNTS.each_ref().map(|n| n.swap(0, Relaxed));
     format!(
-        "; uploads per flight (MACBOX_RELAY_UPLOADS, {slots} slots): {:.1} submissions with uploads, {:.1} went ahead of \
+        "; uploads per flight (PALMERA_RELAY_UPLOADS, {slots} slots): {:.1} submissions with uploads, {:.1} went ahead of \
          a flight with uploads (another slot's), {:.1} of the slot's own last flight (run, not landed), {:.1} waited for \
          its GPU run ({:.1} ms), {:.2} flights with uploads in the air at each, staging held {:.0} MB; taken before its \
          flight ran {:.1} (must be 0; since the start {})",

@@ -1,4 +1,4 @@
-//! mac: `MACBOX_WIDENED_IN_PLACE=1` (`crate::mac_switches::widened_in_place`,
+//! mac: `PALMERA_WIDENED_IN_PLACE=1` (`crate::mac_switches::widened_in_place`,
 //! macOS port 4f298a3f): a buffer barrier takes the UAV writes
 //! since the last one into the list's widened history without copying the
 //! history. Without the switch, [`HostList::sync_widened`] makes a list of
@@ -8,7 +8,7 @@
 //! Here the writes go into a buffer the list keeps (`widened_new`), and
 //! `crate::widened::sync` gets the history and that buffer as two slices.
 //! The same writes reach it in the same order, and a heap's ranges are taken
-//! as without the switch (`MACBOX_CENSUS_FAST`'s rules included).
+//! as without the switch (`PALMERA_CENSUS_FAST`'s rules included).
 
 use std::sync::atomic::Ordering;
 
@@ -40,7 +40,7 @@ impl HostList {
             .unwrap_or_else(|e| e.into_inner());
         let mut new = self.widened_new.lock().unwrap_or_else(|e| e.into_inner());
         let new = &mut *new;
-        // As without the switch: with `MACBOX_CENSUS_FAST=1` a heap's
+        // As without the switch: with `PALMERA_CENSUS_FAST=1` a heap's
         // ranges once a barrier, where its last draw stood.
         let last = crate::mac_switches::census_fast().then(|| {
             crate::census_fast::last_of_each(pending.iter().map(|event| match event {

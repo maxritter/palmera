@@ -1,5 +1,5 @@
 //! Tests of the Metal bridge, run under Wine with the bridge on the paths
-//! (MACBOX_METAL_DLL, WINEDLLPATH, MACBOX_MSC_LIB; the Wine test runner sets
+//! (PALMERA_METAL_DLL, WINEDLLPATH, PALMERA_MSC_LIB; the Wine test runner sets
 //! them via tools/macos/test-metal.sh). Without it each test prints SKIPPED and
 //! passes.
 
@@ -9,13 +9,13 @@ use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, P
 
 use super::*;
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 mod gpu_produced_indirect;
 
 fn bridge(test: &str) -> Option<&'static Metal> {
     let m = metal();
     if m.is_none() {
-        println!("SKIPPED {test}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+        println!("SKIPPED {test}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
     }
     m
 }
@@ -116,10 +116,10 @@ fn the_completion_word_moves_with_no_wait() {
     m.release(w.handle);
 }
 
-/// binding-test.hlsl: MacBox's host binding contract (user data at b0,
+/// binding-test.hlsl: Palmera's host binding contract (user data at b0,
 /// root views in space 1, the space-2 tables, a static sampler, both heaps
 /// directly indexed), compiled by the build script's DXC.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const BINDING: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-binding.dxil"));
 
 /// The pipeline archive across processes: an empty cache gets a shard; a
@@ -127,7 +127,7 @@ const BINDING: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-binding.d
 /// shard cannot be put in place reports that and still runs the pipeline.
 /// Each phase is this test again in a child process, as the bridge reads its
 /// cache once per process.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn pipeline_archive_shards_are_written_then_hit_and_their_failures_reported() {
     const NAME: &str = "pipeline_archive_shards_are_written_then_hit_and_their_failures_reported";
@@ -138,7 +138,7 @@ fn pipeline_archive_shards_are_written_then_hit_and_their_failures_reported() {
     let Some(m) = bridge(NAME) else { return };
     match m.compute_pipeline(BINDING) {
         Ok(p) => m.release(p.handle),
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {NAME}: {e}");
             return;
         }
@@ -146,7 +146,7 @@ fn pipeline_archive_shards_are_written_then_hit_and_their_failures_reported() {
     }
     // Outside the source tree (and the Wine prefix inside it), unique per run.
     let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-    let root = format!(r"Z:\tmp\macbox-archive-test-{}-{nanos}", std::process::id());
+    let root = format!(r"Z:\tmp\palmera-archive-test-{}-{nanos}", std::process::id());
     let (good, blocked) = (format!(r"{root}\good"), format!(r"{root}\blocked"));
     for dir in [&good, &blocked] {
         std::fs::create_dir_all(dir).unwrap();
@@ -157,9 +157,9 @@ fn pipeline_archive_shards_are_written_then_hit_and_their_failures_reported() {
         let mut cmd = std::process::Command::new(&exe);
         cmd.args(["--exact", &format!("metal::tests::{NAME}"), "--nocapture", "--test-threads=1"])
             .env(ARCHIVE_PHASE, phase)
-            .env("MACBOX_METAL_CACHE", cache);
+            .env("PALMERA_METAL_CACHE", cache);
         if phase == "reload" {
-            cmd.env("MACBOX_METAL_ARCHIVE_IDLE_S", "1");
+            cmd.env("PALMERA_METAL_ARCHIVE_IDLE_S", "1");
         }
         let out = cmd.output().unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -172,15 +172,15 @@ fn pipeline_archive_shards_are_written_then_hit_and_their_failures_reported() {
     outcome.unwrap_or_else(|e| panic!("{e}"));
 }
 
-#[cfg(macbox_dxc_metal)]
-const ARCHIVE_PHASE: &str = "MACBOX_TEST_ARCHIVE_PHASE";
+#[cfg(palmera_dxc_metal)]
+const ARCHIVE_PHASE: &str = "PALMERA_TEST_ARCHIVE_PHASE";
 
 /// One phase of the archive test, in a child process with its own cache.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 fn archive_phase(phase: &str) {
     let draw = || draw_triangle("archive phase", false);
     let m = metal().expect("the child has the bridge");
-    let cache = std::env::var("MACBOX_METAL_CACHE").unwrap();
+    let cache = std::env::var("PALMERA_METAL_CACHE").unwrap();
     // The bridge's own folder in the cache (named for the GPU family).
     let folder = std::fs::read_dir(&cache)
         .unwrap()
@@ -209,7 +209,7 @@ fn archive_phase(phase: &str) {
         }
         "reload" => {
             assert_eq!(before.shards_loaded, 1, "{before:?}");
-            // Wait past MACBOX_METAL_ARCHIVE_IDLE_S=1 and flush to exercise
+            // Wait past PALMERA_METAL_ARCHIVE_IDLE_S=1 and flush to exercise
             // idle archive unload + page-cache eviction, then verify on-demand
             // parallel reload still hits the shard with zero misses.
             std::thread::sleep(std::time::Duration::from_millis(1200));
@@ -234,7 +234,7 @@ fn archive_phase(phase: &str) {
 }
 
 /// The converter runtime's heap entry: GPU address, texture view id, metadata.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Entry {
@@ -243,7 +243,7 @@ struct Entry {
     metadata: u64,
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn the_binding_contract_runs_on_metal_through_the_converter() {
     let name = "the_binding_contract_runs_on_metal_through_the_converter";
@@ -254,7 +254,7 @@ fn the_binding_contract_runs_on_metal_through_the_converter() {
 /// The same shader built with no root signature, given one by
 /// `gdk_shader::emit::root` (the Metal backend's way): the converter
 /// must read it as DXC's.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn a_root_signature_of_ours_binds_as_dxcs_does() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, RootSampler, Visibility, with_root_signature};
@@ -288,16 +288,16 @@ fn a_root_signature_of_ours_binds_as_dxcs_does() {
     run_binding(m, &container, name);
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const BARE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-binding-bare.dxil"));
 
 /// Converts `container` (binding-test.hlsl with a root signature), runs it
 /// with every binding filled, and checks every output.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 fn run_binding(m: &Metal, container: &[u8], name: &str) {
     let pipeline = match m.compute_pipeline(container) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -360,18 +360,18 @@ fn run_binding(m: &Metal, container: &[u8], name: &str) {
     }
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const DRAW_VS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-vs.dxil"));
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const DRAW_PS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-ps.dxil"));
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const DRAW_MS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-ms.dxil"));
 
 /// Draws draw-test.hlsl's triangle over a 64x64 RGBA8 target, from its
 /// vertex program or (with `mesh`) its mesh program, with each stage given
 /// its root signature as the backend gives it, and checks every pixel took
 /// the pixel program's colour from its user data.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 fn draw_triangle(name: &str, mesh: bool) {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
     let Some(m) = bridge(name) else { return };
@@ -392,7 +392,7 @@ fn draw_triangle(name: &str, mesh: bool) {
     let program = if mesh { crate::metal::Program::Mesh(&first) } else { crate::metal::Program::Vertex(&first) };
     let pipeline = match m.render_pipeline(program, Some(&pixel), &targets, &[]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -435,26 +435,26 @@ fn draw_triangle(name: &str, mesh: bool) {
     }
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn a_vertex_and_pixel_pipeline_draws_with_its_own_root_signatures() {
     draw_triangle("a_vertex_and_pixel_pipeline_draws_with_its_own_root_signatures", false);
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn a_mesh_and_pixel_pipeline_draws_with_its_own_root_signatures() {
     draw_triangle("a_mesh_and_pixel_pipeline_draws_with_its_own_root_signatures", true);
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const DRAW_DUAL: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-dual.dxil"));
 
 /// Dual-source blending (D3D12's SRC1 factors): the target takes the first
 /// source times the second, (0.25, 0.5, 0.75, 1) x 0.5. Metal refuses such
 /// a pipeline unless the pixel program writes the second source as target
 /// 0's index 1, which the converter does when told to.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn a_dual_source_blend_reads_the_pixel_programs_second_target() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -474,7 +474,7 @@ fn a_dual_source_blend_reads_the_pixel_programs_second_target() {
     targets.blend[0] = blend_word(true, [15, 0, 0], [17, 0, 0], 15);
     let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -508,14 +508,14 @@ fn a_dual_source_blend_reads_the_pixel_programs_second_target() {
     }
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const DRAW_INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-input.dxil"));
 
 /// An input layout through Metal's vertex fetch: vs_input reads POSITION
 /// (two floats) from the title's slot 0, a vertex buffer in title memory
 /// with a stride of 12 (the stride comes with the draw's buffers); two
 /// triangles cover the target's left half, every pixel checked.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -536,7 +536,7 @@ fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
     position.name[..9].copy_from_slice(b"position0");
     let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[position]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -586,7 +586,7 @@ fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
     m.release(pipeline.handle);
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const DRAW_RECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-rect.dxil"));
 
 /// Rectangle lists as the backend draws them: draw-test.hlsl's vs_rect with
@@ -596,7 +596,7 @@ const DRAW_RECT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-re
 /// by 16-bit indices from the second half of a 16-rectangle draw. Every
 /// pixel is checked: the rectangles' in the pixel program's colour, the
 /// rest clear.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn rectangle_lists_draw_through_the_geometry_emulation() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -617,7 +617,7 @@ fn rectangle_lists_draw_through_the_geometry_emulation() {
     let program = crate::metal::Program::Geometry { vertex: &vertex, geometry: &geometry };
     let pipeline = match m.render_pipeline(program, Some(&pixel), &targets, &[]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -680,7 +680,7 @@ fn rectangle_lists_draw_through_the_geometry_emulation() {
     }
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const PAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-pages.dxil"));
 
 /// Title memory at computed addresses, through the page table and pairs a
@@ -691,7 +691,7 @@ const PAGES: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-pages.dxil"
 /// after it; reads of memory never wrapped, of a wrap no buffer covers, and
 /// of a wrap gone, miss (and read the null view, which must not fault),
 /// and writes there are dropped.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn title_memory_is_read_and_written_through_the_page_table() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -708,7 +708,7 @@ fn title_memory_is_read_and_written_through_the_page_table() {
     let container = with_root_signature(PAGES, &layout.serialize()).expect("container");
     let pipeline = match m.compute_pipeline(&container) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -769,7 +769,7 @@ fn title_memory_is_read_and_written_through_the_page_table() {
     m.release(pipeline.handle);
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 const COUNT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-count.dxil"));
 
 /// Indirect dispatches clamped on the GPU as the D3D12 path clamps them:
@@ -777,7 +777,7 @@ const COUNT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-count.dxil"
 /// (past 2^20 groups: runs empty), {2, 2, 1}, {5, 1, 1}; with a count of 3
 /// the last never runs. A separate pass checks the wide-dispatch limit.
 /// count-test.hlsl counts the groups that ran.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn indirect_dispatches_run_their_clamped_records_up_to_the_count() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -791,7 +791,7 @@ fn indirect_dispatches_run_their_clamped_records_up_to_the_count() {
     let container = with_root_signature(COUNT, &layout.serialize()).expect("container");
     let pipeline = match m.compute_pipeline(&container) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -834,7 +834,7 @@ fn indirect_dispatches_run_their_clamped_records_up_to_the_count() {
 /// Indirect draws, clamped before their render pass: records of
 /// draw-test.hlsl's triangle blended additively, so the target shows how
 /// many ran: 2 of 4 by their count, then 3 indexed ones of 4.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn indirect_draws_run_their_records_up_to_the_count() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -854,7 +854,7 @@ fn indirect_draws_run_their_records_up_to_the_count() {
     targets.blend[0] = blend_word(true, [1, 1, 0], [1, 1, 0], 15);
     let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -1345,7 +1345,7 @@ fn temporal_upscale_after_render_pass_with_depth32_stencil8() {
     }
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn f16_host_packed_fma_matches_software_within_ulp_bound() {
     use gdk_shader::emit::{self, Options};
@@ -1469,7 +1469,7 @@ fn f16_host_packed_fma_matches_software_within_ulp_bound() {
         let cont = with_root_signature(&sh.dxil, &built.root.serialize()).expect("sig");
         let pipe = match m.compute_pipeline(&cont) {
             Ok(p) => p,
-            Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            Err(e) if e.contains("PALMERA_MSC_LIB") => {
                 println!("SKIPPED {name}: {e}");
                 return None;
             }
@@ -1525,7 +1525,7 @@ fn f16_host_packed_fma_matches_software_within_ulp_bound() {
     }
 }
 
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn msaa_resolve_resolves_4x_color_target_direct_and_non_rt_fallback() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -1549,7 +1549,7 @@ fn msaa_resolve_resolves_4x_color_target_direct_and_non_rt_fallback() {
     targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
     let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }
@@ -2118,11 +2118,11 @@ fn a_depth_stencil_textures_depth_plane_copies_into_a_depth_texture_through_a_bu
     }
 }
 
-const RETINA_TEST_CHILD: &str = "MACBOX_TEST_RETINA_CHILD";
+const RETINA_TEST_CHILD: &str = "PALMERA_TEST_RETINA_CHILD";
 
 /// Attaching Metal to a 200x100 window sizes the drawable to match the
 /// display's physical pixels by default (or 200x100 when
-/// `MACBOX_METAL_RETINA=0`), preserving aspect ratio. Runs in a child process
+/// `PALMERA_METAL_RETINA=0`), preserving aspect ratio. Runs in a child process
 /// so the global Metal layer stays untouched for the rest of the suite.
 #[test]
 fn metal_layer_caps_drawable_to_native_display_pixels() {
@@ -2170,8 +2170,8 @@ fn metal_layer_caps_drawable_to_native_display_pixels() {
     let (w, h) = dims.split_once('x').expect("WxH");
     let (w, h): (u64, u64) = (w.parse().unwrap(), h.parse().unwrap());
     println!("metal layer drawable for 200x100 window: {w}x{h}");
-    if std::env::var("MACBOX_METAL_RETINA").ok().as_deref() == Some("0") {
-        assert_eq!((w, h), (200, 100), "MACBOX_METAL_RETINA=0 must match 1x logical points");
+    if std::env::var("PALMERA_METAL_RETINA").ok().as_deref() == Some("0") {
+        assert_eq!((w, h), (200, 100), "PALMERA_METAL_RETINA=0 must match 1x logical points");
     } else {
         assert!(w >= 200 && h >= 100, "drawable {w}x{h} smaller than window points");
         assert!((w as i64 - 2 * h as i64).abs() <= 1, "drawable aspect drifted: {w}x{h}");
@@ -2365,7 +2365,7 @@ fn parallel_disjoint_render_passes_and_inline_compute_copies_are_exact() {
 /// in one submission. Verify that `clamp_batch`'s raised `1 << 29` budget does
 /// not silently zero a late draw after > `1 << 27` (134M) earlier indirect
 /// vertex-instances in the same command buffer.
-#[cfg(macbox_dxc_metal)]
+#[cfg(palmera_dxc_metal)]
 #[test]
 fn indirect_clamp_budget_handles_coalesced_workload_past_134m() {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -2384,7 +2384,7 @@ fn indirect_clamp_budget_handles_coalesced_workload_past_134m() {
     targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
     let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
         Ok(p) => p,
-        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+        Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
             return;
         }

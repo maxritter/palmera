@@ -1,5 +1,5 @@
 //! mac: E5's sizing counter (`internal notes`; log only, with flights,
-//! `MACBOX_FLIGHTS=1`). At each give that finishes the submission left
+//! `PALMERA_FLIGHTS=1`). At each give that finishes the submission left
 //! while it still runs (`Why::Give`, "the next going to the GPU"): what the
 //! next one, prepared beside it, had on it, which a second submission in the
 //! air would have to keep waiting for. In this order, the first that holds:

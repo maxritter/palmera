@@ -1,4 +1,4 @@
-//! mac: fast marked and snapshot copy-back (`MACBOX_COPY_BACK_SPANS=1`).
+//! mac: fast marked and snapshot copy-back (`PALMERA_COPY_BACK_SPANS=1`).
 //!
 //! Kept in its own file so upstream changes to `shadow.rs` apply cleanly.
 
@@ -17,7 +17,7 @@ use crate::watch::{MarkedPage, PAGE};
 type ScanOut = (crate::watch::Runs, Vec<usize>, u64);
 
 /// Chunk size when splitting large contiguous writeback spans across workers
-/// under `MACBOX_COPY_BACK_SPLIT=1` (256 KiB = 4 × 64 KiB pages).
+/// under `PALMERA_COPY_BACK_SPLIT=1` (256 KiB = 4 × 64 KiB pages).
 const WRITE_CHUNK_BYTES: usize = 4 * PAGE;
 
 const BLOCK: usize = 4096;
@@ -145,7 +145,7 @@ impl Shadow {
     /// `Shadow::copy_back_marked` with batched tracker pre-pass, warm L2-sized
     /// scan buffers, jump-ahead span diffing, coalesced changed-span writes,
     /// and a single batched guard open/re-guard round trip. Worker splitting
-    /// runs only when `MACBOX_COPY_BACK_SPLIT` asks for it and no page of the
+    /// runs only when `PALMERA_COPY_BACK_SPLIT` asks for it and no page of the
     /// copy is shown at two addresses (matching `Shadow::copy_back_marked`).
     pub(super) fn copy_back_marked_spans(&self, pages: &[usize]) -> usize {
         let _source = self.widened_source.lock().unwrap_or_else(|e| e.into_inner());

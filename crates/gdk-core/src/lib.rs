@@ -1,4 +1,4 @@
-//! Shared plumbing for every MacBox crate and tool.
+//! Shared plumbing for every Palmera crate and tool.
 //!
 //! * [`config`]: where the user's files live (never inside the repository).
 //! * [`policy`]: the runtime half of rule, refusing to write

@@ -41,13 +41,13 @@ const KINDS: [&str; 4] = ["buffer", "unordered buffer", "placed texture", "other
 /// and textures among them (with how many slots view each).
 pub(crate) struct Viewed {
     inner: Mutex<Inner>,
-    /// mac: with `MACBOX_CENSUS_FAST=1` (`crate::census_fast`): the kept
+    /// mac: with `PALMERA_CENSUS_FAST=1` (`crate::census_fast`): the kept
     /// answer of [`unordered_writes`] and its generation.
     fast: Option<Fast<Shadow>>,
-    /// mac: with `MACBOX_CENSUS_BATCH=1` (and the fast parts): a heap sync
+    /// mac: with `PALMERA_CENSUS_BATCH=1` (and the fast parts): a heap sync
     /// pass holds the updates of its slots ([`Pass`]).
     batch: bool,
-    /// mac: with `MACBOX_FLIGHTS_FOOTPRINT=fast|verify`
+    /// mac: with `PALMERA_FLIGHTS_FOOTPRINT=fast|verify`
     /// (`crate::host::unwaited::flights`): the copies viewed for unordered
     /// access as last asked for ([`unordered_copies`]), and the generation
     /// of that set, moved under the census lock whenever a copy comes into
@@ -61,7 +61,7 @@ struct KeptCopies {
     last: Mutex<Option<Arc<UavCopies>>>,
 }
 
-/// mac (`MACBOX_FLIGHTS_FOOTPRINT=fast|verify`): the copies a census views
+/// mac (`PALMERA_FLIGHTS_FOOTPRINT=fast|verify`): the copies a census views
 /// for unordered access, what [`written`] names, at one generation of that
 /// set: their addresses (`Arc::as_ptr`, sorted) and their whole ranges
 /// (title addresses, joined).
@@ -156,7 +156,7 @@ pub(crate) struct Census {
 type Hull = (Arc<Shadow>, u64, u64, bool, Option<u32>);
 
 struct Inner {
-    /// These two in the form `MACBOX_QUICK_SYNC` chooses (`crate::census_maps`).
+    /// These two in the form `PALMERA_QUICK_SYNC` chooses (`crate::census_maps`).
     slots: HashMap<u32, Seen, Hashing>,
     ranges: Counts<Range, (u32, Arc<Shadow>)>,
     textures: BTreeMap<usize, u32>,
@@ -171,13 +171,13 @@ struct Inner {
     /// lists, and remerging the world's 130,000 ranges each time cost 0.15
     /// s per frame).
     ends: HashMap<(usize, bool), Ends>,
-    /// mac: with `MACBOX_CENSUS_FAST=1`: the unordered ranges of `ranges`
+    /// mac: with `PALMERA_CENSUS_FAST=1`: the unordered ranges of `ranges`
     /// alone, changed where `ranges` gains or loses one ([`Inner::count`]).
     unordered: Option<Unordered<Shadow>>,
-    /// mac: with `MACBOX_CENSUS_FAST=1`: per slot, the ticket of the making
+    /// mac: with `PALMERA_CENSUS_FAST=1`: per slot, the ticket of the making
     /// its entry is from ([`Inner::enter`]).
     tickets: Tickets,
-    /// mac: with `MACBOX_FLIGHTS_FOOTPRINT=fast|verify` ([`Viewed::copies`]):
+    /// mac: with `PALMERA_FLIGHTS_FOOTPRINT=fast|verify` ([`Viewed::copies`]):
     /// per copy with an unordered hull, its whole range (start, end); the
     /// set's generation, given anew whenever a copy comes or goes.
     uav: Option<KeptList>,
@@ -243,7 +243,7 @@ fn same_seen(a: &Seen, b: &Seen) -> bool {
 impl Inner {
     /// One more (`add`) or one fewer slot views what `seen` reads. Whether
     /// the census's unordered ranges changed (mac: told only with
-    /// `MACBOX_CENSUS_FAST=1`; false without it).
+    /// `PALMERA_CENSUS_FAST=1`; false without it).
     fn count(&mut self, seen: &Seen, add: bool) -> bool {
         let step = |n: &mut u32| if add { *n += 1 } else { *n = n.saturating_sub(1) };
         let mut unordered_changed = false;
@@ -282,7 +282,7 @@ impl Inner {
                         _ => None,
                     };
                     // mac: and an unordered one came or went, its copy with
-                    // it (`MACBOX_FLIGHTS_FOOTPRINT`, [`Inner::uav`]).
+                    // it (`PALMERA_FLIGHTS_FOOTPRINT`, [`Inner::uav`]).
                     match hull {
                         Some(hull) => {
                             if self.hulls.insert((key.0, key.3), hull).is_none() && key.3 {
@@ -306,7 +306,7 @@ impl Inner {
                 if now == 0 {
                     self.textures.remove(r);
                 }
-                // mac (`MACBOX_PREP_GATHER`, `crate::prep_cut`): the heap
+                // mac (`PALMERA_PREP_GATHER`, `crate::prep_cut`): the heap
                 // gained or lost a texture.
                 if (was == 0) != (now == 0) {
                     crate::prep_cut::textures_changed();
@@ -376,7 +376,7 @@ fn count_fields(
             if now == 0 {
                 textures.remove(r);
             }
-            // mac (`MACBOX_PREP_GATHER`, `crate::prep_cut`): the heap gained
+            // mac (`PALMERA_PREP_GATHER`, `crate::prep_cut`): the heap gained
             // or lost a texture.
             if (was == 0) != (now == 0) {
                 crate::prep_cut::textures_changed();
@@ -479,7 +479,7 @@ impl Inner {
         }
     }
 
-    /// mac (`MACBOX_CENSUS_FAST=1`): slot `index` holds `seen`, as of the
+    /// mac (`PALMERA_CENSUS_FAST=1`): slot `index` holds `seen`, as of the
     /// making that drew `ticket`, unless a later making of the slot is in
     /// already (`crate::census_fast::Tickets`).
     fn enter(&mut self, fast: &Fast<Shadow>, index: u32, ticket: u64, seen: Option<Seen>) {
@@ -504,7 +504,7 @@ impl Inner {
 /// mac: the census updates of a heap sync pass made the quick way
 /// (`crate::descriptor::host`, `sync_quick`), entered under one hold of
 /// the census lock [`crate::census_fast::BATCH`] at a time instead of one
-/// lock a slot (`MACBOX_CENSUS_FAST=1`); without the switch each goes in
+/// lock a slot (`PALMERA_CENSUS_FAST=1`); without the switch each goes in
 /// at once, as before. Each update carries the ticket of its slot's making,
 /// so a slot made again meanwhile by another thread (entered at once, with
 /// a later ticket) keeps that making's entry. Entered at the latest when
@@ -513,7 +513,7 @@ impl Inner {
 pub(crate) struct Batch<'a> {
     viewed: &'a Viewed,
     updates: Vec<(u32, u64, Option<Seen>)>,
-    /// mac (`MACBOX_HEAP_SYNC_FAST=1`): entered by [`Inner::enter_batch`],
+    /// mac (`PALMERA_HEAP_SYNC_FAST=1`): entered by [`Inner::enter_batch`],
     /// one probe a slot, new ranges before old ones go. Chosen by the pass
     /// that makes the batch (`descriptor::host::sync_fast`), so the workers
     /// of one pass all enter it the same way, whatever the switch reads
@@ -539,7 +539,7 @@ impl Batch<'_> {
     }
 
     /// With no slot lock held: the updates so far, under one hold of the
-    /// census lock (waits counted with `MACBOX_HEAP_LOCKS`, as
+    /// census lock (waits counted with `PALMERA_HEAP_LOCKS`, as
     /// [`Viewed::set_seen`]'s).
     pub(crate) fn enter(&mut self) {
         let Some(fast) = &self.viewed.fast else {
@@ -570,7 +570,7 @@ impl Drop for Batch<'_> {
 type Update = (u32, u64, Option<Seen>);
 
 thread_local! {
-    /// mac (`MACBOX_CENSUS_BATCH=1`): the updates this thread holds for
+    /// mac (`PALMERA_CENSUS_BATCH=1`): the updates this thread holds for
     /// the heap sync pass it is in, if it is in one ([`Pass`]).
     static HELD: std::cell::RefCell<Option<Hold<Update>>> = const { std::cell::RefCell::new(None) };
 }
@@ -643,7 +643,7 @@ impl Viewed {
     }
 
     /// mac: [`Viewed::pass`] whose held updates go in place
-    /// (`MACBOX_HEAP_SYNC_FAST=1`, [`Inner::enter_batch`]).
+    /// (`PALMERA_HEAP_SYNC_FAST=1`, [`Inner::enter_batch`]).
     pub(crate) fn pass_in_place(&self) -> Pass<'_> {
         self.pass_as(true)
     }
@@ -692,13 +692,13 @@ impl Viewed {
     /// [`Viewed::set`] with what the slot's view reads already worked out
     /// (`crate::descriptor::host`, "quick").
     pub(crate) fn set_seen(&self, index: u32, seen: Option<Seen>) {
-        // mac: with `MACBOX_CENSUS_FAST=1` in the order of the slot's
+        // mac: with `PALMERA_CENSUS_FAST=1` in the order of the slot's
         // makings, by a ticket drawn here (callers hold the slot's lock), as
         // a heap sync's batch enters them ([`Batch`]).
         if let Some(fast) = &self.fast {
             let ticket = fast.ticket();
             // mac: held for the heap sync pass this thread is in
-            // (`MACBOX_CENSUS_BATCH=1`, [`Pass`]).
+            // (`PALMERA_CENSUS_BATCH=1`, [`Pass`]).
             let Err(seen) = self.hold(index, ticket, seen) else {
                 return;
             };
@@ -706,7 +706,7 @@ impl Viewed {
             inner.enter(fast, index, ticket, seen);
             return;
         }
-        // mac: a wait for it is counted with `MACBOX_HEAP_LOCKS`.
+        // mac: a wait for it is counted with `PALMERA_HEAP_LOCKS`.
         let mut inner = crate::descriptor::slots::locked(&self.inner, crate::descriptor::slots::CENSUS);
         if let Some(old) = inner.slots.remove(&index) {
             inner.count(&old, false);
@@ -717,12 +717,12 @@ impl Viewed {
         }
     }
 
-    /// mac: census updates entered together (`MACBOX_CENSUS_FAST=1`).
+    /// mac: census updates entered together (`PALMERA_CENSUS_FAST=1`).
     pub(crate) fn batch(&self) -> Batch<'_> {
         Batch { viewed: self, updates: Vec::new(), in_place: false }
     }
 
-    /// mac: [`Viewed::batch`] entered in place (`MACBOX_HEAP_SYNC_FAST=1`,
+    /// mac: [`Viewed::batch`] entered in place (`PALMERA_HEAP_SYNC_FAST=1`,
     /// [`Inner::enter_batch`]).
     pub(crate) fn batch_in_place(&self) -> Batch<'_> {
         Batch { viewed: self, updates: Vec::new(), in_place: true }
@@ -835,7 +835,7 @@ fn seen(view: &View) -> Option<Seen> {
         return None;
     }
     let len = len.min(shadow.left(address));
-    // mac: `MACBOX_ALIAS_PHYSICAL=verify`: the view `=gpu` would put in
+    // mac: `PALMERA_ALIAS_PHYSICAL=verify`: the view `=gpu` would put in
     // the slot when it is made.
     if crate::alias_physical::verifying() {
         let layout = match *view {
@@ -913,7 +913,7 @@ fn walk_heap_textures(
     }
 }
 
-/// mac (`MACBOX_PREP_GATHER`): per heap, the textures a walk found made
+/// mac (`PALMERA_PREP_GATHER`): per heap, the textures a walk found made
 /// and read lately (title resource, host texture, its staging once asked),
 /// in census order, as of [`crate::prep_cut::textures_generation`].
 struct Recent {
@@ -924,7 +924,7 @@ struct Recent {
 
 static RECENT: Mutex<Vec<Recent>> = Mutex::new(Vec::new());
 
-/// mac (`MACBOX_PREP_GATHER`): [`walk_heap_textures`] from what an earlier
+/// mac (`PALMERA_PREP_GATHER`): [`walk_heap_textures`] from what an earlier
 /// walk found, where nothing it depends on changed since but what is looked
 /// at again here. A heap's list is walked again (under its census lock)
 /// once the generation moved: a heap gained or lost a texture, a host
@@ -1014,7 +1014,7 @@ fn reuse_heap_textures(
 /// submission shows from the next one on.
 ///
 /// mac: `before` is told what is to be brought up before any of its title
-/// memory is read (flights, `MACBOX_FLIGHTS_WITH=alias`); it says how to
+/// memory is read (flights, `PALMERA_FLIGHTS_WITH=alias`); it says how to
 /// read them ([`Reads`]): now, or some or all only after the submission
 /// left is finished (`alias,uploads`, `alias,uploads2`,
 /// [`Uploads::land_late`]).
@@ -1028,10 +1028,10 @@ pub(crate) fn uploads_after(
     // mac: two, used in turn with flights' `alias`, else the first only: a
     // submission prepared while the one before still runs takes the list
     // and staging that one is not using (`crate::texture::upload_slot`);
-    // with the relay's `MACBOX_RELAY_UPLOADS`, up to four in turn.
+    // with the relay's `PALMERA_RELAY_UPLOADS`, up to four in turn.
     static LISTS: [Mutex<Holder>; crate::texture::UPLOAD_SLOTS] =
         [const { Mutex::new(Holder(None)) }; crate::texture::UPLOAD_SLOTS];
-    // mac (`MACBOX_NMT_TEX`'s line): gathering and recording, by the clock.
+    // mac (`PALMERA_NMT_TEX`'s line): gathering and recording, by the clock.
     let gathering = crate::nmt_tex::clock();
     let slot = crate::texture::upload_slot();
     let mut guard = LISTS[slot].lock().unwrap_or_else(|e| e.into_inner());
@@ -1067,7 +1067,7 @@ pub(crate) fn uploads_after(
     }
     let worker_on = crate::heap_worker::on();
     if !worker_on {
-        // mac (`MACBOX_PREP_GATHER`): a walk made before, reused
+        // mac (`PALMERA_PREP_GATHER`): a walk made before, reused
         // (`crate::prep_cut`); with `verify` both, the walk's used.
         match crate::prep_cut::gather() {
             crate::prep_cut::Mode::Off => walk_heap_textures(heaps, &mut staged, &mut work),
@@ -1335,7 +1335,7 @@ impl Uploads {
         self.slot
     }
 
-    /// mac (E2b of flights, `MACBOX_FLIGHTS_WITH=alias,uploads`): once the
+    /// mac (E2b of flights, `PALMERA_FLIGHTS_WITH=alias,uploads`): once the
     /// submission left is finished, and before the list goes to the GPU:
     /// the textures kept for then are brought up from title memory as it
     /// is now (its shaders' writes and its landing in), their copies and
@@ -1497,7 +1497,7 @@ pub(crate) fn written(viewed: &Viewed, mut each: impl FnMut(&Arc<Shadow>)) -> us
     inner.hulls.len()
 }
 
-/// mac (`MACBOX_FLIGHTS_FOOTPRINT=fast|verify`): what [`written`] names,
+/// mac (`PALMERA_FLIGHTS_FOOTPRINT=fast|verify`): what [`written`] names,
 /// as [`UavCopies`], from a census that keeps them ([`Viewed::copies`]; none
 /// for one that does not): the last answer while the set's generation has
 /// not moved (no census lock taken), else made anew from the census's own
@@ -1551,7 +1551,7 @@ pub(crate) fn walked_copies(viewed: &Viewed) -> (UavCopies, usize) {
 /// [`UNION_MAX`] ranges. A shader writing through a heap view reaches only
 /// its range (`crate::descriptor::host`'s `buffer_uav` makes the host view
 /// over exactly that range of the copy). For the texture uploads beside a
-/// submission still running (`MACBOX_FLIGHTS_WITH=alias,uploads`).
+/// submission still running (`PALMERA_FLIGHTS_WITH=alias,uploads`).
 pub(crate) fn written_ranges(viewed: &Viewed, mut each: impl FnMut(u64, u64)) {
     let inner = viewed.inner.lock().unwrap_or_else(|e| e.into_inner());
     for (&(_, uav), (_, starts, ends)) in &inner.ends {
@@ -1568,7 +1568,7 @@ pub(crate) fn written_ranges(viewed: &Viewed, mut each: impl FnMut(u64, u64)) {
     }
 }
 
-/// mac (`MACBOX_LANDER=2`, the first runs' settles): what
+/// mac (`PALMERA_LANDER=2`, the first runs' settles): what
 /// [`written`] names, each copy with what its unordered views reach (as
 /// [`written_ranges`]: their union, or their hull past [`UNION_MAX`]),
 /// rounded out to whole pages of `page` bytes (what a look's marks name)
@@ -1606,7 +1606,7 @@ pub(crate) fn written_reach(viewed: &Viewed, page: usize, mut each: impl FnMut(&
     }
 }
 
-/// mac (`MACBOX_LANDER=2`): of the table slots `indices`, the unordered buffer views they
+/// mac (`PALMERA_LANDER=2`): of the table slots `indices`, the unordered buffer views they
 /// hold now (copy, title address, bytes), under one take of the census
 /// lock. A draw declares the view it read in a slot when it is recorded
 /// (`crate::draw`'s `readable`); the title may write the slot again before
@@ -1621,7 +1621,7 @@ pub(crate) fn slot_writes(viewed: &Viewed, indices: &[u32], mut each: impl FnMut
     }
 }
 
-/// mac (`MACBOX_LANDER=verify2`): each unordered buffer view the census's slots hold that
+/// mac (`PALMERA_LANDER=verify2`): each unordered buffer view the census's slots hold that
 /// meets title range `[from, to)` (`true`), or ends in `(below, from]`
 /// (`false`): its slot, title address and bytes. Under the census lock,
 /// walking every slot (verify2's detail, once a run).
@@ -1697,7 +1697,7 @@ pub(crate) fn refresh_slot_counted(
     (Some((Arc::as_ptr(shadow) as usize, address, len)), asked, waited)
 }
 
-/// mac (`MACBOX_SLOT_STEPS=batch|verify`, `crate::slot_steps`): the
+/// mac (`PALMERA_SLOT_STEPS=batch|verify`, `crate::slot_steps`): the
 /// buffer range of the view now in each slot of `indices`, as
 /// [`refresh_slot`] finds it (none: not a buffer view), pushed onto `out`
 /// in their order, all under one take of the census lock. How long that
@@ -1737,7 +1737,7 @@ pub(crate) fn widened_writes(viewed: &Viewed) -> Vec<(Arc<Shadow>, usize, usize)
     out
 }
 
-/// [`widened_writes`] added to `out` (with `MACBOX_WIDENED_IN_PLACE=1` the
+/// [`widened_writes`] added to `out` (with `PALMERA_WIDENED_IN_PLACE=1` the
 /// list's buffer, kept from barrier to barrier: the world's heaps have tens
 /// of thousands). macOS port.
 pub(crate) fn widened_writes_into(viewed: &Viewed, out: &mut Vec<(Arc<Shadow>, usize, usize)>) {
@@ -1758,7 +1758,7 @@ pub(crate) fn widened_writes_into(viewed: &Viewed, out: &mut Vec<(Arc<Shadow>, u
     );
 }
 
-/// mac: with `MACBOX_CENSUS_FAST=1`, [`widened_writes`] without walking
+/// mac: with `PALMERA_CENSUS_FAST=1`, [`widened_writes`] without walking
 /// every range under the census lock (`crate::census_fast`): the answer
 /// kept since the heap's unordered ranges last changed, with no census lock
 /// at all, or one made from those ranges alone. The same ranges (in another
@@ -1779,7 +1779,7 @@ pub(crate) fn unordered_writes(viewed: &Viewed) -> Option<UnorderedRanges> {
 }
 
 /// mac: with the frame line (`frames` since the last one): the census
-/// updates heap sync passes held (`MACBOX_CENSUS_BATCH=1`, [`Pass`]), the
+/// updates heap sync passes held (`PALMERA_CENSUS_BATCH=1`, [`Pass`]), the
 /// census lock takes that entered them and the takes that saved (one a held
 /// update before). Nothing without the switch.
 pub(crate) fn log_held(frames: f64) {
@@ -1788,7 +1788,7 @@ pub(crate) fn log_held(frames: f64) {
     }
     let [held, takes, saved, once] = crate::census_fast::take_held(frames);
     tracing::info!(
-        "census batch (MACBOX_CENSUS_BATCH=1): {held:.0} census updates/frame of mirror and make_null held by heap \
+        "census batch (PALMERA_CENSUS_BATCH=1): {held:.0} census updates/frame of mirror and make_null held by heap \
          sync passes, entered in {takes:.0} census lock takes ({saved:.0} takes/frame saved); {once:.0} texture \
          views/frame entered at once beside a pass"
     );
@@ -1847,7 +1847,7 @@ pub(crate) fn forget(resource: usize) {
         let mut inner = viewed.inner.lock().unwrap_or_else(|e| e.into_inner());
         if inner.textures.remove(&resource).is_some() {
             inner.slots.retain(|_, seen| !matches!(seen, Seen::Texture(r) if *r == resource));
-            // mac (`MACBOX_PREP_GATHER`, `crate::prep_cut`).
+            // mac (`PALMERA_PREP_GATHER`, `crate::prep_cut`).
             crate::prep_cut::textures_changed();
         }
     }
@@ -2066,7 +2066,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         (w, h, (0..slots).map(|s| viewed.range_at(s)).collect())
     }
 
-    /// mac: a census with `MACBOX_CENSUS_FAST`'s parts answers as one
+    /// mac: a census with `PALMERA_CENSUS_FAST`'s parts answers as one
     /// without, after slots rewritten at random with views of three copies
     /// (shader and unordered views, the same range again, empty ranges,
     /// none), half of them entered at once and half in a batch entered
@@ -2122,7 +2122,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         release();
     }
 
-    /// mac (`MACBOX_FLIGHTS_FOOTPRINT=fast`): a census that keeps its
+    /// mac (`PALMERA_FLIGHTS_FOOTPRINT=fast`): a census that keeps its
     /// unordered copies names the copies a walk of every hull names, with
     /// their whole ranges, after slots rewritten at random (with and
     /// without the fast parts, at once and in batches); its last answer is
@@ -2248,7 +2248,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         release();
     }
 
-    /// mac (`MACBOX_HEAP_SYNC_FAST=1`): four threads at once entering
+    /// mac (`PALMERA_HEAP_SYNC_FAST=1`): four threads at once entering
     /// batches and passes in place ([`Inner::enter_batch`]), as the workers
     /// of a fast heap sync do, leave the census that the same makings
     /// entered one at a time leave: each slot's entry, every range with its
@@ -2335,7 +2335,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         release();
     }
 
-    /// mac (`MACBOX_CENSUS_BATCH`): what a slot's census entry is: a buffer
+    /// mac (`PALMERA_CENSUS_BATCH`): what a slot's census entry is: a buffer
     /// range, a texture, a view left without a host view, or none.
     fn entry(viewed: &Viewed, index: u32) -> Option<(u8, Option<Range>)> {
         let kind = match viewed.inner.lock().unwrap().slots.get(&index)? {
@@ -2346,7 +2346,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         Some((kind, viewed.range_at(index)))
     }
 
-    /// mac: a pass (`MACBOX_CENSUS_BATCH=1`) holds the updates its thread
+    /// mac: a pass (`PALMERA_CENSUS_BATCH=1`) holds the updates its thread
     /// makes for its census until a batch is full or it goes, and a reader
     /// after it finds them all: texture views, other heaps' updates and
     /// other threads' go in at once; a nested pass enters nothing when it
@@ -2539,7 +2539,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
     }
 
-    /// With `MACBOX_HEAP_WORKER=1`:
+    /// With `PALMERA_HEAP_WORKER=1`:
     /// - a placed bindless texture `A` stays null until the worker stages it
     ///   and `Host::execute` publishes it atomically ahead of the dispatch;
     /// - a bindless texture `B` whose `host_written` flips before submission
@@ -2549,7 +2549,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     #[test]
     fn worker_upload_publishes_atomically_and_skips_host_written() {
         // mac: the rule these asserts are about, whatever the suite's
-        // environment (`MACBOX_PLACED_AT_ONCE`).
+        // environment (`PALMERA_PLACED_AT_ONCE`).
         let _rule = crate::mac_switches::tests::PlacedHere::new(crate::mac_switches::PlacedAtOnce::Off);
         let Some(host) = crate::host::host() else {
             return;

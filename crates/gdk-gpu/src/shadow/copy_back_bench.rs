@@ -1,4 +1,4 @@
-//! Integration tests and A/B benchmark for `MACBOX_COPY_BACK_SPANS`
+//! Integration tests and A/B benchmark for `PALMERA_COPY_BACK_SPANS`
 //! (`crate::shadow::copy_back_fast`).
 //!
 //! Run the benchmark alone, in release, under Wine + D3DMetal:
@@ -108,7 +108,7 @@ fn marked_back_line_keeps_its_text_and_ends_with_the_spans_blocks() {
     let line_on = format_marked_back_line([2033.0, 0.0, 12_300_000.0, 14_200.0, 2980.0, 32528.0], true);
     assert_eq!(
         line_on,
-        "; marked pages copied back: 2033 compared, 12.3 MB written back from them, 0 more in aliased memory told only, in 14.2 ms, 4 KiB blocks 2980 written back of 32528 compared (MACBOX_COPY_BACK_SPANS)"
+        "; marked pages copied back: 2033 compared, 12.3 MB written back from them, 0 more in aliased memory told only, in 14.2 ms, 4 KiB blocks 2980 written back of 32528 compared (PALMERA_COPY_BACK_SPANS)"
     );
 }
 
@@ -131,7 +131,7 @@ fn blocks_differing(a: &[u8], b: &[u8], base: usize, start: usize, end: usize) -
 }
 
 /// Differential check on real D3D12 + Wine memory: runs the default path and
-/// `MACBOX_COPY_BACK_SPANS=1` on identical setups (partial end pages, clean
+/// `PALMERA_COPY_BACK_SPANS=1` on identical setups (partial end pages, clean
 /// marked pages, single-byte GPU writes, armed pages with same-word and nearby
 /// concurrent CPU + GPU writes, CPU-only armed pages, strided GPU writes, and
 /// full-page GPU writes) and compares EVERY byte of every guest page, EVERY
@@ -319,8 +319,8 @@ fn copy_back_spans_matches_default_across_marked_and_snapshot_cases() {
     let def = run_side(false);
     let spn = run_side(true);
 
-    // Worker splitting must stay off when `MACBOX_COPY_BACK_SPLIT` is unset.
-    if std::env::var_os("MACBOX_COPY_BACK_SPLIT").is_none() {
+    // Worker splitting must stay off when `PALMERA_COPY_BACK_SPLIT` is unset.
+    if std::env::var_os("PALMERA_COPY_BACK_SPLIT").is_none() {
         assert_eq!(def.marked_split, Some(false));
         assert_eq!(spn.marked_split, Some(false));
     }
@@ -549,7 +549,7 @@ fn alias_inside_same_copy_and_across_copies_matches_whole_pages() {
 }
 
 /// Tests memory mapped with one `MapViewOfFile3` view per 64 KiB page: verifies
-/// that `MACBOX_COPY_BACK_SPANS=1` respects per-view region ends in `protect`
+/// that `PALMERA_COPY_BACK_SPANS=1` respects per-view region ends in `protect`
 /// (one `VirtualProtect` call per dirty view, zero failing cross-view calls)
 /// and matches the default path across every byte, protection, and `changed`
 /// flag.
@@ -631,7 +631,7 @@ fn one_view_per_page_guards_one_view_per_call_and_matches_whole_pages() {
 }
 
 /// Tests a concurrent title thread writing non-GPU bytes during both snapshot
-/// `copy_back` and `copy_back_marked` under `MACBOX_COPY_BACK_SPANS=1`:
+/// `copy_back` and `copy_back_marked` under `PALMERA_COPY_BACK_SPANS=1`:
 /// 1) Deterministically writes to an already-completed piece AND a not-yet-read
 ///    piece mid-snapshot, proving neither title write is lost from the shadow.
 /// 2) Hammers non-GPU atomic counters from a background title thread across
@@ -809,7 +809,7 @@ fn concurrent_title_thread_writes_during_copy_back_are_never_lost() {
 
 /// A probe, not a pass/fail test: the title thread of
 /// `concurrent_title_thread_writes_during_copy_back_are_never_lost` part 2,
-/// on the default path and with `MACBOX_COPY_BACK_SPANS=1`, checked after
+/// on the default path and with `PALMERA_COPY_BACK_SPANS=1`, checked after
 /// each copy-back while it still writes: a page must be changed (its next
 /// refresh brings the title's word) or its copy must hold the title's word.
 /// Prints the pages found neither, per path and per call. Both paths show
@@ -898,7 +898,7 @@ fn probe_title_writes_lost_between_a_copy_backs_read_and_its_reguard() {
         });
         eprintln!(
             "{}: pages found lost, of {} looked at each: after `copy_back_marked` {after_marked}, after the `copy_back` that ends its submission {after_its_end}, after a snapshot `copy_back` {after_snapshot}",
-            if spans { "MACBOX_COPY_BACK_SPANS=1" } else { "default" },
+            if spans { "PALMERA_COPY_BACK_SPANS=1" } else { "default" },
             n_pages * usize::from(ROUNDS),
         );
         crate::watch::title_memory_remapped(base, len);

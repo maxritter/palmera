@@ -4,13 +4,13 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")/../../.." && pwd)
 wine=${WINE:-"$root/target/wine-cx/bin/wine"}
 if [ ! -x "$wine" ] && [ -z "${WINE:-}" ]; then
-    wine="$HOME/Library/Caches/macbox-gdk/target/wine-cx/bin/wine"
+    wine="$HOME/Library/Caches/palmera/target/wine-cx/bin/wine"
 fi
 [ -x "$wine" ] || { echo "Set WINE to the CrossOver wine executable." >&2; exit 1; }
 wineserver="$(dirname -- "$wine")/wineserver"
 [ -x "$wineserver" ] || { echo "Cannot find wineserver next to wine." >&2; exit 1; }
 cc=${MINGW_CC:-x86_64-w64-mingw32-gcc}
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/macbox-coreaudio.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/palmera-coreaudio.XXXXXX")
 export WINEPREFIX="$tmp/prefix"
 export WINESERVER="$wineserver"
 cleanup() {

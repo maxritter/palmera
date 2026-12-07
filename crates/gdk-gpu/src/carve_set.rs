@@ -1,9 +1,9 @@
 //! mac: the title ranges carved out of zero-copy aliasing for withheld
-//! writes (`MACBOX_WITHHELD_COPIES`, `internal notes`,
+//! writes (`PALMERA_WITHHELD_COPIES`, `internal notes`,
 //! "Withheld writes"): a set of disjoint ranges, joined where they meet.
 //! `crate::shadow` serves a lookup inside one from a host copy, never from
-//! an aliased region (`MACBOX_ALIAS_BUFFERS`) or a view of physical pages
-//! (`MACBOX_ALIAS_PHYSICAL=gpu`).
+//! an aliased region (`PALMERA_ALIAS_BUFFERS`) or a view of physical pages
+//! (`PALMERA_ALIAS_PHYSICAL=gpu`).
 //!
 //! Plain std, so its tests run everywhere.
 

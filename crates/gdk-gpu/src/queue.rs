@@ -268,7 +268,7 @@ fn pump(held: &mut Holding, why: Why) {
     // (`crate::host::unwaited`).
     let ran = std::cell::Cell::new(std::time::Duration::ZERO);
     let mut run = |queue: usize, segments: Vec<std::sync::Arc<crate::host::HostList>>| {
-        // One host submission, or with `MACBOX_COPY_ORDER=split` one more
+        // One host submission, or with `PALMERA_COPY_ORDER=split` one more
         // for each title copy in the piece that changes what its earlier
         // lists read: the part before it has run when the copy is made.
         let parts = crate::host::copy_order_parts(segments);
@@ -287,7 +287,7 @@ fn pump(held: &mut Holding, why: Why) {
     // The title's fence moves once the work before the Signal has run.
     let mut signal = |f: usize, value: u64| {
         // Left to whoever finishes the submission the host GPU has, with
-        // the hold on the fence (`MACBOX_ASYNC_SIGNALS`).
+        // the hold on the fence (`PALMERA_ASYNC_SIGNALS`).
         if unwaited::signal_after(f, value) {
             return;
         }
@@ -309,7 +309,7 @@ fn pump(held: &mut Holding, why: Why) {
         }
         finished
     };
-    // mac: `MACBOX_COALESCE_PIECES=1`: ready heads of
+    // mac: `PALMERA_COALESCE_PIECES=1`: ready heads of
     // every queue join one piece (`crate::hold::joined`).
     type Joined = (std::sync::Arc<crate::host::HostList>, bool);
     let leaves = |s: &std::sync::Arc<crate::host::HostList>, wait: &crate::hold::ValueWait| s.leaves(wait);
@@ -359,7 +359,7 @@ fn pump(held: &mut Holding, why: Why) {
         signal: &mut signal,
         owed: &mut owed,
         ahead: unwaited::prewarms(),
-        // mac (`MACBOX_LANDER=2`): a value a flight's landing will leave
+        // mac (`PALMERA_LANDER=2`): a value a flight's landing will leave
         // there meets it (from staged-copy's `late_met`).
         met_ahead: &|wait| crate::host::relay::on() && crate::host::relay::met_ahead(wait),
         joining,
@@ -383,7 +383,7 @@ fn pump(held: &mut Holding, why: Why) {
     }
     static TIMER: std::sync::Once = std::sync::Once::new();
     TIMER.call_once(|| {
-        let _ = std::thread::Builder::new().name("macbox held work".into()).spawn(|| loop {
+        let _ = std::thread::Builder::new().name("palmera held work".into()).spawn(|| loop {
             std::thread::sleep(std::time::Duration::from_millis(2));
             pump_held_if_free(Why::Timer);
         });
@@ -435,7 +435,7 @@ fn account_frame(frame: u64) {
     let (fence_waits, fence_waited) = crate::fence::take_waited();
     let a = std::mem::take(&mut *account());
     let blocked = held().blocked(&read_value);
-    // `MACBOX_COPY_ORDER=split`: what it did this frame, on a line of its
+    // `PALMERA_COPY_ORDER=split`: what it did this frame, on a line of its
     // own (the line below is only written when work was held).
     if copy_cuts > 0 || copy_splits > 0 {
         tracing::info!(
@@ -458,7 +458,7 @@ fn account_frame(frame: u64) {
     }
     tracing::info!(
         frame,
-        // mac: with `MACBOX_AB` only (`crate::ab`): the frame's side.
+        // mac: with `PALMERA_AB` only (`crate::ab`): the frame's side.
         ab = crate::ab::label(),
         submissions = a.submissions,
         pieces = a.pieces,
@@ -553,7 +553,7 @@ extern "system" fn signal(this: This, fence: This, value: u64) -> HRESULT {
         } else if unwaited::signal_behind(this as usize, fence as usize, value) {
             // The fence moves when the queue's work the host GPU was left
             // with is finished, by whoever finishes it
-            // (`MACBOX_ASYNC_SIGNALS`).
+            // (`PALMERA_ASYNC_SIGNALS`).
         } else {
             // The queue's work the host GPU was left with has run first.
             unwaited::settle_signal(this as usize);
@@ -769,7 +769,7 @@ fn log_planes(frame: u64, planes: u32, found: &[Vec<This>], shown: usize) {
     }
 }
 
-/// The plane whose first resource is shown: `MACBOX_PRESENT_PLANE=<n>`
+/// The plane whose first resource is shown: `PALMERA_PRESENT_PLANE=<n>`
 /// (counted from 0) when that plane was found, else plane 0 on Series S
 /// multi-plane presents (primary scene under a higher-resolution overlay),
 /// else the plane whose first resource has the most pixels. Ties keep the
@@ -778,7 +778,7 @@ fn log_planes(frame: u64, planes: u32, found: &[Vec<This>], shown: usize) {
 fn shown_plane(found: &[Vec<This>]) -> usize {
     static PLANE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
     let want = *PLANE.get_or_init(|| {
-        std::env::var("MACBOX_PRESENT_PLANE").ok().and_then(|v| v.parse().ok())
+        std::env::var("PALMERA_PRESENT_PLANE").ok().and_then(|v| v.parse().ok())
     });
     let areas: Vec<u64> = found
         .iter()
@@ -820,7 +820,7 @@ fn pick_plane(want: Option<usize>, areas: &[u64]) -> usize {
 }
 
 /// Shows the first resource of one plane in our window (the largest
-/// plane unless `MACBOX_PRESENT_PLANE` picks another).
+/// plane unless `PALMERA_PRESENT_PLANE` picks another).
 ///
 /// shortcut: one plane, no scaling or placement, the source expected in
 /// the common state.
@@ -837,7 +837,7 @@ extern "system" fn present(
     // shows the frame as far as it ran); the frame line names such work.
     pump_held(Why::Present);
     // What ran is finished, before the picture and its state are looked at.
-    // mac (`MACBOX_LANDER=2`): with the relay only where
+    // mac (`PALMERA_LANDER=2`): with the relay only where
     // something at the present reads what the flights write; else the
     // picture's copy goes behind them on the GPU (`Host::present`).
     #[cfg(windows)]
@@ -849,9 +849,9 @@ extern "system" fn present(
         frame,
         if crate::metal::on() { crate::list::title_draws() } else { crate::draw::drawn() },
     );
-    // mac: `MACBOX_RENDER_SIZE_LOG=1` (`crate::render_size`): its 5 s line.
+    // mac: `PALMERA_RENDER_SIZE_LOG=1` (`crate::render_size`): its 5 s line.
     crate::render_size::presented(frame);
-    // mac: `MACBOX_AB` (`crate::ab`): the frame's lines name the side its
+    // mac: `PALMERA_AB` (`crate::ab`): the frame's lines name the side its
     // work ran on, and the side may flip here for the frames after.
     #[cfg(windows)]
     crate::ab::present(frame, crate::draw::drawn, crate::mac_switches::ab_blocked);
@@ -890,7 +890,7 @@ extern "system" fn present(
         }
     }
     // The draws run so far, for the frame recorder's world frame
-    // (`MACBOX_RECORD_AT=w<n>`): read where `capture::presented` reads
+    // (`PALMERA_RECORD_AT=w<n>`): read where `capture::presented` reads
     // them, so that both tell the same frame as the world's first.
     #[cfg(windows)]
     let drawn = crate::draw::drawn();
@@ -898,7 +898,7 @@ extern "system" fn present(
     {
         crate::capture::presented(frame);
         if crate::capture::listed(frame) || crate::capture::has_targets() {
-            // mac (`MACBOX_LANDER=2`): the targets as the flights left them.
+            // mac (`PALMERA_LANDER=2`): the targets as the flights left them.
             crate::host::present_ahead::settle_late(crate::host::present_ahead::S_CAPTURE);
             crate::capture::dump_targets(frame);
         }
@@ -938,7 +938,7 @@ extern "system" fn present(
         let state = crate::resource::host_transition(resource, COPY_SOURCE)
             .map_or(COPY_SOURCE, |(_, before)| before);
         // The other plane's first resource, blended over the picture when
-        // `MACBOX_PRESENT_COMPOSITE=1`.
+        // `PALMERA_PRESENT_COMPOSITE=1`.
         let other = (found.len() == 2)
             .then(|| found[1 - shown].first().copied())
             .flatten()
@@ -953,7 +953,7 @@ extern "system" fn present(
             crate::resource::host_transition(*o, s);
         }
         crate::resource::host_transition(resource, state);
-        // The frame recorder's end of a frame (`MACBOX_RECORD`): the
+        // The frame recorder's end of a frame (`PALMERA_RECORD`): the
         // picture is in `state` again.
         crate::replay::record::present(frame, Some((&texture, state)), drawn);
         #[cfg(feature = "diagnostics")]
@@ -967,7 +967,7 @@ extern "system" fn present(
     let _ = (planes, plane_parameters);
     S_OK
 }
-/// Diagnostics, `MACBOX_PRESENT_TARGET`: shows the render target it names
+/// Diagnostics, `PALMERA_PRESENT_TARGET`: shows the render target it names
 /// in place of the shown plane, if frame `frame` used one and the window
 /// takes it. False (always, unless the variable is set): the plane is shown
 /// as usual. No overlay is blended over a target.
@@ -1084,7 +1084,7 @@ extern "system" fn copy_page_mappings(
     // where the pages still are.
     #[cfg(windows)]
     {
-        // mac: the flags, and the settle's time (`MACBOX_SYNC_CENSUS`).
+        // mac: the flags, and the settle's time (`PALMERA_SYNC_CENSUS`).
         // The clock is read only with the census on.
         let census = crate::sync_census::on();
         let held = census && held().holds_work(this as usize);
@@ -1197,7 +1197,7 @@ mod tests {
     use super::*;
     use crate::object::slot;
 
-    /// Which plane gets shown: the one `MACBOX_PRESENT_PLANE` names when
+    /// Which plane gets shown: the one `PALMERA_PRESENT_PLANE` names when
     /// it names one, else the plane whose first resource has the most
     /// pixels. It only weighs the areas it is handed, so it runs on every
     /// host.

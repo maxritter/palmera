@@ -71,13 +71,13 @@ pub(crate) struct Shader {
     #[cfg(any(windows, test))]
     container: Mutex<Vec<u8>>,
     /// Its full BLAKE3 once the container is on disk instead
-    /// (`MACBOX_SPILL_SHADERS`, [`spill`]).
+    /// (`PALMERA_SPILL_SHADERS`, [`spill`]).
     #[cfg(windows)]
     spilled: OnceLock<[u8; 32]>,
     #[cfg(windows)]
     translated: OnceLock<Option<Translated>>,
     /// How it is translated, if not as this run's settings say: the BVH
-    /// builder's own forms under `MACBOX_BVH_BUILDER=1` ([`builder`]).
+    /// builder's own forms under `PALMERA_BVH_BUILDER=1` ([`builder`]).
     #[cfg(windows)]
     options: Option<gdk_shader::emit::Options>,
     #[cfg(windows)]
@@ -105,7 +105,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
             .or_insert_with(|| {
                 created = true;
                 // mac: upscaler programs (`crate::render_size`; nothing
-                // while `MACBOX_RENDER_SIZE_LOG` is off).
+                // while `PALMERA_RENDER_SIZE_LOG` is off).
                 #[cfg(windows)]
                 crate::render_size::note_program(stage, &full.to_hex()[..16], bytes);
                 Arc::new(Shader::with_hash(stage, bytes, full))
@@ -115,7 +115,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
     // Written outside the lock every pipeline creation takes.
     #[cfg(windows)]
     if created {
-        // With the frame recorder asked for (`MACBOX_RECORD`), the
+        // With the frame recorder asked for (`PALMERA_RECORD`), the
         // container is kept beside its captures, so that a replay can
         // translate it again (one look at a flag without it).
         crate::replay::record::container(&full.to_hex()[..16], bytes);
@@ -127,7 +127,7 @@ fn shader(stage: &'static str, bytes: &[u8]) -> Arc<Shader> {
 }
 
 /// Folder for shader containers kept on disk until translated
-/// (`MACBOX_SPILL_SHADERS=1`): the title passes tens of thousands of
+/// (`PALMERA_SPILL_SHADERS=1`): the title passes tens of thousands of
 /// distinct containers and draws with a few hundred, and holding them all
 /// was ~700 MB of an 8 GB Mac's memory .
 #[cfg(windows)]
@@ -355,7 +355,7 @@ impl Shader {
     }
 }
 
-/// Mac (`MACBOX_CODE_TABLE_LOADS`): a program that loads from its own
+/// Mac (`PALMERA_CODE_TABLE_LOADS`): a program that loads from its own
 /// constant table through a buffer descriptor is named once, when it is
 /// translated (not when its translation comes from the cache): without the
 /// switch such a load is a missing value (upstream/macOS Metal port
@@ -372,7 +372,7 @@ fn note_code_table_loads(
             loads,
             read = crate::mac_switches::code_table_loads(),
             translated = done.0.is_ok(),
-            "a buffer load through a descriptor around the code's constant table (MACBOX_CODE_TABLE_LOADS=1 reads it)"
+            "a buffer load through a descriptor around the code's constant table (PALMERA_CODE_TABLE_LOADS=1 reads it)"
         );
     }
 }
@@ -382,7 +382,7 @@ fn note_code_table_loads(
 /// UAV store with no group barrier between is named once, when it is
 /// translated (not when its translation comes from the cache): the
 /// console's lockstep orders that, 32-lane host waves do not. `barriers`:
-/// group barriers that order it (`MACBOX_HALVES_ORDER=1` places them);
+/// group barriers that order it (`PALMERA_HALVES_ORDER=1` places them);
 /// `unordered`: loads in divergent code no barrier can order. Addresses are
 /// not looked at, so it is an upper bound on the programs that race.
 #[cfg(windows)]
@@ -466,14 +466,14 @@ fn link_mesh_outputs() -> bool {
     // (`merge_mesh_rows`), which is a way of linking.
     *ON.get_or_init(|| {
         merge_mesh_rows() != 0
-            || match std::env::var_os("MACBOX_LINK_MESH_OUTPUTS") {
+            || match std::env::var_os("PALMERA_LINK_MESH_OUTPUTS") {
                 Some(v) => crate::switch::value_is_on(Some(&v)),
                 None => crate::shader_cache::under_wine(),
             }
     })
 }
 
-/// macOS port, `MACBOX_MERGE_MESH_ROWS`: a linked mesh and pixel pair also
+/// macOS port, `PALMERA_MERGE_MESH_ROWS`: a linked mesh and pixel pair also
 /// gets each output row that holds several elements as one element (1), or
 /// every row as a whole `float4` (2), or as 1 with the rows reordered (3), or
 /// as 3 with the clip and cull distances in the last registers (4, a test),
@@ -500,13 +500,13 @@ pub(crate) fn merge_mesh_rows() -> u8 {
         // for a pair still over the limit (none now), `=6` is the order
         // alone, `=3` the reorder before the measured rule, `=0` off.
         let default = if crate::shader_cache::under_wine() { 8 } else { 0 };
-        std::env::var("MACBOX_MERGE_MESH_ROWS").ok().and_then(|v| v.parse().ok()).filter(|m| *m <= 8).unwrap_or(default)
+        std::env::var("PALMERA_MERGE_MESH_ROWS").ok().and_then(|v| v.parse().ok()).filter(|m| *m <= 8).unwrap_or(default)
     })
 }
 
-/// The output size, as MacBox counts it, above which a mesh shader is
+/// The output size, as Palmera counts it, above which a mesh shader is
 /// translated again with its pixel shader: Metal's 32 KiB limit on native
-/// Metal (`MACBOX_LINK_MESH_OVER` overrides), or 24576 on D3DMetal where
+/// Metal (`PALMERA_LINK_MESH_OVER` overrides), or 24576 on D3DMetal where
 /// multi-element rows are counted larger.
 #[cfg(windows)]
 pub(crate) fn link_mesh_over() -> u32 {
@@ -516,7 +516,7 @@ pub(crate) fn link_mesh_over() -> u32 {
             return gdk_shader::emit::METAL_MESH_OUTPUT_BYTES;
         }
         let default = if crate::metal::on() { gdk_shader::emit::METAL_MESH_OUTPUT_BYTES } else { 24576 };
-        std::env::var("MACBOX_LINK_MESH_OVER").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+        std::env::var("PALMERA_LINK_MESH_OVER").ok().and_then(|v| v.parse().ok()).unwrap_or(default)
     })
 }
 
@@ -524,11 +524,11 @@ pub(crate) fn link_mesh_over() -> u32 {
 /// linking is refused rather than made. On by default under Wine: on
 /// D3DMetal (3.0 and 4.0 beta 3) such a pipeline hangs the queue for good,
 /// and the title's watchdog then ends the run . Its draws are
-/// dropped instead. `MACBOX_MESH_OVER_LIMIT=1` makes it anyway.
+/// dropped instead. `PALMERA_MESH_OVER_LIMIT=1` makes it anyway.
 #[cfg(windows)]
 pub(crate) fn refuse_over_limit_mesh() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| match std::env::var_os("MACBOX_MESH_OVER_LIMIT") {
+    *ON.get_or_init(|| match std::env::var_os("PALMERA_MESH_OVER_LIMIT") {
         Some(v) => !crate::switch::value_is_on(Some(&v)),
         None => crate::shader_cache::under_wine(),
     })
@@ -678,7 +678,7 @@ struct Pipeline {
     #[cfg(windows)]
     builder: bool,
     /// A builder pipeline's form for dispatches counted in threads
-    /// (`MACBOX_BVH_BUILDER=1`, [`builder::forms`]); None otherwise.
+    /// (`PALMERA_BVH_BUILDER=1`, [`builder::forms`]); None otherwise.
     #[cfg(windows)]
     threads: Option<builder::ThreadForm>,
 }
@@ -708,7 +708,7 @@ pub(crate) fn bound(this: This) {
     }
 }
 
-/// mac (`MACBOX_MASK_COUNT`, `crate::mask_count`): the hash of `this`'s
+/// mac (`PALMERA_MASK_COUNT`, `crate::mask_count`): the hash of `this`'s
 /// `stage` shader as the pipeline lines print it, as a number; `None` for a
 /// null pipeline or a stage it does not have.
 pub(crate) fn stage_hash(this: This, stage: &str) -> Option<u64> {
@@ -730,7 +730,7 @@ pub(crate) fn host_pipeline<'a>(this: This) -> Option<&'a host::HostPipeline> {
     make::ready(&pipeline(this).host)
 }
 
-/// The Metal pipeline of a title pipeline (`MACBOX_GPU=metal`).
+/// The Metal pipeline of a title pipeline (`PALMERA_GPU=metal`).
 #[cfg(windows)]
 pub(crate) fn metal_pipeline<'a>(this: This) -> Option<&'a metal::MetalPipeline> {
     if this.is_null() {
@@ -780,7 +780,7 @@ pub(crate) fn metal_counted<'a>(this: This) -> Option<(&'a metal::MetalPipeline,
 }
 
 /// The host GPU ended a submission before it finished: under
-/// `MACBOX_BVH_BUILDER=1` the builder stops if it ran this frame or the
+/// `PALMERA_BVH_BUILDER=1` the builder stops if it ran this frame or the
 /// last (`builder::submission_lost`).
 #[cfg(windows)]
 pub(crate) fn submission_lost() {
@@ -851,7 +851,7 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
             } else {
                 tracing::warn!(
                     hash,
-                    "MACBOX_SKIP_PIPELINES expects 16-digit shader hashes"
+                    "PALMERA_SKIP_PIPELINES expects 16-digit shader hashes"
                 );
                 None
             }
@@ -859,7 +859,7 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
         .collect()
 }
 
-/// `MACBOX_SKIP_PIPELINES=<hash>,...`: a pipeline with any of these shaders
+/// `PALMERA_SKIP_PIPELINES=<hash>,...`: a pipeline with any of these shaders
 /// gets no host pipeline, so its draws and dispatches are dropped as those of
 /// a shader that does not translate are. Read once; in every build (it was a
 /// diagnostics switch), to leave the title's costly passes out of a normal
@@ -869,7 +869,7 @@ fn parse_skip_hashes(value: &str) -> Vec<String> {
 fn skip_hashes() -> &'static [String] {
     static HASHES: OnceLock<Vec<String>> = OnceLock::new();
     HASHES.get_or_init(|| {
-        let value = std::env::var("MACBOX_SKIP_PIPELINES").unwrap_or_default();
+        let value = std::env::var("PALMERA_SKIP_PIPELINES").unwrap_or_default();
         let hashes = parse_skip_hashes(&value);
         if let Some(line) = skip_line(&value, hashes.len()) {
             tracing::info!("{line}");
@@ -878,19 +878,19 @@ fn skip_hashes() -> &'static [String] {
     })
 }
 
-/// The line logged once when `MACBOX_SKIP_PIPELINES` is set to `value` and
+/// The line logged once when `PALMERA_SKIP_PIPELINES` is set to `value` and
 /// `hashes` of its entries are shader hashes; none when it is unset or empty.
 #[cfg(any(windows, test))]
 fn skip_line(value: &str, hashes: usize) -> Option<String> {
     (!value.trim().is_empty()).then(|| {
         format!(
-            "MACBOX_SKIP_PIPELINES: pipelines with any of {hashes} shader hashes get no host pipeline; \
+            "PALMERA_SKIP_PIPELINES: pipelines with any of {hashes} shader hashes get no host pipeline; \
              their draws and dispatches are dropped"
         )
     })
 }
 
-/// Reads `MACBOX_SKIP_PIPELINES` now (the host device is ready), so that its
+/// Reads `PALMERA_SKIP_PIPELINES` now (the host device is ready), so that its
 /// line is logged at start and not with the title's first pipeline.
 #[cfg(windows)]
 pub(crate) fn note_skips() {
@@ -988,7 +988,7 @@ fn hand_out(
     let builder = !code.is_empty() && builder::created_by_builder(code);
     #[cfg(not(windows))]
     let _ = code;
-    // Mac (`MACBOX_BVH_BUILDER=1`): a builder compute pipeline runs from
+    // Mac (`PALMERA_BVH_BUILDER=1`): a builder compute pipeline runs from
     // forms of its own (`builder::forms`); otherwise from the shared shaders.
     #[cfg(windows)]
     let forms = (builder && graphics.is_none())
@@ -1192,7 +1192,7 @@ fn read_stream(
         };
         at += size;
     }
-    // mac (`MACBOX_NO_DEPTH_WRITE`, off by default): listed pixel shaders'
+    // mac (`PALMERA_NO_DEPTH_WRITE`, off by default): listed pixel shaders'
     // pipelines get no depth write.
     #[cfg(windows)]
     no_depth_write::apply(&shaders, &mut graphics);
@@ -1240,7 +1240,7 @@ mod placed_uav_tests;
 /// early, in `dir` (a folder of the cache) across runs.
 #[cfg(windows)]
 pub fn use_pipeline_cache(dir: std::path::PathBuf) {
-    if std::env::var_os("MACBOX_SPILL_SHADERS").is_some_and(|v| v != "0") {
+    if std::env::var_os("PALMERA_SPILL_SHADERS").is_some_and(|v| v != "0") {
         let spill = dir.with_file_name("shader-containers");
         if crate::make_dir(&spill).is_ok() {
             tracing::info!(dir = %spill.display(), "shader containers kept on disk until translated");
@@ -1369,7 +1369,7 @@ mod tests {
         );
     }
 
-    /// Unset or empty, `MACBOX_SKIP_PIPELINES` gives no hashes and no line;
+    /// Unset or empty, `PALMERA_SKIP_PIPELINES` gives no hashes and no line;
     /// set, one line with the count of hashes taken (0 if none was one).
     #[test]
     fn skip_line_only_when_set() {
@@ -1379,7 +1379,7 @@ mod tests {
         let value = "0123456789abcdef,0011223344556677,xyz";
         let hashes = super::parse_skip_hashes(value);
         let line = super::skip_line(value, hashes.len()).expect("a line when set");
-        assert!(line.starts_with("MACBOX_SKIP_PIPELINES: ") && line.contains(" 2 shader hashes "), "{line}");
+        assert!(line.starts_with("PALMERA_SKIP_PIPELINES: ") && line.contains(" 2 shader hashes "), "{line}");
         let none = super::skip_line("xyz", 0).expect("a line when set");
         assert!(none.contains(" 0 shader hashes "), "{none}");
     }

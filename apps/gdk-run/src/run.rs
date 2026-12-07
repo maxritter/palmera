@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::{Console, Unimplemented};
 
 #[cfg(any(windows, test))]
-const SKIP_CPU_CHECK_ENV: &str = "MACBOX_SKIP_CPU_CHECK";
+const SKIP_CPU_CHECK_ENV: &str = "PALMERA_SKIP_CPU_CHECK";
 
 #[cfg(any(windows, test))]
 fn skip_cpu_check(value: Option<&str>) -> bool {
@@ -57,12 +57,12 @@ pub fn run(
     if execute {
         // Before the host's own memory (the image read below, the GPU
         // device, the caches) takes the space the title's 32-bit memory needs.
-        // macOS port: off under Rosetta unless MACBOX_LOW_GUARDS=1. With the guards in
+        // macOS port: off under Rosetta unless PALMERA_LOW_GUARDS=1. With the guards in
         // place, a later address-limited allocation has made Wine search for free space
         // for minutes while it held its virtual-memory lock (three stalled runs on
         //); the start-up failure the guards fix on
         // Windows has not been seen here.
-        let low_guards = match std::env::var("MACBOX_LOW_GUARDS").as_deref() {
+        let low_guards = match std::env::var("PALMERA_LOW_GUARDS").as_deref() {
             Ok("1") => true,
             Ok("0") => false,
             _ => !gdk_gpu::rosetta(),
@@ -90,13 +90,13 @@ pub fn run(
         if gdk_gpu::fault_tracking() {
             "on"
         } else if gdk_gpu::rosetta() {
-            "off (title memory copied whole; MACBOX_FAULT_TRACKING=1 turns it on, which also patches masked stores Rosetta cannot resume)"
+            "off (title memory copied whole; PALMERA_FAULT_TRACKING=1 turns it on, which also patches masked stores Rosetta cannot resume)"
         } else {
             "off (title memory copied whole)"
         }
     );
     let needs_patch = gdk_gpu::stores_need_patching();
-    let requested = std::env::var("MACBOX_PATCH_MASKED").ok();
+    let requested = std::env::var("PALMERA_PATCH_MASKED").ok();
     let patching = gdk_loader::masked::choice(requested, needs_patch);
     let original = patching.is_some().then_some(original);
 
@@ -112,9 +112,9 @@ pub fn run(
         image.info().image_base
     );
     // clwb faults under Rosetta, an exception per write-back loop.
-    // `MACBOX_NOP_CLWB=0` turns it off and `1` turns it on elsewhere.
+    // `PALMERA_NOP_CLWB=0` turns it off and `1` turns it on elsewhere.
     #[cfg(windows)]
-    if match std::env::var("MACBOX_NOP_CLWB").ok().as_deref() {
+    if match std::env::var("PALMERA_NOP_CLWB").ok().as_deref() {
         Some("0") => false,
         Some("1") => true,
         _ => gdk_gpu::rosetta(),
@@ -128,9 +128,9 @@ pub fn run(
     }
     // `clzero` is AMD-only (absent on Rosetta and Intel CPUs): translate standard
     // 64-byte clearing loops into ordinary stores before title threads start.
-    // `MACBOX_TRANSLATE_CLZERO=0` leaves them to the exception handler.
+    // `PALMERA_TRANSLATE_CLZERO=0` leaves them to the exception handler.
     #[cfg(windows)]
-    if match std::env::var("MACBOX_TRANSLATE_CLZERO").ok().as_deref() {
+    if match std::env::var("PALMERA_TRANSLATE_CLZERO").ok().as_deref() {
         Some("0") => false,
         Some("1") => true,
         _ => !gdk_loader::host_supports_clzero(),
@@ -143,7 +143,7 @@ pub fn run(
         println!("clzero loops   left as they are");
     }
     // Masked stores redone as plain stores Rosetta can resume, so fault
-    // tracking (`MACBOX_FAULT_TRACKING=1`) can run under Rosetta.
+    // tracking (`PALMERA_FAULT_TRACKING=1`) can run under Rosetta.
     if let (Some(which), Some(original)) = (patching, original) {
         let wanted = gdk_loader::masked::wanted_from(Some(&which));
         let n =
@@ -154,7 +154,7 @@ pub fn run(
     // (`cargo xtask wide-stores`): Rosetta cannot resume a 256-bit store
     // that faults in its second page.
     #[cfg(windows)]
-    if let Some(list) = std::env::var_os("MACBOX_PATCH_WIDE").filter(|v| !v.is_empty() && v != "0")
+    if let Some(list) = std::env::var_os("PALMERA_PATCH_WIDE").filter(|v| !v.is_empty() && v != "0")
     {
         let (n, refused) =
             gdk_loader::wide::patch(image.base() as u64, std::path::Path::new(&list));
@@ -203,7 +203,7 @@ pub fn run(
     let absent = absent_title_dlls(&imported, &mapped, &wanted);
     if !absent.is_empty() {
         let message = format!(
-            "{} not in {}, and neither the host nor MacBox provides {}: the package is \
+            "{} not in {}, and neither the host nor Palmera provides {}: the package is \
              incomplete; copy every file of the package next to the executable",
             absent.join(", "),
             title_dir.display(),
@@ -265,7 +265,7 @@ pub fn run(
         late.load(file, show).map_err(|e| format!("{e:#}"))
     }));
     // macOS port: a sampling profile of the process's threads
-    // (gdk_gpu::profile); off unless MACBOX_PROFILE names a file.
+    // (gdk_gpu::profile); off unless PALMERA_PROFILE names a file.
     let titled = std::iter::once((exe_name.as_ref(), image.base(), image.info().size_of_image as usize)).chain(
         dlls.iter().map(|(name, dll)| (name.as_str(), dll.base(), dll.info().size_of_image as usize)),
     );
@@ -289,10 +289,10 @@ fn diagnostics(image: &gdk_loader::LoadedImage, cfg: &gdk_core::Config) {
     gdk_hle::modules::audio::capture::start();
     watch(image.base(), image.info().size_of_image as usize);
     poke(image.base(), image.info().size_of_image as usize);
-    // Debugging aid: `MACBOX_CRASH_SAVE=<rva>:<len>,...` (hex) writes those
+    // Debugging aid: `PALMERA_CRASH_SAVE=<rva>:<len>,...` (hex) writes those
     // title ranges to `crash-<rva>.bin` in the cache dir on a crash.
     let size = image.info().size_of_image as usize;
-    let ranges = std::env::var("MACBOX_CRASH_SAVE").unwrap_or_default();
+    let ranges = std::env::var("PALMERA_CRASH_SAVE").unwrap_or_default();
     let hex = |s: &str| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();
     gdk_loader::save_on_crash(
         ranges
@@ -308,11 +308,11 @@ fn diagnostics(image: &gdk_loader::LoadedImage, cfg: &gdk_core::Config) {
     );
 }
 
-/// Debugging aid: `MACBOX_WATCH=<rva>,...` (hex) logs the u32 at each
+/// Debugging aid: `PALMERA_WATCH=<rva>,...` (hex) logs the u32 at each
 /// title+rva whenever it changes, polled every 5 ms (an engine's state, say).
 #[cfg(all(windows, feature = "diagnostics"))]
 fn watch(base: usize, size: usize) {
-    let Ok(list) = std::env::var("MACBOX_WATCH") else {
+    let Ok(list) = std::env::var("PALMERA_WATCH") else {
         return;
     };
     let rvas: Vec<usize> = list
@@ -327,7 +327,7 @@ fn watch(base: usize, size: usize) {
                 // SAFETY: four bytes inside the mapped image, checked above.
                 let value = unsafe { ((base + rva) as *const u32).read_volatile() };
                 if *seen != Some(value) {
-                    eprintln!("MacBox: title+{rva:#x} = {value:#x}");
+                    eprintln!("Palmera: title+{rva:#x} = {value:#x}");
                     *seen = Some(value);
                 }
             }
@@ -336,14 +336,14 @@ fn watch(base: usize, size: usize) {
     });
 }
 
-/// Debugging aid: `MACBOX_POKE=<rva>:<byte>,...` (hex) writes the byte at
+/// Debugging aid: `PALMERA_POKE=<rva>:<byte>,...` (hex) writes the byte at
 /// each title+rva twice a second. A title that ends itself when its main
 /// loop has not ticked for a while (a console title: 30 s) runs on
 /// through slower frames with its tick flag poked. The address must be
 /// writable title data.
 #[cfg(all(windows, feature = "diagnostics"))]
 fn poke(base: usize, size: usize) {
-    let Ok(list) = std::env::var("MACBOX_POKE") else {
+    let Ok(list) = std::env::var("PALMERA_POKE") else {
         return;
     };
     let hex = |s: &str| usize::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok();

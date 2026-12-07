@@ -80,7 +80,7 @@ pub(crate) struct Shadow {
     /// shadow.rs `Flights::declare`, upstream): each counted once per
     /// submission that declared it (the count, the last submission), freed
     /// when the last of them is copied back ([`release_pending`]). Only the relay
-    /// (`MACBOX_LANDER=2`) numbers submissions; elsewhere every count is 1,
+    /// (`PALMERA_LANDER=2`) numbers submissions; elsewhere every count is 1,
     /// as the set it was.
     pending: Mutex<Pending>,
     /// The copy's bytes before the submission ran where its shaders write:
@@ -120,7 +120,7 @@ pub(crate) struct Shadow {
     /// ([`Shadow::touch`]), for [`release_idle`].
     used: AtomicU64,
     /// mac: a view of a piece of a reservation or of a section's heap
-    /// (`crate::alias_physical`, `MACBOX_ALIAS_PHYSICAL=gpu`): aliased, at
+    /// (`crate::alias_physical`, `PALMERA_ALIAS_PHYSICAL=gpu`): aliased, at
     /// `base` in the piece's or section's buffer, with `data` the title's own
     /// address; and its claim on the heap tiles it reaches, given back when
     /// it goes. Never given up by [`release_idle`] (it is aliased).
@@ -128,7 +128,7 @@ pub(crate) struct Shadow {
     hold: Option<crate::alias_physical::Hold>,
     /// mac: a view's reach: what its buffer's bytes show (`crate::verify_plan`).
     reach: Option<crate::verify_plan::Reach>,
-    /// mac: with `MACBOX_ALIAS_PHYSICAL=verify`, the view `=gpu` would bind
+    /// mac: with `PALMERA_ALIAS_PHYSICAL=verify`, the view `=gpu` would bind
     /// in this copy's place, which `crate::alias_verify` checks.
     pub(crate) verify: crate::alias_verify::Attached,
     /// mac: a copy the GPU side made over title memory, under the one-range
@@ -244,7 +244,7 @@ impl Widened {
 }
 
 /// Snapshot segments (offset, bytes), the pieces compared, and (mac: from
-/// macOS port, `MACBOX_SNAPSHOT_SPANS=1`) the same bytes as spans
+/// macOS port, `PALMERA_SNAPSHOT_SPANS=1`) the same bytes as spans
 /// that never copy what an earlier declaration took. A submission's snapshot
 /// uses one form: the one its first capture chose.
 #[derive(Default)]
@@ -307,7 +307,7 @@ pub(crate) fn pooled_preferring(required: usize, preferred: usize) -> Option<Vec
 }
 
 /// For the frame line, since the last one: snapshot bytes captured, bytes
-/// moved when a span buffer grew (`MACBOX_SNAPSHOT_SPANS`), µs capturing,
+/// moved when a span buffer grew (`PALMERA_SNAPSHOT_SPANS`), µs capturing,
 /// declarations that captured something; bytes compared at copy-back with
 /// a snapshot, µs comparing.
 static SNAPSHOTS: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -325,7 +325,7 @@ pub(crate) fn snapshot_line(frames: f64) -> String {
         us / 1e3,
         compared / 1e6,
         compare_us / 1e3,
-        if crate::mac_switches::snapshot_spans() { " (MACBOX_SNAPSHOT_SPANS)" } else { "" }
+        if crate::mac_switches::snapshot_spans() { " (PALMERA_SNAPSHOT_SPANS)" } else { "" }
     )
 }
 
@@ -404,7 +404,7 @@ impl Shadow {
     }
 
     /// Up to `len` bytes of the copy at title address `address`, as hex
-    /// dwords (diagnostics: `MACBOX_TRACE_READS`).
+    /// dwords (diagnostics: `PALMERA_TRACE_READS`).
     #[cfg(feature = "diagnostics")]
     pub(crate) fn peek_words(&self, address: u64, len: u64) -> String {
         let at = address.saturating_sub(self.start) as usize;
@@ -498,7 +498,7 @@ impl Shadow {
         }
         ranges.push((address, len, Arc::downgrade(&widened)));
         // mac: one line when the run's first widened view is made (do
-        // world runs have any: `MACBOX_WIDENED_IN_PLACE` saves only then).
+        // world runs have any: `PALMERA_WIDENED_IN_PLACE` saves only then).
         if !WIDENED_ANY.swap(true, Ordering::AcqRel) {
             tracing::info!(address = format_args!("{address:#x}"), len, "the first widened RGB32 view is made");
         }
@@ -577,7 +577,7 @@ impl Shadow {
         }
         #[cfg(test)]
         crate::copy_back_race::hook(crate::copy_back_race::Stage::Read, from);
-        // mac: `MACBOX_COPY_BACK_RACE_COUNT`: our read's digest, and whether
+        // mac: `PALMERA_COPY_BACK_RACE_COUNT`: our read's digest, and whether
         // the page faulted since the check above found it unchanged.
         let race = crate::copy_back_race::on().then(|| self.race_unsaved(crate::copy_back_race::Path::Memory, from, &title, host));
         {
@@ -587,7 +587,7 @@ impl Shadow {
             }
             crate::host::write_mapped(from as *mut u8, host.as_ptr(), n);
         }
-        // mac (`MACBOX_RELAY_DECLARE_ALL`): an earlier flight's landing
+        // mac (`PALMERA_RELAY_DECLARE_ALL`): an earlier flight's landing
         // while the page is armed for a later submission: what our write
         // saved there takes what title memory holds now.
         if let Some(t) = &self.tracked
@@ -818,7 +818,7 @@ impl Shadow {
     }
 
     /// mac: its bytes at title addresses `[from, to)` (cut to the copy), for
-    /// `MACBOX_LANDER=verify`'s compare with title memory.
+    /// `PALMERA_LANDER=verify`'s compare with title memory.
     pub(crate) fn host_bytes(&self, from: usize, to: usize) -> &[u8] {
         let (a, b) = self.inside(from, to.saturating_sub(from));
         // SAFETY: inside the mapping, which lives as long as the copy.
@@ -908,14 +908,14 @@ impl Shadow {
         hold_pending(&mut self.pending.lock().unwrap_or_else(|e| e.into_inner()), (address, address + len), by);
         if marked && let Some(t) = &self.tracked {
             t.arm(address, address + len);
-            // mac (`MACBOX_NMT_PAGES=copies|views`): a page its take left open
+            // mac (`PALMERA_NMT_PAGES=copies|views`): a page its take left open
             // (unguarded, still changed) is taken again now that it is
             // armed: guarded, and copied as it is now. Left so, the
             // copy-back would find it changed with nothing saved and keep
             // the title's bytes over the shaders' (`prepare_marked`); and a
             // refresh of the range made before this arming may already be
             // done (refreshes go in batches). `lander::declare` waited for
-            // a landing of this copy just before (with `MACBOX_LANDER=2`,
+            // a landing of this copy just before (with `PALMERA_LANDER=2`,
             // for every flight that writes it). What a landing or a flight
             // may still write there through another copy is waited for
             // first, as a refresh at the flush would (`lander::at_flush`):
@@ -934,7 +934,7 @@ impl Shadow {
         let host =
             |a: usize, b: usize| unsafe { std::slice::from_raw_parts(self.data.add(a), b - a) };
         let mut before = self.before.lock().unwrap_or_else(|e| e.into_inner());
-        // mac: macOS port (`MACBOX_SNAPSHOT_SPANS=1`): only the
+        // mac: macOS port (`PALMERA_SNAPSHOT_SPANS=1`): only the
         // bytes no earlier declaration of the submission took are copied.
         // The form is chosen by the snapshot's first capture and kept until
         // copy-back empties it.
@@ -1024,7 +1024,7 @@ impl Shadow {
     /// in the copy and does not go into title memory (they computed it
     /// from memory with no copy, `crate::memory`).
     pub(crate) fn keep_writes(&self, address: usize, len: usize) {
-        // mac: `MACBOX_ALIAS_PHYSICAL=verify`: would a view have let them in?
+        // mac: `PALMERA_ALIAS_PHYSICAL=verify`: would a view have let them in?
         crate::alias_verify::withheld(self, address, len);
         self.copy_back_or_not(address, len, false);
     }
@@ -1042,7 +1042,7 @@ impl Shadow {
             // later flight declaring the same range keeps it declared, so
             // its own copy-back tells the trackers too.
             let declared = release_pending(&mut self.pending.lock().unwrap_or_else(|e| e.into_inner()), (address, address + len));
-            // mac (`MACBOX_LANDER=verify2`): the relay's order of it.
+            // mac (`PALMERA_LANDER=verify2`): the relay's order of it.
             if declared && crate::host::relay::verifying() {
                 crate::host::relay::verify_released(std::ptr::from_ref(self) as usize, address, address + len);
             }
@@ -1067,10 +1067,10 @@ impl Shadow {
         let mut written = 0;
         let (from, to) = self.inside(address, len);
         let start = self.start as usize;
-        // mac: `MACBOX_COPY_BACK_RACE_COUNT` (`crate::copy_back_race`).
+        // mac: `PALMERA_COPY_BACK_RACE_COUNT` (`crate::copy_back_race`).
         let race = back && crate::copy_back_race::on();
         // The range's bytes before the submission: one segment's part, or
-        // (`MACBOX_SNAPSHOT_SPANS`) spans covering it, read piece by piece.
+        // (`PALMERA_SNAPSHOT_SPANS`) spans covering it, read piece by piece.
         let before = if !spans.is_empty() {
             spans.covers(from, to).then_some(None)
         } else {
@@ -1129,7 +1129,7 @@ impl Shadow {
                         crate::copy_back_race::healed(std::ptr::from_ref(self) as usize, (start + at) / PAGE);
                         crate::copy_back_race::digest(title)
                     });
-                    // mac (`MACBOX_LANDER=verify2`): the words the GPU changed.
+                    // mac (`PALMERA_LANDER=verify2`): the words the GPU changed.
                     if crate::host::relay::verifying() {
                         crate::host::relay::verify_changed(start + at, host, old);
                     }
@@ -1177,7 +1177,7 @@ impl Shadow {
         // not aliased (`crate::host::relay::declare`), so a count here is 1.
         let mut pending = self.pending.lock().unwrap_or_else(|e| e.into_inner());
         if release_pending(&mut pending, (address, address + len)) {
-            // mac (`MACBOX_RELAY_DECLARE_ALL`): must not be an earlier
+            // mac (`PALMERA_RELAY_DECLARE_ALL`): must not be an earlier
             // flight's on a copy armed ahead for a later one.
             crate::host::relay::declare_all::released(std::ptr::from_ref(self) as usize);
         }
@@ -1249,7 +1249,7 @@ impl Shadow {
         // memory once it has: written, then guarded, all at once (each
         // opening and guarding is a Wine call and a guard-lock round trip,
         // ~1,000 pages a frame in's world).
-        // mac: with `MACBOX_COPY_BACK_SPLIT=1`, a long list of one copy's
+        // mac: with `PALMERA_COPY_BACK_SPLIT=1`, a long list of one copy's
         // pages is looked at, and then written, on several threads
         // ([`copy_back_split`]); else on this one, as before.
         let long = copy_back_split() && pages.len() >= SPLIT_MIN_PAGES && !self.has_widened.load(Ordering::Acquire);
@@ -1259,10 +1259,10 @@ impl Shadow {
         }
         #[cfg(test)]
         MARKED_SPLIT.with(|taken| taken.set(Some(split)));
-        // mac: `MACBOX_COPY_BACK_RACE_COUNT` (`crate::copy_back_race`): what
+        // mac: `PALMERA_COPY_BACK_RACE_COUNT` (`crate::copy_back_race`): what
         // the look saw of each page, for the checks at the write and re-guard.
         let looks = crate::copy_back_race::on().then(crate::copy_back_race::Looks::default);
-        // mac (`MACBOX_RELAY_DECLARE_ALL`): an earlier flight's landing
+        // mac (`PALMERA_RELAY_DECLARE_ALL`): an earlier flight's landing
         // while the pages are armed for a later submission: left armed,
         // their saved bytes the later one's (`marked_pages`).
         let later = crate::host::relay::declare_all::later(std::ptr::from_ref(self) as usize, pages.len());
@@ -1301,7 +1301,7 @@ impl Shadow {
                 }
             }
             crate::host::write_mapped(from as *mut u8, src, len);
-            // mac (`MACBOX_RELAY_DECLARE_ALL`): the pages it saved as our
+            // mac (`PALMERA_RELAY_DECLARE_ALL`): the pages it saved as our
             // write began (armed for the later submission) take what title
             // memory holds now, as its arming after this landing would see.
             if later {
@@ -1340,8 +1340,8 @@ impl Shadow {
     /// copy at `[start, end)`: the title ranges that go back (written
     /// after, with the copy's bytes), and the pages that are then equal to
     /// title memory. Pages of one copy are each looked at by one call, so
-    /// calls on disjoint lists may run at once (`MACBOX_COPY_BACK_SPLIT`).
-    /// mac: `looks` (`MACBOX_COPY_BACK_RACE_COUNT`): each page read is
+    /// calls on disjoint lists may run at once (`PALMERA_COPY_BACK_SPLIT`).
+    /// mac: `looks` (`PALMERA_COPY_BACK_RACE_COUNT`): each page read is
     /// counted and noted there.
     fn marked_pages(
         &self,
@@ -1364,7 +1364,7 @@ impl Shadow {
             if self.kept_early(page) {
                 continue;
             }
-            // mac (`MACBOX_RELAY_DECLARE_ALL`): armed for a later
+            // mac (`PALMERA_RELAY_DECLARE_ALL`): armed for a later
             // submission, not for this one: seen as the plain order sees it
             // (nothing armed, nothing saved), the arming and any saved bytes
             // left for the later one's landing.
@@ -1401,7 +1401,7 @@ impl Shadow {
                 let faulted = saved.is_none() && t.changed(page / PAGE);
                 (looks, crate::copy_back_race::digest(&title), faulted)
             });
-            // mac (`MACBOX_LANDER=verify2`): the words the GPU changed.
+            // mac (`PALMERA_LANDER=verify2`): the words the GPU changed.
             if crate::host::relay::verifying() {
                 let old = saved.as_ref().map_or(&title[..], |before| &before[from - page..to - page]);
                 crate::host::relay::verify_changed(from, host, old);
@@ -1445,7 +1445,7 @@ impl Shadow {
         (writes, taken)
     }
 
-    /// mac: `MACBOX_COPY_BACK_RACE_COUNT` ([`crate::copy_back_race`]): the
+    /// mac: `PALMERA_COPY_BACK_RACE_COUNT` ([`crate::copy_back_race`]): the
     /// look at `[from, from + title.len)` of a page of `path` we read as
     /// `title` and will write over with the copy's bytes `held` where nothing
     /// was saved: counted, checked for a stale page lost, and our read's
@@ -1458,7 +1458,7 @@ impl Shadow {
         (crate::copy_back_race::digest(title), faulted)
     }
 
-    /// mac: `MACBOX_COPY_BACK_RACE_COUNT`: our write of the copy's bytes over
+    /// mac: `PALMERA_COPY_BACK_RACE_COUNT`: our write of the copy's bytes over
     /// `[from, from + n)` (inside one page, opened by our `writing`) is
     /// next: whether title memory still is what we read (digest `read`).
     fn race_before_write(&self, path: crate::copy_back_race::Path, from: usize, n: usize, read: u64, faulted: bool) {
@@ -1468,7 +1468,7 @@ impl Shadow {
         crate::copy_back_race::before_write(path, read, now, faulted);
     }
 
-    /// mac: `MACBOX_COPY_BACK_RACE_COUNT`: `pages` (page numbers) of `path`
+    /// mac: `PALMERA_COPY_BACK_RACE_COUNT`: `pages` (page numbers) of `path`
     /// were made read-only again (`Tracked::taken`): where title memory now
     /// differs from the copy and the page is not changed, the copy is stale.
     fn race_after_reguard(&self, t: &crate::watch::Tracked, pages: &[usize], path: crate::copy_back_race::Path) {
@@ -1506,7 +1506,7 @@ impl Shadow {
 
     /// From macOS port : whether [`Shadow::update`] of
     /// `[address, address + len)` would copy nothing and change nothing
-    /// (`MACBOX_SYNC_EPOCH`, `crate::mac_switches::sync_epoch`): the copy is
+    /// (`PALMERA_SYNC_EPOCH`, `crate::mac_switches::sync_epoch`): the copy is
     /// not aliased, the range is all tracked memory (an untracked part is
     /// copied whole at each use), no list declared that shaders write in it
     /// (macOS port's rule; `update` copies the same nothing there, kept to
@@ -1636,7 +1636,7 @@ impl Shadow {
         self.copy_taken(from, to, busy, early, runs, unmapped)
     }
 
-    /// mac (`MACBOX_PREP_FLUSH`, `crate::prep_cut`): what a refresh flush in
+    /// mac (`PALMERA_PREP_FLUSH`, `crate::prep_cut`): what a refresh flush in
     /// two phases takes of [`Shadow::update`]'s `[address, address + len)`
     /// in its first phase: the tracker and the range in the copy, where the
     /// update would take tracked pages (`Ok(Some(..))`); `Ok(None)` where it
@@ -1659,7 +1659,7 @@ impl Shadow {
         Ok((from < to).then_some((t, from, to)))
     }
 
-    /// mac (`MACBOX_PREP_FLUSH`): the second phase of [`Shadow::update`] of
+    /// mac (`PALMERA_PREP_FLUSH`): the second phase of [`Shadow::update`] of
     /// `[from, to)` (from [`Shadow::take_request`]) whose pages the first
     /// took (`taken`, from `crate::watch::Tracked::take_many`): what the
     /// update copies after its take, as [`Shadow::update_tracked`] does.
@@ -1782,13 +1782,13 @@ impl Shadow {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).get(&(from, to)).map_or(0, |p| p.0)
     }
 
-    /// mac (`MACBOX_RELAY_DECLARE_ALL`): whether no submission but `by`
+    /// mac (`PALMERA_RELAY_DECLARE_ALL`): whether no submission but `by`
     /// holds a pending range here (none in the air declared on the copy).
     pub(crate) fn held_only_by(&self, by: u64) -> bool {
         self.pending.lock().unwrap_or_else(|e| e.into_inner()).values().all(|&(n, last)| n == 1 && last == by)
     }
 
-    /// mac (`MACBOX_RELAY_DECLARE_ALL`): the pages submission `by` arms
+    /// mac (`PALMERA_RELAY_DECLARE_ALL`): the pages submission `by` arms
     /// here are armed ahead of flights in the air that may write the copy
     /// ([`crate::host::relay::declare_all`]). Under `widened_source`, which
     /// a copy-back of marked pages holds throughout: it sees this whole or
@@ -1873,7 +1873,7 @@ impl Shadow {
 
     /// Copies title memory `[from, to)`, cut to the buffer, into the copy.
     /// mac: before `[from, to)` is copied whole, what of it changed since
-    /// its last copy (`MACBOX_WHOLE_CHANGED`; one load without it).
+    /// its last copy (`PALMERA_WHOLE_CHANGED`; one load without it).
     fn note_whole(&self, from: usize, to: usize) {
         if !crate::whole_changed::on() {
             return;
@@ -1893,7 +1893,7 @@ impl Shadow {
         let (from, to) = (from.max(start), to.min(end));
         // SAFETY: inside the mapping (`from` and `to` are within the buffer).
         let at = unsafe { self.data.add(from - start) };
-        // mac: timed by the kind of memory (`MACBOX_MEMORY_KINDS`).
+        // mac: timed by the kind of memory (`PALMERA_MEMORY_KINDS`).
         let timed = crate::memory_kinds::on().then(std::time::Instant::now);
         crate::host::copy_mapped(at, from as *const u8, to - from, false);
         if let Some(t) = timed {
@@ -1942,7 +1942,7 @@ impl Drop for Shadow {
             m.owners.remove(&base);
             m.give_back(base, pages(self.start, self.len));
         }
-        // mac: `MACBOX_COPY_BACK_RACE_COUNT`: its stale pages go with it.
+        // mac: `PALMERA_COPY_BACK_RACE_COUNT`: its stale pages go with it.
         if crate::copy_back_race::on() {
             crate::copy_back_race::forget_copy(std::ptr::from_ref(self) as usize);
         }
@@ -2062,7 +2062,7 @@ pub(crate) fn view_writes(memory: bool) -> Option<u64> {
 }
 
 /// The buffer of [`view_writes`] (made if not yet): the tests, and the
-/// marks slots' tails (`crate::host::relay::marks`, `MACBOX_RELAY_MARKS`).
+/// marks slots' tails (`crate::host::relay::marks`, `PALMERA_RELAY_MARKS`).
 pub(crate) fn view_writes_buffer(memory: bool) -> Option<ID3D12Resource> {
     bitmap(memory).map(|b| b._buffer.clone())
 }
@@ -2071,7 +2071,7 @@ thread_local! {
     /// mac (`crate::host::relay::marks`): the next [`take_marks`] on this
     /// thread takes nothing and leaves the marks set.
     static LEAVE_MARKS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// mac (`crate::host::relay::marks`, `MACBOX_RELAY_MARKS`): the next
+    /// mac (`crate::host::relay::marks`, `PALMERA_RELAY_MARKS`): the next
     /// [`take_marks`] on this thread reads the written pages from these
     /// mappings (a marks slot's copies of each bitmap's), not the bitmaps.
     static TAKE_COPIES: std::cell::Cell<[usize; 2]> = const { std::cell::Cell::new([0; 2]) };
@@ -2083,7 +2083,7 @@ pub(crate) fn leave_marks(leave: bool) {
     LEAVE_MARKS.with(|l| l.set(leave));
 }
 
-/// mac (`crate::host::relay::marks`, `MACBOX_RELAY_MARKS`): the next
+/// mac (`crate::host::relay::marks`, `PALMERA_RELAY_MARKS`): the next
 /// [`take_marks`] on this thread reads (and clears) the written pages in
 /// `copies` (mapped, each [`gdk_shader::emit::VIEW_WRITE_BITS`] bits;
 /// one per bitmap, other shaders' first), not in the bitmaps. `[0; 2]`:
@@ -2167,7 +2167,7 @@ pub(crate) fn take_reads() -> Vec<u32> {
         // (one submission runs at a time).
         .map(|b| unsafe { std::slice::from_raw_parts_mut((b.data as *mut u32).add(first), words) })
         .collect();
-    // mac (prep115, `MACBOX_READ_MARKS=host`): the reads the host marked
+    // mac (prep115, `PALMERA_READ_MARKS=host`): the reads the host marked
     // for the submissions handed over since (`crate::marks`), also when no
     // shader binds a bitmap.
     let host = crate::marks::take_for_reads();
@@ -2175,7 +2175,7 @@ pub(crate) fn take_reads() -> Vec<u32> {
     if maps.is_empty() && host.is_empty() {
         return Vec::new();
     }
-    // mac (prep115, `MACBOX_READ_MARKS=verify`): the shaders' marks of
+    // mac (prep115, `PALMERA_READ_MARKS=verify`): the shaders' marks of
     // those reads, checked against the host's, then taken as read marks.
     if crate::marks::read_marks() == crate::marks::ReadMarks::Verify {
         let at = (gdk_shader::emit::VIEW_READS_VERIFY / 32) as usize;
@@ -2239,7 +2239,7 @@ pub(crate) fn reads_since() -> Vec<u32> {
             }
         }
     }
-    // mac (prep115, `MACBOX_READ_MARKS=host`): and those the host marked.
+    // mac (prep115, `PALMERA_READ_MARKS=host`): and those the host marked.
     slots.extend(crate::marks::take_since());
     slots.sort_unstable();
     slots.dedup();
@@ -2253,7 +2253,7 @@ pub(crate) fn forget_read(slot: u32) {
 }
 
 /// [`forget_read`] of each of `slots`, under one hold of the lock (mac,
-/// `MACBOX_PREP_NULLS=verify`).
+/// `PALMERA_PREP_NULLS=verify`).
 pub(crate) fn forget_reads(slots: &[u32]) {
     READS.lock().unwrap_or_else(|e| e.into_inner()).1.extend_from_slice(slots);
 }
@@ -2274,12 +2274,12 @@ fn parallel_copies_enabled_value(value: Option<&std::ffi::OsStr>) -> bool {
     value != Some(std::ffi::OsStr::new("0"))
 }
 
-/// mac: `MACBOX_AB` (`crate::ab`) flips it per refresh flush and
+/// mac: `PALMERA_AB` (`crate::ab`) flips it per refresh flush and
 /// copy-back: only how many threads do the same copies.
 pub(crate) fn parallel_copies_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let a = *ON.get_or_init(|| parallel_copies_enabled_value(std::env::var_os("MACBOX_PARALLEL_COPIES").as_deref()));
-    crate::ab::flag("MACBOX_PARALLEL_COPIES", a, |v| parallel_copies_enabled_value(Some(std::ffi::OsStr::new(v))))
+    let a = *ON.get_or_init(|| parallel_copies_enabled_value(std::env::var_os("PALMERA_PARALLEL_COPIES").as_deref()));
+    crate::ab::flag("PALMERA_PARALLEL_COPIES", a, |v| parallel_copies_enabled_value(Some(std::ffi::OsStr::new(v))))
 }
 
 /// Whether `(start, len)` ranges are pairwise disjoint.
@@ -2318,7 +2318,7 @@ thread_local! {
 }
 
 /// mac: whether one copy's marked pages go back on several threads
-/// (`MACBOX_COPY_BACK_SPLIT=1`, off by default): the frame's big compute
+/// (`PALMERA_COPY_BACK_SPLIT=1`, off by default): the frame's big compute
 /// submission marks some 2,000 pages of one copy, which went back on one
 /// thread in 50 to 60 ms a frame ("marked pages: 2033 compared, 97.4 MB
 /// written back in 50.5 ms", diagnostics run of 23:29), with
@@ -2326,7 +2326,7 @@ thread_local! {
 /// two addresses (a page written through one could be read through the
 /// other by another thread), nor one with widened readers.
 ///
-/// mac: `MACBOX_AB` (`crate::ab`) flips it per copy's copy-back: only how
+/// mac: `PALMERA_AB` (`crate::ab`) flips it per copy's copy-back: only how
 /// many threads write the same pages.
 fn copy_back_split() -> bool {
     #[cfg(test)]
@@ -2335,15 +2335,15 @@ fn copy_back_split() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_COPY_BACK_SPLIT");
+        let on = crate::switch::on("PALMERA_COPY_BACK_SPLIT");
         if on {
             tracing::info!(
-                "MACBOX_COPY_BACK_SPLIT: the marked pages of one copy go back on several threads ({SPLIT_PARTS} parts at most)"
+                "PALMERA_COPY_BACK_SPLIT: the marked pages of one copy go back on several threads ({SPLIT_PARTS} parts at most)"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_COPY_BACK_SPLIT", a, |v| crate::switch::value_is_on(Some(std::ffi::OsStr::new(v))))
+    crate::ab::flag("PALMERA_COPY_BACK_SPLIT", a, |v| crate::switch::value_is_on(Some(std::ffi::OsStr::new(v))))
 }
 
 /// The first split, and the first copy left to one thread as its memory
@@ -2353,10 +2353,10 @@ fn split_said(split: bool, pages: usize) {
     static SAID: [std::sync::Once; 2] = [const { std::sync::Once::new() }; 2];
     SAID[usize::from(split)].call_once(|| {
         if split {
-            tracing::info!("MACBOX_COPY_BACK_SPLIT: first split, {pages} marked pages of one copy");
+            tracing::info!("PALMERA_COPY_BACK_SPLIT: first split, {pages} marked pages of one copy");
         } else {
             tracing::info!(
-                "MACBOX_COPY_BACK_SPLIT: {pages} marked pages of a copy whose memory is shown at two addresses go back on one thread (said once)"
+                "PALMERA_COPY_BACK_SPLIT: {pages} marked pages of a copy whose memory is shown at two addresses go back on one thread (said once)"
             );
         }
     });
@@ -2381,7 +2381,7 @@ thread_local! {
 /// host copies compared with title memory, marked pages of aliased copies
 /// (told to the other trackers, nothing to compare), bytes written back
 /// from the compared pages, the calls' microseconds, and with
-/// `MACBOX_COPY_BACK_SPANS=1` only (`copy_back_fast`) 4 KiB blocks written
+/// `PALMERA_COPY_BACK_SPANS=1` only (`copy_back_fast`) 4 KiB blocks written
 /// back and 4 KiB blocks compared: the default path compares a page whole,
 /// stopping at its first difference, as before.
 static MARKED_BACK: [AtomicU64; 6] = [const { AtomicU64::new(0) }; 6];
@@ -2410,7 +2410,7 @@ impl Drop for MarkedClock {
     }
 }
 
-/// The line's text as before, with `MACBOX_COPY_BACK_SPANS`'s block
+/// The line's text as before, with `PALMERA_COPY_BACK_SPANS`'s block
 /// counts at its end (when the switch is on, or counted in the window).
 pub(super) fn format_marked_back_line(
     [compared, aliased, bytes, us, blocks_changed, blocks_compared]: [f64; 6],
@@ -2418,7 +2418,7 @@ pub(super) fn format_marked_back_line(
 ) -> String {
     let blocks = if spans || blocks_compared > 0.0 {
         format!(
-            ", 4 KiB blocks {blocks_changed:.0} written back of {blocks_compared:.0} compared (MACBOX_COPY_BACK_SPANS)"
+            ", 4 KiB blocks {blocks_changed:.0} written back of {blocks_compared:.0} compared (PALMERA_COPY_BACK_SPANS)"
         )
     } else {
         String::new()
@@ -2440,7 +2440,7 @@ pub(crate) fn marked_back_line(frames: f64) -> String {
     format!(
         "{}{}",
         format_marked_back_line(vals, crate::mac_switches::copy_back_spans()),
-        // mac: with `MACBOX_COPY_BACK_RACE_COUNT=1` only (else empty).
+        // mac: with `PALMERA_COPY_BACK_RACE_COUNT=1` only (else empty).
         crate::copy_back_race::line(frames)
     )
 }
@@ -2463,7 +2463,7 @@ pub(crate) type Marked = Vec<(Arc<Shadow>, Vec<usize>)>;
 /// mix with these). Pages of `withheld` ranges are left out; held-back
 /// memory marks are dropped from their copies here, as before.
 pub(crate) fn take_marks(withheld: &[(Arc<Shadow>, usize, usize)], memory_withheld: bool) -> Marked {
-    // mac (`crate::host::relay::marks`, `MACBOX_RELAY_MARKS`): a marks
+    // mac (`crate::host::relay::marks`, `PALMERA_RELAY_MARKS`): a marks
     // slot's copies instead of the bitmaps.
     let copies = TAKE_COPIES.with(|c| c.replace([0; 2]));
     // mac (`crate::host::relay::marks`): a later flight's look takes them.
@@ -2883,7 +2883,7 @@ fn enclosing(map: &BTreeMap<(u64, usize), Entry>, span: u64, address: u64, end: 
 }
 
 /// mac: title ranges carved out of aliasing for withheld writes
-/// (`MACBOX_WITHHELD_COPIES`, `crate::carve_set`): a lookup overlapping one
+/// (`PALMERA_WITHHELD_COPIES`, `crate::carve_set`): a lookup overlapping one
 /// is served by a host copy, never an aliased region or a view.
 static CARVED: RwLock<crate::carve_set::Carved> = RwLock::new(crate::carve_set::Carved::new());
 static ANY_CARVED: AtomicBool = AtomicBool::new(false);
@@ -2894,7 +2894,7 @@ pub(crate) fn carved(from: u64, to: u64) -> bool {
 }
 
 /// mac: a withheld write of `[address, address + len)` landed in title
-/// memory through an alias or a view (or, `MACBOX_WITHHELD_COPIES=all`, is
+/// memory through an alias or a view (or, `PALMERA_WITHHELD_COPIES=all`, is
 /// about to): the innermost title buffer holding it, else its window, is
 /// carved out of aliasing for the rest of the run. Views over it leave the
 /// registries; later lookups get a host copy. Whether anything new was
@@ -2943,7 +2943,7 @@ pub(crate) fn has_aliased_overlap(start: u64, end: u64) -> bool {
     map.range(start..end).next().is_some()
 }
 
-/// mac (`MACBOX_NMT_PAGES`, the write-fault handler): [`has_aliased_overlap`]
+/// mac (`PALMERA_NMT_PAGES`, the write-fault handler): [`has_aliased_overlap`]
 /// without waiting for the registry's lock: `None` if it is held for writing.
 pub(crate) fn try_aliased_overlap(start: u64, end: u64) -> Option<bool> {
     if ALIASED_COUNT.load(Ordering::Acquire) == 0 {
@@ -3019,7 +3019,7 @@ pub(crate) fn find_aliased(address: u64, end: u64) -> Option<Arc<Shadow>> {
         .map(|(_, s)| s.clone())
 }
 
-/// mac (`MACBOX_RELAY_GPU_COPIES`, `crate::host::relay::gpu_copies`):
+/// mac (`PALMERA_RELAY_GPU_COPIES`, `crate::host::relay::gpu_copies`):
 /// whether a host copy of its own (not aliased) holds any of `[from, to)`:
 /// a title buffer's copy, a window's, a widened view, or a carved range
 /// (served by one). A GPU copy into aliased memory there would leave it
@@ -3146,7 +3146,7 @@ fn lookup_cache_enabled_value(value: Option<&std::ffi::OsStr>) -> bool {
 
 fn lookup_cache_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| lookup_cache_enabled_value(std::env::var_os("MACBOX_LOOKUP_CACHE").as_deref()))
+    *ON.get_or_init(|| lookup_cache_enabled_value(std::env::var_os("PALMERA_LOOKUP_CACHE").as_deref()))
 }
 
 std::thread_local! {
@@ -3250,7 +3250,7 @@ pub(crate) fn find(address: u64, len: u64) -> Option<Arc<Shadow>> {
 }
 
 fn find_uncached(address: u64, end: u64) -> Option<Arc<Shadow>> {
-    // mac: a range carved out of aliasing (`MACBOX_WITHHELD_COPIES`) gets
+    // mac: a range carved out of aliasing (`PALMERA_WITHHELD_COPIES`) gets
     // its title buffer's copy, or its window's.
     if !carved(address, end)
         && let Some(shadow) = find_aliased(address, end)
@@ -3279,7 +3279,7 @@ fn find_uncached(address: u64, end: u64) -> Option<Arc<Shadow>> {
     let entry = map.get_mut(&key)?;
     if entry.shadow.is_none() {
         let len = entry.end - key.0;
-        // mac: in one piece of a reservation (`MACBOX_ALIAS_PHYSICAL=gpu`,
+        // mac: in one piece of a reservation (`PALMERA_ALIAS_PHYSICAL=gpu`,
         // `crate::alias_physical`): a view of the piece, no copy. With
         // `=verify` the view is only kept beside the copy, to be checked
         // (`crate::alias_verify`).
@@ -3340,7 +3340,7 @@ fn find_uncached(address: u64, end: u64) -> Option<Arc<Shadow>> {
 pub(crate) fn loose_window_bytes() -> u64 {
     static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *BYTES.get_or_init(|| {
-        if crate::switch::on("MACBOX_SMALL_LOOSE_WINDOWS") {
+        if crate::switch::on("PALMERA_SMALL_LOOSE_WINDOWS") {
             256 << 10
         } else {
             4 << 20
@@ -3386,7 +3386,7 @@ fn loose(address: u64, end: u64) -> Option<Arc<Shadow>> {
     if let Some(shadow) = enclosing_window(&map, LOOSE_SPAN.load(Ordering::Relaxed), address, end) {
         return Some(shadow.clone());
     }
-    // mac: in a piece of a reservation (`MACBOX_ALIAS_PHYSICAL=gpu`): a
+    // mac: in a piece of a reservation (`PALMERA_ALIAS_PHYSICAL=gpu`): a
     // view, no copy. With `=gpu`, of the section for a run of a section's
     // pages (the run inside the window and its heap piece), else of the piece
     // over the range's own pages; with `=gpu-tiles`, of the piece over the
@@ -3769,7 +3769,7 @@ fn idle(copy: &Arc<Shadow>, tables: usize, frame: u64) -> bool {
 /// went while the title kept its buffers. Returns the copies and bytes.
 ///
 /// mac: `ram` is what the host textures give up for Wine's count of free
-/// memory; how much goes here, if any, is up to `MACBOX_RELEASE_COPIES`
+/// memory; how much goes here, if any, is up to `PALMERA_RELEASE_COPIES`
 /// ([`crate::release_copies`]), which also writes a line every 5 s.
 pub(crate) fn release_idle(frame: u64, ram: u64) -> (usize, u64) {
     let want = crate::release_copies::want(ram);
@@ -4287,7 +4287,7 @@ pub(crate) mod tests {
             return; // no host GPU here
         };
         copy.update(p, len);
-        // Either form (`MACBOX_SNAPSHOT_SPANS` set for the run): the same bytes.
+        // Either form (`PALMERA_SNAPSHOT_SPANS` set for the run): the same bytes.
         let bytes = |s: &Shadow| {
             let before = s.before.lock().unwrap();
             before.0.iter().map(|(_, b)| b.len()).sum::<usize>() + before.2.len()
@@ -4314,7 +4314,7 @@ pub(crate) mod tests {
         unregister(p, p as u64);
     }
 
-    /// macOS port (`MACBOX_SNAPSHOT_SPANS`): the same ranges
+    /// macOS port (`PALMERA_SNAPSHOT_SPANS`): the same ranges
     /// as spans. No byte is captured twice, a range inside earlier ones
     /// captures nothing, and what the GPU wrote goes back once.
     #[test]
@@ -4397,7 +4397,7 @@ pub(crate) mod tests {
         crate::watch::tests::free(p);
     }
 
-    /// From macOS port  (`MACBOX_SYNC_EPOCH`): a range is
+    /// From macOS port  (`PALMERA_SYNC_EPOCH`): a range is
     /// [`Shadow::synced`] only while [`Shadow::update`] of it would copy
     /// nothing. A page the title wrote, a kernel write under way, and a
     /// range shaders may write each make it due; a refresh or a copy-back
@@ -4725,7 +4725,7 @@ pub(crate) mod tests {
         Shadow::new(buffer, data, gpu, start, len)
     }
 
-    /// mac (`MACBOX_WIDENED_IN_PLACE=1`, macOS port): the
+    /// mac (`PALMERA_WIDENED_IN_PLACE=1`, macOS port): the
     /// world's lists keep tens of thousands of widened writes and meet
     /// hundreds of barriers a frame. In place, each barrier takes the writes
     /// since the last one into the list's history without copying it, and
@@ -4774,7 +4774,7 @@ pub(crate) mod tests {
 
     /// mac: in place and copied, a barrier after heap-writing draws and a
     /// write leaves the same history, in the same order (a heap's ranges
-    /// where its draws stood, as `MACBOX_CENSUS_FAST` says), and the in-place
+    /// where its draws stood, as `PALMERA_CENSUS_FAST` says), and the in-place
     /// one leaves nothing for the next barrier.
     #[test]
     fn widened_histories_are_the_same_in_place_and_copied() {
@@ -4817,7 +4817,7 @@ pub(crate) mod tests {
 
     /// macOS port (f89b086e): a shader writes the copy a
     /// widened view is patched from earlier in the same list, a UAV barrier
-    /// between. With `MACBOX_WIDENED_COPY_SOURCE` on, the patch's copy out
+    /// between. With `PALMERA_WIDENED_COPY_SOURCE` on, the patch's copy out
     /// of that copy takes what the shader wrote. A UAV barrier orders UAV
     /// accesses only, and D3DMetal ran the copy before the shader's writes
     /// landed: the stale count without the switch is printed, not asserted
@@ -4918,7 +4918,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         let (with, _) = stale(true);
         eprintln!(
             "widened patch after shader writes: {without} of {total} dwords stale without \
-             MACBOX_WIDENED_COPY_SOURCE, {with} with"
+             PALMERA_WIDENED_COPY_SOURCE, {with} with"
         );
         assert_eq!(
             with, 0,
@@ -5053,7 +5053,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         crate::watch::tests::free(base);
     }
 
-    /// mac (`MACBOX_LANDER=verify`, `crate::host::lander`): the marked page
+    /// mac (`PALMERA_LANDER=verify`, `crate::host::lander`): the marked page
     /// a copy starts inside is compared from the copy's start on both sides.
     /// Read from the page's start, title memory was set 32 bytes off the
     /// copy's bytes, and a page both paths leave equal counted as differing
@@ -5087,7 +5087,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         crate::watch::tests::free(base);
     }
 
-    /// mac: `MACBOX_COPY_BACK_RACE_COUNT` (`crate::copy_back_race`,
+    /// mac: `PALMERA_COPY_BACK_RACE_COUNT` (`crate::copy_back_race`,
     /// `internal notes`): title writes put into a marked copy-back's
     /// window are counted by outcome, and none without them. A write after a
     /// page's look (at the next page's read), one before its read (it faults)
@@ -5177,7 +5177,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         crate::watch::tests::free(base);
     }
 
-    /// mac: `MACBOX_COPY_BACK_RACE_COUNT`, as above, on a snapshot copy-back
+    /// mac: `PALMERA_COPY_BACK_RACE_COUNT`, as above, on a snapshot copy-back
     /// (a write after a piece's read is reverted, one after the writes leaves
     /// the page stale, and the next marked copy-back loses it) and on pages
     /// shaders wrote at computed addresses (`Shadow::copy_back_page`: a write
@@ -5272,7 +5272,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         crate::watch::tests::free(base);
     }
 
-    /// mac: `MACBOX_COPY_BACK_SPLIT`: a long list of one copy's marked
+    /// mac: `PALMERA_COPY_BACK_SPLIT`: a long list of one copy's marked
     /// pages, looked at and written on several threads, goes back as on
     /// one: the changed byte of each page it changed, nothing of the
     /// others, and then nothing more (the pages equal title memory).

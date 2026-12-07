@@ -1,4 +1,4 @@
-//! mac: `MACBOX_DEPTH_TOUCH_LOG=1` (off by default), log only.
+//! mac: `PALMERA_DEPTH_TOUCH_LOG=1` (off by default), log only.
 //!
 //! Logs unimplemented D3D12.X list calls that can affect depth targets
 //! (`DiscardResource` 0x1b8, method 0x470, and pixel-shader depth order)
@@ -10,7 +10,7 @@ use std::sync::{Mutex, OnceLock};
 
 use crate::object::This;
 
-const NAME: &str = "MACBOX_DEPTH_TOUCH_LOG";
+const NAME: &str = "PALMERA_DEPTH_TOUCH_LOG";
 
 /// At most this many lines per call kind and frame; a frame with more logs
 /// one line saying so.

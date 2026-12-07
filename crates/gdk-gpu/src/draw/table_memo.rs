@@ -1,5 +1,5 @@
 //! mac: macOS port 31485db9 (gdemontalivet), "opt-in per-list
-//! descriptor table entry memoization" (`MACBOX_TABLE_MEMO`, off by
+//! descriptor table entry memoization" (`PALMERA_TABLE_MEMO`, off by
 //! default as upstream).
 //!
 //! A list's draws bind the same table entries again and again. Each one
@@ -26,7 +26,7 @@
 //! writes), three-channel buffer views (their widened reads), textures whose
 //! memory another title texture writes (their copy each time).
 //!
-//! `MACBOX_TABLE_MEMO=2` (or `verify`) runs the whole preparation on hits
+//! `PALMERA_TABLE_MEMO=2` (or `verify`) runs the whole preparation on hits
 //! too, and counts hits after which it changed the list's epochs or added
 //! steps (must be 0). Left out from upstream: its `TESTED_DEPTH` bookkeeping,
 //! which nothing on this line reads.
@@ -39,7 +39,7 @@ use crate::descriptor::View;
 use crate::host::HostList;
 use crate::object::This;
 
-/// `MACBOX_TABLE_MEMO`: 0 off (unset), 1 skip remembered entries, 2 verify.
+/// `PALMERA_TABLE_MEMO`: 0 off (unset), 1 skip remembered entries, 2 verify.
 pub(super) fn mode() -> u8 {
     #[cfg(test)]
     if let Some(v) = OVERRIDE.with(std::cell::Cell::get) {
@@ -47,11 +47,11 @@ pub(super) fn mode() -> u8 {
     }
     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = mode_rule(std::env::var("MACBOX_TABLE_MEMO").ok().as_deref());
+        let mode = mode_rule(std::env::var("PALMERA_TABLE_MEMO").ok().as_deref());
         if mode != 0 {
             tracing::info!(
                 mode,
-                "MACBOX_TABLE_MEMO: table entries a list prepared already are not prepared again while nothing they \
+                "PALMERA_TABLE_MEMO: table entries a list prepared already are not prepared again while nothing they \
                  depend on changed (mode 2 prepares them anyway and checks)"
             );
         }
@@ -382,7 +382,7 @@ pub(crate) fn log(frames: f64) {
         String::new()
     };
     tracing::info!(
-        "table memo (MACBOX_TABLE_MEMO={mode}) per frame: {:.0} table entries looked up, {:.0} remembered ({share:.1}%, \
+        "table memo (PALMERA_TABLE_MEMO={mode}) per frame: {:.0} table entries looked up, {:.0} remembered ({share:.1}%, \
          {}); not remembered: {:.0} first in the list, {:.0} slot rewritten, {:.0} list changed, {:.0} copy or slot \
          changed, {:.0} prepared every time{verify}",
         v[LOOKUPS],

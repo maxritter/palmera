@@ -1,7 +1,7 @@
 //! mac: the maps behind a view heap's census (`crate::bindless::Viewed`: what
 //! each title slot views, and how many slots view each range of a host
 //! copy), in two forms chosen when a heap is made
-//! (`crate::mac_switches::quick_sync`, `MACBOX_QUICK_SYNC`).
+//! (`crate::mac_switches::quick_sync`, `PALMERA_QUICK_SYNC`).
 //!
 //! The census is entered for every slot a heap sync makes again: the old
 //! entry out, the new one in, 25,000 to 40,000 times a world frame on the

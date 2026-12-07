@@ -1,6 +1,6 @@
 //! macOS port : capture time for repeated
 //! declarations on one 64 MiB shadow, with segments (the default) and with
-//! spans (`MACBOX_SNAPSHOT_SPANS`). Run this test alone, in release, under
+//! spans (`PALMERA_SNAPSHOT_SPANS`). Run this test alone, in release, under
 //! Wine, with `--ignored --nocapture --test-threads=1`.
 
 use super::{find, register, unregister};

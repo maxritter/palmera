@@ -1,8 +1,8 @@
 //! Where the user's files live.
 //!
 //! Resolution order for each value: environment variable, then the config
-//! file (`MACBOX_CONFIG`, else `./macbox.toml`), then the default.
-//! See `macbox.example.toml` at the repository root.
+//! file (`PALMERA_CONFIG`, else `./palmera.toml`), then the default.
+//! See `palmera.example.toml` at the repository root.
 
 use std::path::{Path, PathBuf};
 
@@ -53,14 +53,14 @@ impl Config {
         let explicit = explicit_config_path(|k| std::env::var_os(k));
         let path = explicit
             .clone()
-            .unwrap_or_else(|| PathBuf::from("macbox.toml"));
+            .unwrap_or_else(|| PathBuf::from("palmera.toml"));
         let file = if path.is_file() {
             let text = std::fs::read_to_string(&path)
                 .with_context(|| format!("reading {}", path.display()))?;
             Some((path, text))
         } else if let Some(p) = explicit {
             anyhow::bail!(
-                "MACBOX_CONFIG points at {}, which does not exist",
+                "PALMERA_CONFIG points at {}, which does not exist",
                 p.display()
             );
         } else {
@@ -83,24 +83,24 @@ impl Config {
         env: impl Fn(&str) -> Option<std::ffi::OsString>,
     ) -> Result<Self> {
         let env_path = |k: &str| env(k).filter(|v| !v.is_empty()).map(PathBuf::from);
-        let test_titles = match env("MACBOX_TEST_TITLES") {
+        let test_titles = match env("PALMERA_TEST_TITLES") {
             Some(v) if !v.is_empty() => std::env::split_paths(&v)
                 .filter(|p| !p.as_os_str().is_empty())
                 .collect(),
             _ => file.test_titles,
         };
-        let cache_dir = env_path("MACBOX_CACHE_DIR")
+        let cache_dir = env_path("PALMERA_CACHE_DIR")
             .or(file.cache_dir)
             .map_or_else(|| default_dir("cache"), Ok)?;
-        let data_dir = env_path("MACBOX_DATA_DIR")
+        let data_dir = env_path("PALMERA_DATA_DIR")
             .or(file.data_dir)
             .map_or_else(|| default_dir("data"), Ok)?;
         Ok(Config {
-            game_dir: env_path("MACBOX_GAME_DIR").or(file.game_dir),
+            game_dir: env_path("PALMERA_GAME_DIR").or(file.game_dir),
             cache_dir,
             data_dir,
             test_titles,
-            fidelityfx_dir: env_path("MACBOX_FIDELITYFX_DIR").or(file.fidelityfx_dir),
+            fidelityfx_dir: env_path("PALMERA_FIDELITYFX_DIR").or(file.fidelityfx_dir),
             source,
         })
     }
@@ -117,9 +117,9 @@ impl Config {
 }
 
 /// The config file explicitly named by the environment, if any. An empty
-/// `MACBOX_CONFIG` means unset, like the other path variables.
+/// `PALMERA_CONFIG` means unset, like the other path variables.
 fn explicit_config_path(env: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<PathBuf> {
-    env("MACBOX_CONFIG")
+    env("PALMERA_CONFIG")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
 }
@@ -131,14 +131,14 @@ fn subdir(root: &Path, sub: &str) -> Result<PathBuf> {
     Ok(dir)
 }
 
-/// `%LOCALAPPDATA%/macbox/<name>` (elsewhere the XDG or home cache).
+/// `%LOCALAPPDATA%/palmera/<name>` (elsewhere the XDG or home cache).
 fn default_dir(name: &str) -> Result<PathBuf> {
     let base = std::env::var_os("LOCALAPPDATA")
         .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-        .context("cannot determine a user directory; set MACBOX_CACHE_DIR and MACBOX_DATA_DIR")?;
-    Ok(base.join("macbox").join(name))
+        .context("cannot determine a user directory; set PALMERA_CACHE_DIR and PALMERA_DATA_DIR")?;
+    Ok(base.join("palmera").join(name))
 }
 
 #[cfg(test)]
@@ -153,7 +153,7 @@ mod tests {
             cache_dir: Some("cache-from-file".into()),
             ..Default::default()
         };
-        let env = |k: &str| (k == "MACBOX_GAME_DIR").then(|| OsString::from("from-env"));
+        let env = |k: &str| (k == "PALMERA_GAME_DIR").then(|| OsString::from("from-env"));
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-env"));
         assert_eq!(cfg.cache_dir, PathBuf::from("cache-from-file"));
@@ -165,7 +165,7 @@ mod tests {
             game_dir: Some("from-file".into()),
             ..Default::default()
         };
-        let env = |k: &str| (k == "MACBOX_GAME_DIR").then(OsString::new);
+        let env = |k: &str| (k == "PALMERA_GAME_DIR").then(OsString::new);
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.game_dir.unwrap(), PathBuf::from("from-file"));
     }
@@ -176,7 +176,7 @@ mod tests {
             test_titles: vec!["from-file".into()],
             ..Default::default()
         };
-        let env = |k: &str| (k == "MACBOX_TEST_TITLES").then(OsString::new);
+        let env = |k: &str| (k == "PALMERA_TEST_TITLES").then(OsString::new);
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(cfg.test_titles, vec![PathBuf::from("from-file")]);
     }
@@ -185,7 +185,7 @@ mod tests {
     fn test_titles_env_splits_paths() {
         let value = std::env::join_paths(["first", "second"]).unwrap();
         let file = FilePaths::default();
-        let env = |k: &str| (k == "MACBOX_TEST_TITLES").then(|| value.clone());
+        let env = |k: &str| (k == "PALMERA_TEST_TITLES").then(|| value.clone());
         let cfg = Config::resolve(file, None, env).unwrap();
         assert_eq!(
             cfg.test_titles,
@@ -195,9 +195,9 @@ mod tests {
 
     #[test]
     fn empty_config_env_is_ignored() {
-        let empty = |k: &str| (k == "MACBOX_CONFIG").then(OsString::new);
+        let empty = |k: &str| (k == "PALMERA_CONFIG").then(OsString::new);
         assert_eq!(explicit_config_path(empty), None);
-        let set = |k: &str| (k == "MACBOX_CONFIG").then(|| OsString::from("custom.toml"));
+        let set = |k: &str| (k == "PALMERA_CONFIG").then(|| OsString::from("custom.toml"));
         assert_eq!(
             explicit_config_path(set),
             Some(PathBuf::from("custom.toml"))
@@ -206,7 +206,7 @@ mod tests {
 
     #[test]
     fn example_config_parses() {
-        let text = include_str!("../../../macbox.example.toml");
+        let text = include_str!("../../../palmera.example.toml");
         let parsed: FileConfig = toml::from_str(text).unwrap();
         assert!(parsed.paths.game_dir.is_some());
     }

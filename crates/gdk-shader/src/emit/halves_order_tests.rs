@@ -151,7 +151,7 @@ fn a_load_after_a_store_both_in_divergent_code_is_counted_unordered() {
 }
 
 /// `body` lowered as a wave64 group of `threads` on a host of 32-lane waves
-/// (or of 64), with `MACBOX_HALVES_ORDER` (`Mac::halves_order`) as `on`:
+/// (or of 64), with `PALMERA_HALVES_ORDER` (`Mac::halves_order`) as `on`:
 /// the group barriers placed for split waves (`Lowered::split_barriers`).
 fn barriers(body: &[u32], threads: u32, host_wave32: bool, on: bool) -> usize {
     let words = program(body);

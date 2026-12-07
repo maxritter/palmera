@@ -5,7 +5,7 @@
 //! (activate, process, reset, deactivate) and dequeues one result per
 //! command. Commands are sharded by stream across async worker threads with
 //! pre-allocated PCM scratch buffers (falling back to synchronous execution
-//! when `MACBOX_APU_ASYNC=0` or in unit tests by default), preserving strict
+//! when `PALMERA_APU_ASYNC=0` or in unit tests by default), preserving strict
 //! per-stream command order while keeping Opus decoding off the title's
 //! real-time audio mixer thread.
 #![allow(non_snake_case)]
@@ -175,10 +175,10 @@ struct WorkerJob {
 }
 
 fn async_worker_count() -> usize {
-    if std::env::var_os("MACBOX_APU_ASYNC").is_some_and(|v| v == "0") {
+    if std::env::var_os("PALMERA_APU_ASYNC").is_some_and(|v| v == "0") {
         return 0;
     }
-    if let Ok(raw) = std::env::var("MACBOX_APU_WORKERS")
+    if let Ok(raw) = std::env::var("PALMERA_APU_WORKERS")
         && let Ok(n) = raw.trim().parse::<usize>()
     {
         return n.min(8);
@@ -194,17 +194,17 @@ fn async_worker_count() -> usize {
 /// and (on native Metal / macOS) `QOS_CLASS_USER_INTERACTIVE` plus Mach real-time
 /// scheduling for latency-critical mixer/caller threads so audio is never starved
 /// by streaming, shader compilation, or rendering threads. Opt out with
-/// `MACBOX_AUDIO_PRIORITY=0` (or `MACBOX_AUDIO_RT=0` to skip only Mach RT).
+/// `PALMERA_AUDIO_PRIORITY=0` (or `PALMERA_AUDIO_RT=0` to skip only Mach RT).
 pub(crate) fn promote_audio_thread(role: &'static str) {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     if !*ENABLED.get_or_init(|| {
-        std::env::var_os("MACBOX_AUDIO_PRIORITY").is_none_or(|v| v != "0")
+        std::env::var_os("PALMERA_AUDIO_PRIORITY").is_none_or(|v| v != "0")
     }) {
         return;
     }
     static RT_ENABLED: OnceLock<bool> = OnceLock::new();
     let rt_enabled = *RT_ENABLED
-        .get_or_init(|| std::env::var_os("MACBOX_AUDIO_RT").is_none_or(|v| v != "0"));
+        .get_or_init(|| std::env::var_os("PALMERA_AUDIO_RT").is_none_or(|v| v != "0"));
     thread_local! {
         static PROMOTED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
@@ -232,7 +232,7 @@ pub(crate) static DSP_DIAG_MAX_US: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn audio_diag_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_AUDIO_DIAG").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_AUDIO_DIAG").is_some_and(|v| v == "1"))
 }
 
 struct AudioDiag {
@@ -414,7 +414,7 @@ fn spawn_workers(
         let (tx, rx) = mpsc::channel::<WorkerJob>();
         let state = Arc::clone(state);
         match std::thread::Builder::new()
-            .name(format!("macbox APU worker {idx}"))
+            .name(format!("palmera APU worker {idx}"))
             .spawn(move || {
                 promote_audio_thread("apu-worker");
                 let mut decoders: Vec<Option<Box<OpusDecoder>>> =

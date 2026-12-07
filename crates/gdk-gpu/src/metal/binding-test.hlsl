@@ -1,4 +1,4 @@
-// MacBox's host binding contract (crates/gdk-shader/src/emit/shader.rs, emit/host.rs
+// Palmera's host binding contract (crates/gdk-shader/src/emit/shader.rs, emit/host.rs
 // root_signature_for): user data as root constants at b0 space0, root views in space 1,
 // the title-memory page table t0 / written-pages bitmap u0 / view addresses t1 in space 2,
 // static samplers in space 0, both heaps directly indexed.

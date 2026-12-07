@@ -1,5 +1,5 @@
 //! Title submissions the host GPU is not waited for
-//! (`MACBOX_ASYNC_SUBMIT=1`; off by default, and then nothing here runs
+//! (`PALMERA_ASYNC_SUBMIT=1`; off by default, and then nothing here runs
 //! but the submission lock, [`Host::submissions`], and the counting of
 //! [`lines`]).
 //!
@@ -22,11 +22,11 @@
 //!   they made as soon as they return;
 //! - a queue's Signal, before the title's fence moves (`crate::queue`),
 //!   if the submission is that queue's ([`settle_signal`]); or, with
-//!   `MACBOX_ASYNC_SIGNALS=1`, the Signal returns and the fence moves when
+//!   `PALMERA_ASYNC_SIGNALS=1`, the Signal returns and the fence moves when
 //!   the submission is finished by something else ([`signal_behind`]);
 //! - a queue's head whose wait does not hold, if the submission owes a
 //!   bottom-of-pipe write where the wait reads (`crate::hold::World::owed`,
-//!   [`settle_waits`]); with `MACBOX_ASYNC_SETTLE_ALL=1` every Signal and
+//!   [`settle_waits`]); with `PALMERA_ASYNC_SETTLE_ALL=1` every Signal and
 //!   every such head, as in the fork;
 //! - a present, before the picture is looked at (`crate::queue`);
 //! - a queue's page mapping (`CopyPageMappingsBatchX`), which the console
@@ -52,20 +52,20 @@
 //! snapshot, which is right only once that submission has been copied back
 //! (`crate::shadow::Shadow::update_tracked`). So only the copies the
 //! running submission cannot write are refreshed early, and only with
-//! `MACBOX_ASYNC_PREWARM=1` ([`Host::prewarm`]).
+//! `PALMERA_ASYNC_PREWARM=1` ([`Host::prewarm`]).
 
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering::{AcqRel, Acquire, Relaxed, Release};
 
 use super::*;
 
-/// mac: the next submission prepared while this one runs (`MACBOX_FLIGHTS`).
+/// mac: the next submission prepared while this one runs (`PALMERA_FLIGHTS`).
 pub(crate) mod flights;
 /// mac: the overlap line's counts.
 pub(crate) mod lines;
 
 /// Whether the title's submissions may return before the host GPU has run
-/// them (`MACBOX_ASYNC_SUBMIT=1`).
+/// them (`PALMERA_ASYNC_SUBMIT=1`).
 pub(crate) fn on() -> bool {
     #[cfg(test)]
     if tests::FORCED.load(Relaxed) && tests::ours() {
@@ -73,10 +73,10 @@ pub(crate) fn on() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_ASYNC_SUBMIT");
+        let on = crate::switch::on("PALMERA_ASYNC_SUBMIT");
         if on {
             tracing::info!(
-                "MACBOX_ASYNC_SUBMIT: the title's submissions return before the host GPU has run them, \
+                "PALMERA_ASYNC_SUBMIT: the title's submissions return before the host GPU has run them, \
                  and are finished when something waits for them"
             );
         }
@@ -86,14 +86,14 @@ pub(crate) fn on() -> bool {
 
 /// Whether every Signal and every wait that does not hold finishes the
 /// submission left, whatever queue it is of and whatever it owes
-/// (`MACBOX_ASYNC_SETTLE_ALL=1`): the fork's rule, to compare with.
+/// (`PALMERA_ASYNC_SETTLE_ALL=1`): the fork's rule, to compare with.
 fn all() -> bool {
     static ALL: OnceLock<bool> = OnceLock::new();
     *ALL.get_or_init(|| {
-        let all = crate::switch::on("MACBOX_ASYNC_SETTLE_ALL");
+        let all = crate::switch::on("PALMERA_ASYNC_SETTLE_ALL");
         if all {
             tracing::info!(
-                "MACBOX_ASYNC_SETTLE_ALL: every queue Signal and every wait that does not hold \
+                "PALMERA_ASYNC_SETTLE_ALL: every queue Signal and every wait that does not hold \
                  finishes the submission left to the host GPU"
             );
         }
@@ -103,15 +103,15 @@ fn all() -> bool {
 
 /// Whether, while a submission left to the host GPU still runs and the
 /// lists that run next are known, their buffer copies are brought up to
-/// date ([`Host::prewarm`]; `MACBOX_ASYNC_PREWARM=1`, off by default, and
-/// nothing without `MACBOX_ASYNC_SUBMIT=1`).
+/// date ([`Host::prewarm`]; `PALMERA_ASYNC_PREWARM=1`, off by default, and
+/// nothing without `PALMERA_ASYNC_SUBMIT=1`).
 pub(crate) fn prewarms() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     on() && *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_ASYNC_PREWARM");
+        let on = crate::switch::on("PALMERA_ASYNC_PREWARM");
         if on {
             tracing::info!(
-                "MACBOX_ASYNC_PREWARM: while the host GPU runs a submission left to it, the buffer copies \
+                "PALMERA_ASYNC_PREWARM: while the host GPU runs a submission left to it, the buffer copies \
                  of the lists that run next are brought up to date, but for those it may write"
             );
         }
@@ -121,9 +121,9 @@ pub(crate) fn prewarms() -> bool {
 
 /// Whether a queue's Signal behind a submission left to the host GPU
 /// returns at once, the title's fence moving when that submission is
-/// finished ([`signal_behind`]; `MACBOX_ASYNC_SIGNALS=1`, off by default,
-/// and nothing without `MACBOX_ASYNC_SUBMIT=1`, nor with
-/// `MACBOX_ASYNC_SETTLE_ALL=1`, which asks for every Signal to wait).
+/// finished ([`signal_behind`]; `PALMERA_ASYNC_SIGNALS=1`, off by default,
+/// and nothing without `PALMERA_ASYNC_SUBMIT=1`, nor with
+/// `PALMERA_ASYNC_SETTLE_ALL=1`, which asks for every Signal to wait).
 /// Needs our thread: with nothing else waiting, it is what finishes the
 /// submission.
 fn signals() -> bool {
@@ -138,12 +138,12 @@ fn signals() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     on() && *ON.get_or_init(|| {
-        // mac: with flights, also with `MACBOX_ASYNC_SETTLE_ALL=1`.
-        let asked = (crate::switch::on("MACBOX_ASYNC_SIGNALS") && !all()) || flights::on();
+        // mac: with flights, also with `PALMERA_ASYNC_SETTLE_ALL=1`.
+        let asked = (crate::switch::on("PALMERA_ASYNC_SIGNALS") && !all()) || flights::on();
         let on = asked && idler().is_some();
         if on {
             tracing::info!(
-                "MACBOX_ASYNC_SIGNALS: a queue's Signal does not wait for the submission left to the host GPU; \
+                "PALMERA_ASYNC_SIGNALS: a queue's Signal does not wait for the submission left to the host GPU; \
                  its fence moves when that submission is finished"
             );
         }
@@ -152,7 +152,7 @@ fn signals() -> bool {
 }
 
 /// Whether a prepared submission of the title's may be left: not one whose
-/// lists run one by one (`MACBOX_GPU_TIMING`), nor in a listed frame, nor
+/// lists run one by one (`PALMERA_GPU_TIMING`), nor in a listed frame, nor
 /// while frames are captured (diagnostics builds; the dumps submit lists of
 /// their own under their own locks).
 pub(super) fn may(groups: usize, traced: bool) -> bool {
@@ -221,7 +221,7 @@ struct Left {
 /// The submission left, under the submission lock.
 static LEFT: Mutex<Option<Left>> = Mutex::new(None);
 
-/// mac (`super::relay`, `MACBOX_LANDER=2`): the flights in the air not
+/// mac (`super::relay`, `PALMERA_LANDER=2`): the flights in the air not
 /// looked at yet, in send order, with their numbers (`LEFT` and `VALUE`
 /// stay empty).
 static RELAY_LEFT: Mutex<std::collections::VecDeque<(u64, Left)>> = Mutex::new(std::collections::VecDeque::new());
@@ -234,7 +234,7 @@ static VALUE: AtomicU64 = AtomicU64::new(0);
 static QUEUE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// mac: the queue of a piece joined across several queues
-/// (`MACBOX_COALESCE_PIECES`): it is every queue's.
+/// (`PALMERA_COALESCE_PIECES`): it is every queue's.
 pub(crate) const MIXED: usize = usize::MAX;
 
 /// Whether the submission left is `queue`'s (or several queues').
@@ -466,7 +466,7 @@ fn idler() -> Option<&'static std::thread::Thread> {
     IDLER
         .get_or_init(|| {
             std::thread::Builder::new()
-                .name("macbox unwaited".into())
+                .name("palmera unwaited".into())
                 .spawn(idle)
                 .map(|made| made.thread().clone())
                 .inspect_err(|e| tracing::warn!(error = %e, "no thread to finish host submissions nothing waits for"))
@@ -787,7 +787,7 @@ impl Host {
         crate::resource::life::note(0, crate::resource::life::SUBMITTED, *submitted, 0);
         // Last, the list that shows the submission ran.
         let mut group = lists.to_vec();
-        // mac (`MACBOX_RELAY_MARKS`, `super::relay::marks`): with a marks
+        // mac (`PALMERA_RELAY_MARKS`, `super::relay::marks`): with a marks
         // slot, the slot's tail (and the mark) in a call of their own after
         // the lists: the bitmaps are in the common state there, and every
         // mark the lists set is in them.
@@ -803,7 +803,7 @@ impl Host {
             (if tail.is_empty() { &mut group } else { &mut tail }).push(mark.list());
         }
         let queue = self.queue();
-        // mac: stage 2's tile changes (`MACBOX_ALIAS_PHYSICAL=gpu`), on the
+        // mac: stage 2's tile changes (`PALMERA_ALIAS_PHYSICAL=gpu`), on the
         // queue before the lists; the submission before has been finished.
         crate::alias_physical::flush(&queue);
         // SAFETY: closed lists; the fence is ours.
@@ -928,7 +928,7 @@ impl Host {
         let mut seconds = 1;
         let pause = crate::descriptor::ahead::pause().filter(|_| working);
         let mut round = pause.map(|_| started);
-        // mac: how the wait ends (`MACBOX_WAIT_PROBE`; one load without it).
+        // mac: how the wait ends (`PALMERA_WAIT_PROBE`; one load without it).
         let mut probe = crate::wait_probe::Wait::start();
         let ran = || {
             // SAFETY: a plain query of our fence.
@@ -1216,7 +1216,7 @@ impl Host {
         {
             let runs: Vec<&HostList> = lists.iter().map(|l| &**l).collect();
             if super::relay::verifying() {
-                // mac (`MACBOX_LANDER=verify2`): `Host::finish`, with the
+                // mac (`PALMERA_LANDER=verify2`): `Host::finish`, with the
                 // look's write set handed to the relay's bookkeeping.
                 let holder = crate::serial_clocks::hold(crate::serial_clocks::Holder::Finish);
                 let look = self.finish_look(&runs, ran);
@@ -1777,7 +1777,7 @@ mod tests {
         }
     }
 
-    /// mac: both switches on (`MACBOX_ASYNC_SUBMIT`, `MACBOX_FLIGHTS`),
+    /// mac: both switches on (`PALMERA_ASYNC_SUBMIT`, `PALMERA_FLIGHTS`),
     /// and our thread held off, exclusively, until dropped.
     struct Flights {
         _exclusive: Exclusive,
@@ -1933,7 +1933,7 @@ mod tests {
     /// bottom-of-pipe word goes to memory of ours; with `alias`, its landing
     /// writing aliased memory, when the word goes to an aliased page. Needs
     /// Rosetta (the aliasing) and the heap sync ahead
-    /// (`MACBOX_ASYNC_HEAP_SYNC=1`, else every flight is finished at the
+    /// (`PALMERA_ASYNC_HEAP_SYNC=1`, else every flight is finished at the
     /// heap sync, before the give).
     #[test]
     fn with_flights_a_give_beside_a_running_one_is_counted_by_its_class() {
@@ -1947,7 +1947,7 @@ mod tests {
         flights::FORCED_ALIAS.store(true, Relaxed);
         if !crate::watch::rosetta() || !crate::descriptor::ahead::on() {
             flights::FORCED_ALIAS.store(false, Relaxed);
-            eprintln!("skipped: needs Rosetta and MACBOX_ASYNC_HEAP_SYNC=1");
+            eprintln!("skipped: needs Rosetta and PALMERA_ASYNC_HEAP_SYNC=1");
             return;
         }
         settle(By::Signal);
@@ -1983,14 +1983,14 @@ mod tests {
         drop(flights);
     }
 
-    /// mac: with flights and `MACBOX_FLIGHTS_WITH=alias` (E2 of
+    /// mac: with flights and `PALMERA_FLIGHTS_WITH=alias` (E2 of
     /// `internal notes`): the next submission's texture
     /// upload from memory the one left writes (here on the GPU, through an
     /// aliased buffer, a range it declared) finishes that one first and
     /// uploads what it wrote; a texture elsewhere is uploaded beside it,
     /// also while the one left has an upload list of its own (the other
     /// list and staging are taken). Needs Rosetta (the aliasing) and the
-    /// heap sync ahead (`MACBOX_ASYNC_HEAP_SYNC=1`, as the launcher sets
+    /// heap sync ahead (`PALMERA_ASYNC_HEAP_SYNC=1`, as the launcher sets
     /// it): without it every flight is finished at the heap sync, before
     /// the uploads.
     #[test]
@@ -2002,7 +2002,7 @@ mod tests {
         flights::FORCED_ALIAS.store(true, Relaxed);
         if !crate::watch::rosetta() || !crate::descriptor::ahead::on() {
             flights::FORCED_ALIAS.store(false, Relaxed);
-            eprintln!("skipped: needs Rosetta and MACBOX_ASYNC_HEAP_SYNC=1");
+            eprintln!("skipped: needs Rosetta and PALMERA_ASYNC_HEAP_SYNC=1");
             return;
         }
         settle(By::Signal);
@@ -2126,8 +2126,8 @@ mod tests {
     /// writes its memory (as a texture read back into a buffer lands): the
     /// ask is kept and made after the finish, so the next submission reads
     /// the landed bytes, not the copy's old ones. Needs the heap sync ahead
-    /// (`MACBOX_ASYNC_HEAP_SYNC=1`, else every flight is finished at the
-    /// heap sync) and tracked memory (`MACBOX_FAULT_TRACKING=1`, else no
+    /// (`PALMERA_ASYNC_HEAP_SYNC=1`, else every flight is finished at the
+    /// heap sync) and tracked memory (`PALMERA_FAULT_TRACKING=1`, else no
     /// copy is clean).
     ///
     /// The same with `alias,uploads2` (E2c), where the ask is set aside and
@@ -2150,7 +2150,7 @@ mod tests {
             },
         };
         if !crate::descriptor::ahead::on() || !crate::watch::fault_tracking() {
-            eprintln!("skipped: needs MACBOX_ASYNC_HEAP_SYNC=1 and MACBOX_FAULT_TRACKING=1");
+            eprintln!("skipped: needs PALMERA_ASYNC_HEAP_SYNC=1 and PALMERA_FAULT_TRACKING=1");
             return;
         }
         let counts = flights::uploads2_counts();
@@ -2203,14 +2203,14 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac: with flights and `MACBOX_FLIGHTS_WITH=alias,writes` (E3 of
+    /// mac: with flights and `PALMERA_FLIGHTS_WITH=alias,writes` (E3 of
     /// `internal notes`): two submissions declare that their
     /// shaders write the same unmarked range of an aliased region, and both
     /// write it on the GPU. The second's declaration does not finish the
     /// first; each one's copy-back tells the trackers over the range (twice
     /// the bytes told), and a texture there is uploaded with the second's
     /// bytes. A declaration on a host copy still finishes the one left.
-    /// Needs Rosetta and the heap sync ahead (`MACBOX_ASYNC_HEAP_SYNC=1`).
+    /// Needs Rosetta and the heap sync ahead (`PALMERA_ASYNC_HEAP_SYNC=1`).
     #[test]
     fn with_flights_writes_a_declaration_in_aliased_memory_does_not_wait() {
         let Some(host) = host() else {
@@ -2225,7 +2225,7 @@ mod tests {
         };
         if !crate::watch::rosetta() || !crate::descriptor::ahead::on() {
             off();
-            eprintln!("skipped: needs Rosetta and MACBOX_ASYNC_HEAP_SYNC=1");
+            eprintln!("skipped: needs Rosetta and PALMERA_ASYNC_HEAP_SYNC=1");
             return;
         }
         settle(By::Signal);
@@ -2315,7 +2315,7 @@ mod tests {
     /// mac: a rule's switches for a test (flights, `alias`, `uploads` or
     /// `uploads2`), off again when dropped; `None` (and a line) where the
     /// test cannot run: it needs Rosetta (the aliasing) and the heap sync
-    /// ahead (`MACBOX_ASYNC_HEAP_SYNC=1`, else every flight is finished at
+    /// ahead (`PALMERA_ASYNC_HEAP_SYNC=1`, else every flight is finished at
     /// the heap sync, before the uploads).
     struct E2b(#[allow(dead_code)] Flights);
 
@@ -2323,7 +2323,7 @@ mod tests {
         fn on(rule: Rule) -> Option<E2b> {
             let flights = Flights::on();
             if !crate::watch::rosetta() || !crate::descriptor::ahead::on() {
-                eprintln!("skipped: needs Rosetta and MACBOX_ASYNC_HEAP_SYNC=1");
+                eprintln!("skipped: needs Rosetta and PALMERA_ASYNC_HEAP_SYNC=1");
                 return None;
             }
             flights::FORCED_ALIAS.store(true, Relaxed);
@@ -2406,7 +2406,7 @@ mod tests {
         (back, data.cast_const(), total as usize)
     }
 
-    /// mac: with flights and `MACBOX_FLIGHTS_WITH=alias,uploads` (E2b of
+    /// mac: with flights and `PALMERA_FLIGHTS_WITH=alias,uploads` (E2b of
     /// `internal notes`): the first submission, held on the
     /// host queue, writes a texture's title memory on the GPU through an
     /// aliased buffer (a range it declares); the second, prepared beside it,
@@ -2584,7 +2584,7 @@ mod tests {
         drop(switches);
     }
 
-    /// mac: E2c (`MACBOX_FLIGHTS_WITH=alias,uploads2`): the first
+    /// mac: E2c (`PALMERA_FLIGHTS_WITH=alias,uploads2`): the first
     /// submission's landing writes the memory of a texture the second
     /// uploads, with nothing declared (work for after, written as a texture
     /// copy-back or read-back lands, `crate::watch::writing`). The texture is
@@ -2593,14 +2593,14 @@ mod tests {
     /// finish, in the same upload list, from the state it was in, so the
     /// second holds the landed bytes. A texture beside it that nothing
     /// wrote is not uploaded at all. Needs tracked memory
-    /// (`MACBOX_FAULT_TRACKING=1`), Rosetta and the heap sync ahead.
+    /// (`PALMERA_FAULT_TRACKING=1`), Rosetta and the heap sync ahead.
     #[test]
     fn with_flights_uploads2_a_texture_the_landing_writes_unchanged_is_brought_up_through_its_marks() {
         let Some(host) = host() else {
             return; // no host GPU here
         };
         if !crate::watch::fault_tracking() {
-            eprintln!("skipped: needs MACBOX_FAULT_TRACKING=1");
+            eprintln!("skipped: needs PALMERA_FAULT_TRACKING=1");
             return;
         }
         let Some(switches) = E2b::on(Rule::E2c) else { return };
@@ -2691,7 +2691,7 @@ mod tests {
         }
     }
 
-    /// `MACBOX_COPY_ORDER=split` with submissions not waited for: a piece
+    /// `PALMERA_COPY_ORDER=split` with submissions not waited for: a piece
     /// split at a list that starts after a copy (`copy_order_parts`) runs
     /// as two submissions, and the second's steps (the copy is its first)
     /// are done only when the first has run and been finished (its work
@@ -2735,7 +2735,7 @@ mod tests {
         }
     }
 
-    /// mac (`MACBOX_LANDER`): a title list whose work for after (a
+    /// mac (`PALMERA_LANDER`): a title list whose work for after (a
     /// stand-in for a copy-back: it runs in the landing, before the
     /// bottom-of-pipe writes and the Signals) writes `bytes` at `at`, after
     /// a pause; and, with `word`, a bottom-of-pipe write of 7 there.
@@ -2754,7 +2754,7 @@ mod tests {
         list
     }
 
-    /// mac (`MACBOX_LANDER=1`): the title learns that a submission ran
+    /// mac (`PALMERA_LANDER=1`): the title learns that a submission ran
     /// (its bottom-of-pipe word, a Signal's settle) only once what the
     /// submission owes title memory is there.
     #[test]
@@ -2791,7 +2791,7 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac (`MACBOX_LANDER=1`): the next submission's title copy into
+    /// mac (`PALMERA_LANDER=1`): the next submission's title copy into
     /// memory the landing of the one before writes waits for that landing
     /// (counted), so the copy's bytes are the ones that stay.
     #[test]
@@ -2819,7 +2819,7 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac (`MACBOX_LANDER`): a sequence of submissions whose landings
+    /// mac (`PALMERA_LANDER`): a sequence of submissions whose landings
     /// write title memory that the next one's title copy reads leaves the
     /// same bytes with the lander off, on, and on with verify (which finds
     /// no page differing).
@@ -2852,7 +2852,7 @@ mod tests {
         assert_eq!(crate::host::lander::differing(), 0, "verify found no page differing");
     }
 
-    /// mac (`MACBOX_LANDER=2`): a list whose landing (its work for after,
+    /// mac (`PALMERA_LANDER=2`): a list whose landing (its work for after,
     /// after `ms`) writes `bytes` at `at` and notes `n` in `order`; with
     /// `word`, a bottom-of-pipe write of 7 there.
     fn relay_list(
@@ -2870,7 +2870,7 @@ mod tests {
         list
     }
 
-    /// mac (`MACBOX_LANDER=2`): three submissions given one after the
+    /// mac (`PALMERA_LANDER=2`): three submissions given one after the
     /// other without waiting are in the air together and land in send
     /// order, though the first's landing is the slowest; the bottom-of-pipe
     /// word behind the second is not set before the first's results are in
@@ -2910,7 +2910,7 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac (`MACBOX_LANDER=2`): each settle point of a title copy waits for
+    /// mac (`PALMERA_LANDER=2`): each settle point of a title copy waits for
     /// the flight concerned (counted), so the bytes are those of the plain
     /// order: a copy INTO what a flight writes, a copy that only READS it,
     /// and, with the cap at one list, the next hand-over.
@@ -2963,7 +2963,7 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac (`MACBOX_LANDER=2`, `MACBOX_RELAY_READ_AHEAD=1`; after
+    /// mac (`PALMERA_LANDER=2`, `PALMERA_RELAY_READ_AHEAD=1`; after
     /// staged-copy `fill_ahead`): a fill and a title copy that only read what
     /// a flight may write do not wait for it. Where its landing leaves those
     /// bytes as they were, the result is the plain order's and nothing is
@@ -3028,7 +3028,7 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac (`MACBOX_LANDER`): a sequence of landings and title copies that
+    /// mac (`PALMERA_LANDER`): a sequence of landings and title copies that
     /// read them leaves the same title memory with the lander off, on (one
     /// in the air) and with the relay (several).
     #[test]
@@ -3069,7 +3069,7 @@ mod tests {
         assert!(nothing, "verify2 found nothing");
     }
 
-    /// mac (`MACBOX_LANDER=2` and `=1`; `internal notes`, "Verify
+    /// mac (`PALMERA_LANDER=2` and `=1`; `internal notes`, "Verify
     /// differences"): a refresh asked for while a flight (R2) or a landing
     /// (R1) writes the copy, then a title write to that page, then the
     /// flush: the decision is made at the flush, so the refresh waits for
@@ -3146,7 +3146,7 @@ mod tests {
         crate::watch::tests::free(p);
     }
 
-    /// mac (`MACBOX_LANDER=2`): the settle points a flight made by hand can
+    /// mac (`PALMERA_LANDER=2`): the settle points a flight made by hand can
     /// show (the GPU never reaches its value; a thread lands it by hand
     /// after 120 ms). Each gate, with only a flight it does not concern in
     /// the air, does not wait; with one it concerns, it waits for that one
@@ -3269,7 +3269,7 @@ mod tests {
         drop((mem, word));
     }
 
-    /// mac (`MACBOX_LANDER=2`, from staged-copy's `late_met`): a queue's head
+    /// mac (`PALMERA_LANDER=2`, from staged-copy's `late_met`): a queue's head
     /// waiting for the value a flight's bottom-of-pipe write will leave goes
     /// to the GPU behind that flight while it is in the air (counted); the
     /// title's own read of the word sees the value only after the landing,
@@ -3354,7 +3354,7 @@ mod tests {
         drop(take_done());
     }
 
-    /// mac (`MACBOX_LANDER=2`), with real submissions: a write declared on
+    /// mac (`PALMERA_LANDER=2`), with real submissions: a write declared on
     /// a copy a flight in the air writes waits for that flight's landing
     /// (counted); a submission that may mark, given while an earlier one
     /// that may mark has not been looked at (the GPU held), waits for that
@@ -3430,13 +3430,13 @@ mod tests {
         crate::watch::tests::free(q);
     }
 
-    /// mac (`MACBOX_LANDER=2`, `relay::marks`): a flight that
+    /// mac (`PALMERA_LANDER=2`, `relay::marks`): a flight that
     /// plans no marks, looked at after a later flight that may mark has run
     /// on the GPU and marked a page (its own copy into the shared bitmap),
     /// leaves the marks to that flight's look. The take before (checked
     /// first) gave the page to the first flight's look, and none to the
     /// later one's, counted as found at the look of a flight that planned
-    /// none. Then with marks slots (`MACBOX_RELAY_MARKS`, four): the later
+    /// none. Then with marks slots (`PALMERA_RELAY_MARKS`, four): the later
     /// flight's tail moves the page into its slot, its look takes it there.
     #[test]
     fn relay_a_look_leaves_the_shared_marks_to_a_later_flight_that_may_mark() {
@@ -3510,7 +3510,7 @@ mod tests {
         crate::watch::tests::free(p);
     }
 
-    /// mac (`MACBOX_LANDER=2`, `MACBOX_RELAY_MARKS`): two
+    /// mac (`PALMERA_LANDER=2`, `PALMERA_RELAY_MARKS`): two
     /// submissions that may mark (A, then B; with `between` a submission
     /// that plans no marks between them), given while the GPU is held. On
     /// the GPU each writes the first 256 bytes of its own copy and sets that
@@ -3666,7 +3666,7 @@ mod tests {
         }
     }
 
-    /// mac (`MACBOX_LANDER=2`; after staged-copy shadow.rs
+    /// mac (`PALMERA_LANDER=2`; after staged-copy shadow.rs
     /// `Flights`): writes declared on an aliased copy by two flights in the
     /// air at once (the same range, overlapping ranges, disjoint ranges) do
     /// not wait (counted as gone ahead); a range stays pending until its last
@@ -3751,7 +3751,7 @@ mod tests {
         assert!(crate::shadow::unregister_aliased(base as u64));
     }
 
-    /// mac (`MACBOX_LANDER=2` with `MACBOX_RELAY_DECLARE_ALL=1`, `relay::declare_all`): a marked write declared on a copy
+    /// mac (`PALMERA_LANDER=2` with `PALMERA_RELAY_DECLARE_ALL=1`, `relay::declare_all`): a marked write declared on a copy
     /// that is not aliased, with a flight in the air that may write the
     /// copy only through the heaps' unordered views (no declaration of its
     /// own there), goes ahead: no declare wait, counted; that flight's
@@ -3867,7 +3867,7 @@ mod tests {
         crate::watch::tests::free(p);
     }
 
-    /// mac (`MACBOX_LANDER=2`): a later part of a copy-order split is
+    /// mac (`PALMERA_LANDER=2`): a later part of a copy-order split is
     /// prepared only once the GPU has run the part before it (its look done;
     /// counted; since's settles not its landing); without the
     /// split, the second list's step of its own (on memory no flight
@@ -3920,7 +3920,7 @@ mod tests {
         }
     }
 
-    /// mac (`MACBOX_RELAY_GPU_COPIES=1`, `internal notes` "Title copies on
+    /// mac (`PALMERA_RELAY_GPU_COPIES=1`, `internal notes` "Title copies on
     /// the GPU"): a title copy into what a flight writes on the GPU in place
     /// (aliased memory, a declared range; its landing slow) goes to the GPU
     /// behind it: no wait for that flight, no split wait for a copy-order
@@ -4016,7 +4016,7 @@ mod tests {
         gpu_copies::FORCED.store(0, Relaxed);
     }
 
-    /// mac (`MACBOX_LANDER=2`, `MACBOX_RELAY_UPLOADS`): three submissions
+    /// mac (`PALMERA_LANDER=2`, `PALMERA_RELAY_UPLOADS`): three submissions
     /// that upload texture A (the title writing 0x44, 0x55, 0x77 over it
     /// before each; the second also B, 0x66) and read it back, given while
     /// the GPU is held and the first lands slowly. With four slots none
@@ -4103,7 +4103,7 @@ mod tests {
         uploads::FORCED.store(0, Relaxed);
     }
 
-    /// mac (`MACBOX_LANDER=verify2`): a submission that writes a page
+    /// mac (`PALMERA_LANDER=verify2`): a submission that writes a page
     /// outside what the relay planned for it is counted (b); a page it
     /// wrote back that the title writes before the next hand-over is
     /// counted (a); one within the plan and not written since is not.
@@ -4231,7 +4231,7 @@ mod tests {
         }
     }
 
-    /// mac (`MACBOX_RELAY_TEXTURES_AHEAD=1`): with the relay,
+    /// mac (`PALMERA_RELAY_TEXTURES_AHEAD=1`): with the relay,
     /// a texture refresh over memory a flight in the air has only through
     /// the heaps' unordered views goes ahead (no wait, none counted). At the
     /// flight's landing its exact write set is tested: beside the texture,
@@ -4395,7 +4395,7 @@ mod tests {
     /// whose pipelines only read through a heap (`defer_heap_reads`) plans
     /// nothing of what the heap's unordered views reach, and no marks; one
     /// that may write through it (`defer_heap`) plans the view's page, as
-    /// every heap does with `MACBOX_RELAY_HEAPS_ALL=1`. In the air, a title
+    /// every heap does with `PALMERA_RELAY_HEAPS_ALL=1`. In the air, a title
     /// copy into that page and a declaration on its copy (not aliased) go on
     /// at once for the reading flight, uncounted as waits; for the writing
     /// one both wait for its landing. verify2 keeps the census left out and
@@ -4435,7 +4435,7 @@ mod tests {
         let written = plan_of(true);
         assert!(reaches(&written) && written.marks == copy.marked(), "a pipeline that may write through the heap plans it");
         heaps::FORCED.store(1, Relaxed);
-        assert!(reaches(&plan_of(false)), "MACBOX_RELAY_HEAPS_ALL=1: every heap's census");
+        assert!(reaches(&plan_of(false)), "PALMERA_RELAY_HEAPS_ALL=1: every heap's census");
         heaps::FORCED.store(2, Relaxed);
         assert!(!copy.is_aliased(), "a copy that is not aliased (its declarations wait for a flight writing it)");
         let (dst, src) = (p + PAGE + 0x40, p + 3 * PAGE);
@@ -4764,7 +4764,7 @@ mod tests {
         assert_eq!(r, vec![(0, 1), (5, 6)], "within the count: unchanged");
     }
 
-    /// mac (`MACBOX_LANDER=2`, the present sent ahead): with
+    /// mac (`PALMERA_LANDER=2`, the present sent ahead): with
     /// a flight in the air the present settles only for what reads the
     /// flights' results at it (here retired objects due), counted as a
     /// present; otherwise it goes on at once. Without the relay it settles

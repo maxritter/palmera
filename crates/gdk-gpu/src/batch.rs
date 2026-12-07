@@ -549,7 +549,7 @@ pub(crate) mod tests {
         assert!(under.0[12..].iter().all(|&w| w == FRESH));
     }
 
-    /// mac: `MACBOX_DISPATCH_BATCH` (`crate::indirect::dispatch_batch`): a
+    /// mac: `PALMERA_DISPATCH_BATCH` (`crate::indirect::dispatch_batch`): a
     /// run of indirect dispatches in a table of 64 entries, theirs in order
     /// and the rest all zero (an entry that asks for no records), clamps as
     /// each dispatch alone does, with the budget charged the same; and an

@@ -1,4 +1,4 @@
-//! mac: `MACBOX_NO_DEPTH_WRITE=<pixel shader hash>,...` (off by default).
+//! mac: `PALMERA_NO_DEPTH_WRITE=<pixel shader hash>,...` (off by default).
 //!
 //! A graphics pipeline whose pixel shader hash is listed gets `DepthWriteMask`
 //! ZERO; its depth test, depth function, stencil and everything else stay
@@ -17,7 +17,7 @@ use windows::Win32::Graphics::Direct3D12::{
 use super::Shader;
 use super::host::GraphicsState;
 
-const NAME: &str = "MACBOX_NO_DEPTH_WRITE";
+const NAME: &str = "PALMERA_NO_DEPTH_WRITE";
 
 /// The 16-digit shader hashes of `value` (comma-separated, as the pipeline
 /// lines print them), lower case; anything else is warned about and left out.
@@ -119,7 +119,7 @@ pub(super) fn apply(shaders: &[Arc<Shader>], graphics: &mut GraphicsState) {
     }
 }
 
-/// The replayer's form (`macbox replay`, `crate::replay::play`): whether the
+/// The replayer's form (`palmera replay`, `crate::replay::play`): whether the
 /// switch names the pixel shader of a recorded host pipeline, by its name
 /// (`[vertex <hash>, pixel <hash>]`, as host pipelines are named).
 pub(crate) fn replay_listed(name: &str) -> bool {

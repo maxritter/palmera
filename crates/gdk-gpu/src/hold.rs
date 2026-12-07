@@ -152,11 +152,11 @@ pub(crate) struct World<'a, S> {
     pub(crate) owed: FinishOwed<'a, S>,
     /// Whether `owed` wants to know what runs next.
     pub(crate) ahead: bool,
-    /// mac (`MACBOX_LANDER=2`, `crate::host::relay::met_ahead`): whether a
+    /// mac (`PALMERA_LANDER=2`, `crate::host::relay::met_ahead`): whether a
     /// wait memory does not meet is met by what work in the air will leave
     /// there: the segment then goes to the GPU behind that work.
     pub(crate) met_ahead: &'a dyn Fn(&ValueWait) -> bool,
-    /// mac: pieces joined across queues (`MACBOX_COALESCE_PIECES=1`, from
+    /// mac: pieces joined across queues (`PALMERA_COALESCE_PIECES=1`, from
     /// macOS port), else `None`: each queue's piece runs alone.
     pub(crate) joining: Option<Joining<'a, S>>,
 }

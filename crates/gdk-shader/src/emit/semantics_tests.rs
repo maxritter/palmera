@@ -563,7 +563,7 @@ fn check(probes: &[Probe]) -> Vec<String> {
         .filter_map(|(label, warp)| Host::new(warp).ok().map(|h| (label, warp, h)))
         .collect();
     assert!(!hosts.is_empty(), "no SM 6.6 device");
-    let report = std::env::var("MACBOX_SEMANTICS_REPORT").ok();
+    let report = std::env::var("PALMERA_SEMANTICS_REPORT").ok();
     let mut validator = validator::Validator::load(validator::Validator::default_path().as_deref());
     let mut failures = Vec::new();
     for p in probes {

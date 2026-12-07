@@ -7,7 +7,7 @@ use gdk_pe::ImportSymbol;
 
 #[test]
 fn ignores_dlls_in_current_folder() {
-    let name = "msvcp140_macboxtest.dll";
+    let name = "msvcp140_palmeratest.dll";
     assert!(
         HostPolicy::default().allows(name),
         "test needs an allow-listed name"

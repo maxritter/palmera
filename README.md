@@ -1,121 +1,146 @@
-# MacBox GDK
+<div align="center">
 
-Clean-room Xbox Series X|S (GDK) compatibility layer for Apple Silicon Macs and Windows. Combines a PE32+ loader, console runtime libraries (`xgameruntime`, `d3d12_xs`, `dstorage`, `GameInput`, `XMem`, `XAudio2`/`XMA`), an RDNA2-to-DXIL shader recompiler, and a native Apple Metal backend (`MACBOX_GPU=metal`).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/palmera-mark.svg">
+  <img src="docs/brand/palmera-mark-light.svg" alt="Palmera" width="96">
+</picture>
 
-User-supplied, unencrypted executables only. This repository contains no game files, keys, screenshots, title-specific patches, or DRM bypasses.
+<h1>Palmera<br><sub>Xbox Series X|S GDK runtime for Apple Silicon</sub></h1>
 
-## Quick Start (macOS Apple Silicon)
+**Run Xbox Series X|S GDK binaries natively on macOS with Metal and MetalFX.**
+
+<a href="docs/macos.md"><img src="https://img.shields.io/badge/macOS-Apple%20Silicon-0f766e?style=for-the-badge&amp;labelColor=30363d" alt="macOS Apple Silicon"></a>
+<a href="docs/architecture.md"><img src="https://img.shields.io/badge/GPU-Metal%20%2B%20MetalFX-0f766e?style=for-the-badge&amp;labelColor=30363d" alt="Metal and MetalFX"></a>
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0-0f766e?style=for-the-badge&amp;labelColor=30363d" alt="License: GPL-3.0"></a>
+
+<p>
+  <a href="#quick-start">Quick Start</a> •
+  <a href="#how-it-works">How it works</a> •
+  <a href="#reference">Reference</a> •
+  <a href="#acknowledgements">Acknowledgements</a> •
+  <a href="docs/macos.md">Docs</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/brand/palmera-hero-dark.svg">
+  <img src="docs/brand/palmera-hero-light.svg" alt="Palmera pipeline: GDK binary to PE loader and console HLE, RDNA2-to-AIR shaders, and native Metal with MetalFX on Apple Silicon." width="800">
+</picture>
+
+<sub>Apple Silicon macOS only (M1–M5, 16 GB+ RAM, macOS 15+) · Bring your own GDK binary.</sub>
+
+</div>
+
+---
+
+<h2 id="how-it-works">How it works</h2>
+
+Palmera runs user-supplied Xbox Series X|S GDK binaries under Rosetta 2 and patched CrossOver Wine, translating console APIs, shaders, storage, and audio directly onto Apple Silicon hardware.
+
+| Stage | What happens |
+| --- | --- |
+| **1. Loader & Console HLE** | Converts console PE32+ executables into relocatable DLLs, rewrites Rosetta-incompatible AVX stores on exact `.pdata` instruction boundaries, and implements `xgameruntime`, `XMem`, `GameInput`, `XAudio2`, `XUser`, and `XPackage`. |
+| **2. RDNA2 Shader Compiler** | Decodes GFX10.3 bytecode, lowers wave64 semantics to Apple Silicon SIMD32 with float-domain optimizations, and emits Shader Model 6.6 DXIL for Apple's Metal Shader Converter. |
+| **3. Native Metal & MetalFX** | Translates D3D12.X queues, bindless descriptors, and physical aliases straight to Metal (`PALMERA_GPU=metal`), with MetalFX upscaling, ray tracing, and optional frame generation. |
+| **4. Storage, Audio & Memory** | Streams zlib and BCPack DirectStorage across worker threads and offloads Opus/DSP audio. Automatically scales memory budgets for 16–64 GB Macs under live macOS pressure. |
+
+---
+
+<h2 id="quick-start">Quick Start</h2>
 
 ### Prerequisites
-- Apple Silicon Mac (M1/M2/M3/M4, 16 GiB+ RAM recommended; 24 GiB+ ideal for heavy titles) on **macOS 15+**
-- **Rosetta 2**: `softwareupdate --install-rosetta --agree-to-license`
-- **Xcode Command Line Tools**: `xcode-select --install`
-- **Homebrew**: https://brew.sh
-- **Apple Game Porting Toolkit (GPTK)** `.dmg` downloaded from [Apple Developer](https://developer.apple.com/download/all/?q=game%20porting%20toolkit) (provides `D3DMetal.framework` and `libmetalirconverter.dylib`)
 
-### 1. Clone and build everything (one command)
+| Requirement | How to install |
+| --- | --- |
+| **Apple Silicon Mac** | M1–M5, 16 GB+ unified memory, ~15 GB free disk space for first build |
+| **macOS 15 Sequoia+** | Software Update (macOS 26+ recommended for latest MetalFX) |
+| **Rosetta 2** | `softwareupdate --install-rosetta` |
+| **Xcode Command Line Tools** | `xcode-select --install` |
+| **Homebrew** | Install from [brew.sh](https://brew.sh) (`setup.sh` installs `rustup`, `llvm`, `lld`, `mingw-w64`, `bison`, `flex`, `pkgconf`) |
+| **Apple Game Porting Toolkit** | Download the `.dmg` from [Apple Developer](https://developer.apple.com/download/all/?q=game%20porting%20toolkit) into `~/Downloads` |
 
-```bash
-git clone https://github.com/srt54558/macbox-gdk.git
-cd macbox-gdk
-GPTK_DMG=/path/to/Game_Porting_Toolkit.dmg ./setup.sh
-```
-
-`./setup.sh` automatically installs Rust (`x86_64-pc-windows-gnullvm`), builds patched x86_64 CrossOver Wine, extracts `D3DMetal.framework` and `libmetalirconverter.dylib` (auto-detected from `~/Downloads` if `GPTK_DMG` is omitted), compiles the native Metal bridge (`target/metal`), and builds `gdk-run.exe`.
-
-### 2. Run a title (recommended optimized Metal baseline)
-
-Always launch through `tools/macos/run.sh` rather than invoking `gdk-run.exe` directly. `run.sh` applies the verified Apple Silicon Metal defaults (3-tier residency sets, `ComputeWave` per-resource barrier planning, paced texture eviction, clear-pass merging, `zlib-rs` DirectStorage worker reuse, MetalFX temporal upscaling, wave64-to-SIMD32 compute compatibility, and POSIX-to-Wine path conversion).
+### Build & run
 
 ```bash
-MACBOX_GPU=metal \
-MACBOX_METAL_RETINA=0 \
-MACBOX_METAL_RT_COMPRESS=1 \
-MACBOX_WINDOW_MAX=1280x720 \
-  tools/macos/run.sh run --execute /path/to/your/title/executable.exe
+# 1. Clone and build (skips finished steps on re-run)
+git clone https://github.com/maxritter/palmera.git && cd palmera
+./setup.sh
+
+# 2. Precompile active shaders once (optional, avoids first-run hitches)
+tools/macos/prewarm.sh --mode auto /path/to/title.exe --console series-s
+
+# 3. Launch on native Metal
+tools/macos/run.sh run --execute /path/to/title.exe
 ```
 
-> **Tip — Pre-warming shaders:** Keep title packages, caches, and save data outside this repository (the runtime rejects paths inside the source tree). To avoid first-run shader compile stutters, you can pre-translate and pre-compile all created pipelines into your local SSD caches beforehand:
-> ```bash
-> tools/macos/prewarm.sh /path/to/your/title/executable.exe
-> ```
-> (Add `MACBOX_KEYS='30:Enter:0.6'` if the title waits on a title screen.)
+`tools/macos/run.sh` maps POSIX paths to Wine `Z:\...` paths automatically and keeps caches and saves outside the repository. Enable frame generation with `PALMERA_METALFX_FG=1`, select the Series X profile with `--console series-x`, or override RAM tiering with `PALMERA_MEM_TIER=low|mid|high`. See [`docs/macos.md`](docs/macos.md) for controllers, mouse-look, and troubleshooting.
 
-### 3. Optional overrides
+---
 
-Prefix the launch command above with any of these switches:
+<h2 id="reference">Reference</h2>
+
+<details>
+<summary><b>Runtime overrides</b></summary>
+
+Set before `tools/macos/run.sh`, or configure external paths in `palmera.toml` (from [`palmera.example.toml`](palmera.example.toml)).
+
+| Variable | Effect |
+| --- | --- |
+| `PALMERA_GPU=metal\|d3d12` | Native Metal (default) or host D3D12 / D3DMetal fallback. |
+| `PALMERA_METALFX_FG=0\|1` | Toggle `MTLFXFrameInterpolator` frame generation (default `0`). |
+| `PALMERA_FIDELITYFX_METALFX=temporal\|spatial\|bilinear` | MetalFX upscaler mode (default `temporal`). |
+| `PALMERA_MEM_TIER=low\|mid\|high` | Override automatic 16 / 24–36 / 48–64+ GB RAM tier detection. |
+| `PALMERA_FULLSCREEN=1` | Borderless fullscreen on the active display. |
+| `PALMERA_METAL_RETINA=0\|1\|backing` | 1:1 physical pixels (`1`, default), 1× logical (`0`), or full HiDPI (`backing`). |
+| `PALMERA_METAL_VSYNC=0\|1` | Display-synced presentation (default `1`). |
+| `PALMERA_CACHE_DIR` / `PALMERA_DATA_DIR` | External shader cache and persistent save directories. |
+| `PALMERA_METAL_STATS=1\|2\|3` | Metal encoder counters (`1`), stage timings (`2`), or per-shader breakdown (`3`). |
+
+</details>
+
+<details>
+<summary><b>Tests and checks</b></summary>
 
 ```bash
-# Store shader/pipeline caches and save data in custom directories (e.g. external SSD)
-MACBOX_CACHE_DIR=/path/to/cache \
-MACBOX_DATA_DIR=/path/to/saves \
-MACBOX_METAL_CACHE=/path/to/metal-cache \
-  tools/macos/run.sh run --execute /path/to/your/title/executable.exe
-
-# Optional MetalFX Frame Generation (experimental, doubles perceived FPS on macOS 15+)
-MACBOX_METALFX_FG=1
-
-# Common tuning / debug switches
-MACBOX_METAL_FPS_OVERLAY=0               # hide the FPS overlay
-MACBOX_WINDOW_MAX=1280x720               # cap window size (raise for sharper output)
-MACBOX_FIDELITYFX_METALFX=spatial        # temporal (default), spatial, or bilinear
-MACBOX_LOG=info MACBOX_METAL_STATS=2     # print per-frame GPU/CPU/memory/HUD stats
+cargo xtask policy                                # clean-room asset policy check
+cargo test --workspace                            # host-native unit and integration tests
+cargo clippy --workspace --all-targets -- -D warnings
+tools/macos/test-metal.sh                         # 105 synthetic Metal GPU & MetalFX tests
+tools/macos/test-wine.sh -p gdk-hle --lib         # Windows-target HLE tests under Wine
 ```
 
-Add `--console series-x` after the executable path to report Series X instead of the default Series S profile (Series S is recommended for lower memory and GPU load). See [docs/macos.md](docs/macos.md) for the full list of switches and keyboard/controller mappings.
+All tests use synthetic shaders, buffers, and fixtures authored inside this repository.
 
-## Testing
+</details>
 
-```bash
-cargo test --workspace        # host unit tests
-cargo xtask policy            # clean-room asset and compliance checks
-tools/macos/test-metal.sh     # 83 synthetic Metal GPU tests under Wine
-```
+<details>
+<summary><b>Documentation and layout</b></summary>
 
-## Changelog
+| Path | Contents |
+| --- | --- |
+| [`docs/macos.md`](docs/macos.md) | Setup, full `PALMERA_*` reference, controllers, and Wine probes |
+| [`docs/architecture.md`](docs/architecture.md) | Workspace crate layout, data flow, and backend boundaries |
+| [`docs/replay.md`](docs/replay.md) | Frame capture and standalone GPU replay profiler |
+| [`docs/asset-policy.md`](docs/asset-policy.md) | Clean-room rules and `cargo xtask policy` enforcement |
+| [`docs/provenance.md`](docs/provenance.md) | Upstream license notices and component provenance |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) · [`DEVELOPING.md`](DEVELOPING.md) | Contribution rules, hooks, and cross-compilation |
 
-### 2026-12-06
-- `f12ab26` — Reused thread-local `zlib-rs` deflate decoders per DirectStorage worker and merged consecutive single-slice clear-only Metal render passes (`83/83` Metal tests).
-- `c6b97b8` — Native Metal optimization baseline: queue-attached 3-tier `MTLResidencySet`, `ComputeWave` per-resource compute barrier planner, render pass merging across barriers, paced texture detach (`PENDING_DETACH`) with tighter unified-memory eviction, and default-off read/write marks on Metal (`83/83` Metal tests).
+</details>
 
-### 2026-12-02
-- `67beea2` — Isolated MetalFX temporal/spatial encoding in dedicated retained command buffers with synchronous initialization, input usage checks, and transient `MTLCompilerService` XPC retries (`66/66` Metal tests).
-- `f816a81` — Defaulted `MACBOX_FAULT_TRACKING` off below macOS 27 in `tools/macos/run.sh` and fixed `docs/macos.md` env documentation.
-- `6ec2754` — Refreshed `tools/macos/patches/wineserver-view-tree.patch` against CrossOver 26.3.0 so `./setup.sh` applies cleanly.
-- `9aae538` — Aligned `tools/macos/run.sh` defaults (`WINEMSYNC=1`, `MACBOX_DSTORAGE_WORKERS=6`, `MACBOX_SCREEN_PASS_WAIT=15`, `MACBOX_PRESENT_COMPOSITE=1`).
-- `60c3ac4` — Cut streaming write-watch, texture upload, descriptor-heap sync, and segment-resolution CPU overhead (`MACBOX_HOT_OPEN=4` Metal default, frame-windowed `take_many` streaks, `PAGE_SCRATCH` direct-reservation hashing, `WRAPS`-backed descriptor sync, `REMOVED_RING`/`GROW_RING` validation, `MACBOX_METAL_STATS=1` CPU breakdown; `65/65` Metal tests).
-- `6a23247` — Defaulted `MACBOX_UAV_SIZE_LEVEL0` and `MACBOX_CODE_TABLE_LOADS` on native Metal.
+---
 
-### 2026-12-01
-- `7a267fd` — Cut moving memory footprint, lock contention, and compile stalls (console-RAM-bounded texture eviction, lock-light wrapping, coalesced physical spans, `WrapCacheGuard`, live compute/graphics pipeline wait budgets; `64/64` Metal tests).
-- `f1bae74` — Added native MetalFX temporal upscaling (`MTLFXTemporalScaler`), `RGB9E5` packing, linear aspect-preserving presentation, and exact client-ratio window sizing.
-- `bf16169` — Enabled pipeline-ordered concurrent Metal compute (`MACBOX_METAL_SERIAL_COMPUTE=pipeline`) and `MACBOX_METAL_FAST_IR=1` (`60/60` Metal tests).
-- `25076a8` — Sized Metal texture eviction to host working set and reduced write-watch contention.
-- `42d0a52` — Translated AMD `clzero` clear loops on non-CLZERO / Rosetta hosts.
-- `3dbfac8` — Enabled generic shader clarity and compute defaults in `tools/macos/run.sh`.
-- `4a83a22` / `ca7d552` — Added GitHub Actions CI (`policy`, host tests, Windows non-GPU tests, Clippy correctness).
-- `414e2db` — Bundled BCPack format constant tables by default.
-- `1c39214` — Streamlined the native Metal macOS launcher, setup script, and docs (`59/59` Metal tests).
-- `f59bbea` — Initial clean-room MacBox GDK repository with native Metal backend (`58/58` Metal tests).
+<h2 id="acknowledgements">Acknowledgements</h2>
 
-## Roadmap
+- **[macbox-gdk](docs/provenance.md)** — upstream GPL-3.0-or-later clean-room GDK runtime foundation that Palmera forks and extends.
+- **CrossOver Wine** — LGPL-2.1-or-later x86_64 macOS Wine runtime base.
+- **Apple Game Porting Toolkit, Metal Shader Converter & MetalFX** — DXIL-to-AIR compilation, upscaling, and frame interpolation on Apple Silicon.
+- **Open-source Metal research** — patterns inspired by [`kid-with-sword-remake`](https://github.com/cheemu21/kid-with-sword-remake), [`DXMT`](https://github.com/3Shain/dxmt), and [`MoltenVK`](https://github.com/KhronosGroup/MoltenVK).
+- **Upstream libraries** — **Mesa** (`addrlib`, `ACO`), **FFmpeg** (`wmaprodec`), `iced-x86`, `zlib-rs`, `opus-pure`, `rayon`, and `blake3`.
 
-- [ ] Cut remaining CPU time spent scanning and mirroring large shader-visible descriptor heaps during heavy multi-zone streaming.
-- [ ] Cap long-session Metal texture/heap/staging allocations so extended runs stay flat on unified memory.
-- [ ] Expand exact wave64-to-SIMD32 cross-half LDS/UAV ordering (`MACBOX_HALVES_ORDER`, `MACBOX_HALVES_LDS_ORDER`, `MACBOX_HALVES_ACROSS`) with minimal barrier cost.
-- [ ] Reduce per-frame `gpu_ms` through tighter encoder batching, IR lowering cleanup, and redundant barrier elimination.
-- [ ] Grow synthetic test coverage in `tests/fixtures/hle-probe` and `tools/macos/test-metal.sh`.
+---
 
-## Docs & Contributing
+<div align="center">
 
-- [docs/macos.md](docs/macos.md) — macOS Metal backend, environment switches, and controls
-- [docs/architecture.md](docs/architecture.md) — crate layout and runtime data flow
-- [docs/replay.md](docs/replay.md) — single-frame GPU capture and offline replay
-- [docs/asset-policy.md](docs/asset-policy.md) — clean-room and static policy rules
-- [CONTRIBUTING.md](CONTRIBUTING.md) / [DEVELOPING.md](DEVELOPING.md) — workflow and PR guidelines
+Licensed under **GPL-3.0-or-later** ([`LICENSE`](LICENSE)). Independent open-source project, not affiliated with Microsoft, AMD, Apple, or any game publisher.<br>
+[Docs](docs/macos.md) · [Architecture](docs/architecture.md) · [Contributing](CONTRIBUTING.md) · [License](LICENSE)
 
-Bug reports and PRs are welcome on [GitHub](https://github.com/0xjohnnydev/macbox-gdk/issues). Include your Apple Silicon model, commit hash, exact command, and relevant `MACBOX_LOG=info` / `MACBOX_METAL_STATS=1` output — keep everything clean-room (no proprietary binaries, assets, screenshots, or hashes).
-
-## License
-
-Declared GPL-3.0-or-later; see [LICENSE](LICENSE) and [docs/provenance.md](docs/provenance.md).
+</div>

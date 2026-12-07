@@ -49,7 +49,7 @@ static SITES: Mutex<BTreeMap<usize, Option<Site>>> = Mutex::new(BTreeMap::new())
 
 fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MACBOX_REWRITE_TRAPS").map_or(true, |v| v != "0"))
+    *ON.get_or_init(|| std::env::var("PALMERA_REWRITE_TRAPS").map_or(true, |v| v != "0"))
 }
 
 /// Gives a thread that trapped at a rewritten site, on its old bytes or the

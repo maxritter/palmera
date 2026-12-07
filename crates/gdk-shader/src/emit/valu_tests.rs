@@ -395,14 +395,14 @@ fn v_fma_f16_rounds_once_and_preserves_other_half() {
         code: words.iter().flat_map(|w| w.to_le_bytes()).collect(),
     })
     .expect("build");
-    if let Ok(dir) = std::env::var("MACBOX_EMIT_DUMP") {
+    if let Ok(dir) = std::env::var("PALMERA_EMIT_DUMP") {
         std::fs::write(
             std::path::Path::new(&dir).join("v_fma_f16.dxil"),
             &shader.dxil,
         )
         .unwrap();
     }
-    if let Some(path) = std::env::var_os("MACBOX_DXIL") {
+    if let Some(path) = std::env::var_os("PALMERA_DXIL") {
         validator::Validator::load(Some(std::path::Path::new(&path)))
             .unwrap()
             .validate(&mut shader.dxil.clone())
@@ -2621,7 +2621,7 @@ fn adds64_apply_once(words: &[u32], groups: u64, rounds: bool) -> bool {
 /// group each add `0xFFFF_FFFF` into their own texel (l, 0). Each waits out
 /// [`super::ATOMIC_LOCK_SPINS`], gives up and adds without the lock: the
 /// adds apply, the give-up count is `n`, and the locks stay taken (only the
-/// host frees them, `MACBOX_FREE_LOCKS`). Prints how long the wait took
+/// host frees them, `PALMERA_FREE_LOCKS`). Prints how long the wait took
 /// against the same run with free locks, so that the bound can be set
 /// against the ~500 ms after which macOS may end a compute command buffer.
 /// 32 lanes run only if one lane's wait times 32 stays under 1 s (in turns

@@ -1,16 +1,16 @@
 //! Draws a presented overlay plane over the picture plane .
 //!
 //! The title can present a scene and a UI plane at different resolutions.
-//! MacBox blends the other plane over the selected picture when
-//! `MACBOX_PRESENT_COMPOSITE=1`. The overlay uses straight alpha and
-//! nearest-texel sampling in picture coordinates. `MACBOX_PRESENT_MAX`
+//! Palmera blends the other plane over the selected picture when
+//! `PALMERA_PRESENT_COMPOSITE=1`. The overlay uses straight alpha and
+//! nearest-texel sampling in picture coordinates. `PALMERA_PRESENT_MAX`
 //! fits the final picture into the requested size, with or without an overlay.
 
 use windows::Win32::Graphics::Direct3D12::*;
 use windows::Win32::Graphics::Dxgi::Common::*;
 use windows::core::{Result, s};
 
-/// Whether overlay compositing is enabled: `MACBOX_PRESENT_COMPOSITE=1`
+/// Whether overlay compositing is enabled: `PALMERA_PRESENT_COMPOSITE=1`
 /// forces it on, `0` forces it off, and unset defaults on for Series S
 /// (where a 1080p scene plane can pair with a 4K UI overlay plane).
 fn wanted_for(value: Option<&str>, console: crate::console::Console) -> bool {
@@ -26,7 +26,7 @@ pub(crate) fn wanted() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
         wanted_for(
-            std::env::var("MACBOX_PRESENT_COMPOSITE").ok().as_deref(),
+            std::env::var("PALMERA_PRESENT_COMPOSITE").ok().as_deref(),
             crate::console::current(),
         )
     })
@@ -50,11 +50,11 @@ fn fit_output(width: u32, height: u32, limit: (u32, u32)) -> (u32, u32) {
 pub(crate) fn output_size(width: u32, height: u32) -> (u32, u32) {
     static LIMIT: std::sync::OnceLock<Option<(u32, u32)>> = std::sync::OnceLock::new();
     let limit = LIMIT.get_or_init(|| {
-        let value = std::env::var("MACBOX_PRESENT_MAX").ok()?;
+        let value = std::env::var("PALMERA_PRESENT_MAX").ok()?;
         let size = value.trim().split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .filter(|&(w, h)| w > 0 && h > 0);
         if size.is_none() {
-            tracing::warn!(%value, "invalid MACBOX_PRESENT_MAX (expected positive WIDTHxHEIGHT)");
+            tracing::warn!(%value, "invalid PALMERA_PRESENT_MAX (expected positive WIDTHxHEIGHT)");
         }
         size
     });
@@ -133,7 +133,7 @@ impl Compositor {
         self.record_in(&self.heap, device, list, picture, overlay, result, format);
     }
 
-    /// mac (`MACBOX_LANDER=2`, the present sent ahead):
+    /// mac (`PALMERA_LANDER=2`, the present sent ahead):
     /// [`Compositor::record`] with its three views in `heap` ([`heap`]), so
     /// that a pass can be recorded while an earlier one, with its views in
     /// another heap, may still run.

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../../.."
 wine=${WINE:-$PWD/target/wine-cx/bin/wine}
 [ -x "$wine" ] || { echo "Set WINE to a Wine executable." >&2; exit 1; }
 server="$(dirname "$wine")/wineserver"
-tmp=$(mktemp -d "${TMPDIR:-/tmp}/macbox-query-directory.XXXXXX")
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/palmera-query-directory.XXXXXX")
 export WINEPREFIX="$tmp/prefix"
 export WINEDLLOVERRIDES='mscoree,mshtml=;winedbg.exe=d'
 export WINEDEBUG="${WINEDEBUG:--all}"

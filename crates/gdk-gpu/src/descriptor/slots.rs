@@ -1,5 +1,5 @@
 //! mac: the locks a host heap's slots are made under, in two forms chosen
-//! when a heap is made (`MACBOX_HEAP_LOCKS`, off by default;
+//! when a heap is made (`PALMERA_HEAP_LOCKS`, off by default;
 //! `crate::mac_switches::heap_locks`).
 //!
 //! As it was, and is without the switch: one lock for a heap's records
@@ -11,7 +11,7 @@
 //! slots a world frame), the title's threads writing views by calls and
 //! their draws reading tables.
 //!
-//! With `MACBOX_HEAP_LOCKS=1` a slot is made under a lock of its own
+//! With `PALMERA_HEAP_LOCKS=1` a slot is made under a lock of its own
 //! group: [`SLOT_LOCKS`] locks, a slot's picked by a multiplicative hash of
 //! its index, so that neighbours and slots a fixed distance apart have
 //! different ones (upstream 6c17ce9 and 11511b81: 512 locks by the low
@@ -33,7 +33,7 @@
 //! census lock in 49,152 slots, 0.85 µs a slot against 0.65 alone; with
 //! the tries 331 sleeps and 0.48 µs).
 //!
-//! `MACBOX_HEAP_LOCKS=count` keeps the one lock of each kind, taken as
+//! `PALMERA_HEAP_LOCKS=count` keeps the one lock of each kind, taken as
 //! before, and only counts ([`log`]): how often and how long a thread
 //! waited for a slot lock, a kept lock, the census lock and the retired
 //! list's lock, and how many slots were made, by heap syncs and by other
@@ -69,12 +69,12 @@ pub(crate) struct Mode {
     pub(crate) meter: bool,
 }
 
-/// `MACBOX_HEAP_LOCKS`, read once; says so in the log when it is set to
+/// `PALMERA_HEAP_LOCKS`, read once; says so in the log when it is set to
 /// something.
 pub(crate) fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let value = std::env::var("MACBOX_HEAP_LOCKS").ok();
+        let value = std::env::var("PALMERA_HEAP_LOCKS").ok();
         let [split, meter] = crate::mac_switches::heap_locks(value.as_deref());
         if split {
             SPIN.store(true, Relaxed);
@@ -82,13 +82,13 @@ pub(crate) fn mode() -> Mode {
                 slot_locks = SLOT_LOCKS,
                 kept_pieces = KEPT_PIECES,
                 tries = SPINS,
-                "MACBOX_HEAP_LOCKS=1: a host heap's slots are made under locks of their own, what they hold is \
+                "PALMERA_HEAP_LOCKS=1: a host heap's slots are made under locks of their own, what they hold is \
                  kept in pieces, a held lock is tried again before a thread sleeps for it, and lock waits are \
                  counted (the frame line's \"heap locks\")"
             );
         } else if meter {
             tracing::info!(
-                "MACBOX_HEAP_LOCKS=count: a host heap's one slot lock, kept lock and census lock as before, \
+                "PALMERA_HEAP_LOCKS=count: a host heap's one slot lock, kept lock and census lock as before, \
                  their waits counted (the frame line's \"heap locks\")"
             );
         }
@@ -407,10 +407,10 @@ pub(crate) fn log(frames: f64) {
          kept lock {:.0} ({:.2} ms) and {:.0} ({:.2} ms), census lock {:.0} ({:.2} ms) and {:.0} ({:.2} ms), \
          retired list {:.0} ({:.2} ms) and {:.0} ({:.2} ms)",
         if mode.split {
-            "MACBOX_HEAP_LOCKS=1: slots under locks of their own, what they hold in pieces; a wait is one that \
+            "PALMERA_HEAP_LOCKS=1: slots under locks of their own, what they hold in pieces; a wait is one that \
              outlasted the tries"
         } else {
-            "MACBOX_HEAP_LOCKS=count: one lock of each kind, as before"
+            "PALMERA_HEAP_LOCKS=count: one lock of each kind, as before"
         },
         made[0],
         made[1],

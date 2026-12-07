@@ -2,7 +2,7 @@
 //! quitting it or launching a new game first constrains it (its
 //! constrained-change routines run), then suspends it (its suspend routines
 //! run, and it has a second to save) and then ends the process. Closing the
-//! title's window does the same here; a new launch then starts `macbox`
+//! title's window does the same here; a new launch then starts `palmera`
 //! again, which waits for this process to be gone.
 #![allow(non_snake_case)]
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
@@ -94,10 +94,10 @@ pub extern "system" fn UnregisterAppConstrainedChangeNotification(registration: 
 }
 
 /// The window procedure a title window had before ours.
-const TITLE_PROC: PCWSTR = w!("macbox.wndproc");
+const TITLE_PROC: PCWSTR = w!("palmera.wndproc");
 
 /// The stand-in window shown for a title window (a property of the title's).
-const STAND_IN: PCWSTR = w!("macbox.standin");
+const STAND_IN: PCWSTR = w!("palmera.standin");
 
 // The window the player sees is never the title's. A title makes its window
 // on one of its own threads and reads its messages only when that thread
@@ -195,7 +195,7 @@ pub extern "system" fn CreateWindowExA(
 /// title: 3840x2160 on a Series X), which can exceed the host's screen.
 /// A top-level window larger than the work area is shrunk to fit, keeping
 /// its client area proportions (accounting for non-client window chrome),
-/// and centred. `MACBOX_WINDOW_MAX=WIDTHxHEIGHT` applies a smaller client
+/// and centred. `PALMERA_WINDOW_MAX=WIDTHxHEIGHT` applies a smaller client
 /// limit without changing the title's render targets.
 fn fit(
     parent: HWND,
@@ -279,12 +279,12 @@ fn parse_window_limit(value: &str) -> Option<(i32, i32)> {
 fn window_limit() -> Option<(i32, i32)> {
     static LIMIT: std::sync::OnceLock<Option<(i32, i32)>> = std::sync::OnceLock::new();
     *LIMIT.get_or_init(|| {
-        let value = std::env::var_os("MACBOX_WINDOW_MAX")?;
+        let value = std::env::var_os("PALMERA_WINDOW_MAX")?;
         let parsed = value.to_str().and_then(parse_window_limit);
         if parsed.is_none() {
             tracing::warn!(
                 ?value,
-                "ignoring invalid MACBOX_WINDOW_MAX; expected positive WIDTHxHEIGHT"
+                "ignoring invalid PALMERA_WINDOW_MAX; expected positive WIDTHxHEIGHT"
             );
         }
         parsed
@@ -357,12 +357,12 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
                 top = screen.top,
                 right = screen.right,
                 bottom = screen.bottom,
-                "title window made fullscreen (MACBOX_FULLSCREEN)"
+                "title window made fullscreen (PALMERA_FULLSCREEN)"
             );
             fullscreen_placement(style, &screen)
         }
         Some(None) => {
-            tracing::warn!("MACBOX_FULLSCREEN: no display found; showing a normal window");
+            tracing::warn!("PALMERA_FULLSCREEN: no display found; showing a normal window");
             (ex_style, style, (x, y, width, height))
         }
         None => (ex_style, style, (x, y, width, height)),
@@ -378,7 +378,7 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     };
     let (sender, receiver) = std::sync::mpsc::channel();
     let spawned = std::thread::Builder::new()
-        .name("macbox-window".into())
+        .name("palmera-window".into())
         .spawn(move || {
             let window = make_stand_in(&text, ex_style, style, (x, y, width, height), icon);
             let _ = sender.send(window as usize);
@@ -398,10 +398,10 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     unsafe { wm::SetPropW(title, STAND_IN, window) };
 }
 
-/// Whether `MACBOX_WINDOW_SECONDARY` asks for a display: `1` (the only
+/// Whether `PALMERA_WINDOW_SECONDARY` asks for a display: `1` (the only
 /// non-primary one) or `x,y` (the one holding that desktop point).
 pub fn secondary_asked() -> bool {
-    std::env::var("MACBOX_WINDOW_SECONDARY")
+    std::env::var("PALMERA_WINDOW_SECONDARY")
         .is_ok_and(|v| v == "1" || secondary_point(&v).is_some())
 }
 
@@ -411,7 +411,7 @@ fn secondary_point(v: &str) -> Option<(i32, i32)> {
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
-/// The work area of the display `MACBOX_WINDOW_SECONDARY=x,y` names, or
+/// The work area of the display `PALMERA_WINDOW_SECONDARY=x,y` names, or
 /// none if no display holds that point.
 fn work_area_at(x: i32, y: i32) -> Option<RECT> {
     use windows_sys::Win32::Foundation::POINT;
@@ -432,11 +432,11 @@ fn work_area_at(x: i32, y: i32) -> Option<RECT> {
     }
 }
 
-/// Select the display `MACBOX_WINDOW_SECONDARY` asks for: with `x,y` the
+/// Select the display `PALMERA_WINDOW_SECONDARY` asks for: with `x,y` the
 /// one holding that point (for layouts with several extra displays), else
 /// exactly one non-primary monitor, or refuse an ambiguous layout.
 fn secondary_work_area() -> Option<RECT> {
-    if let Some((x, y)) = std::env::var("MACBOX_WINDOW_SECONDARY")
+    if let Some((x, y)) = std::env::var("PALMERA_WINDOW_SECONDARY")
         .ok()
         .as_deref()
         .and_then(secondary_point)
@@ -482,16 +482,16 @@ fn secondary_work_area() -> Option<RECT> {
     areas.pop().flatten()
 }
 
-/// Whether `MACBOX_FULLSCREEN=1` asks for the title's window to cover its
+/// Whether `PALMERA_FULLSCREEN=1` asks for the title's window to cover its
 /// whole display, borderless. On macOS, Wine's driver treats a window that
 /// covers a screen as fullscreen and keeps it above the menu bar and the
 /// Dock while the title is in front.
 fn fullscreen_asked() -> bool {
-    std::env::var("MACBOX_FULLSCREEN").is_ok_and(|v| v.trim() == "1")
+    std::env::var("PALMERA_FULLSCREEN").is_ok_and(|v| v.trim() == "1")
 }
 
 /// The whole display (menu bar and Dock included) the title's window goes
-/// to: the one `MACBOX_WINDOW_SECONDARY` asks for, else the primary one.
+/// to: the one `PALMERA_WINDOW_SECONDARY` asks for, else the primary one.
 fn fullscreen_display() -> Option<RECT> {
     let area = if secondary_asked() {
         secondary_work_area()?
@@ -555,7 +555,7 @@ fn make_stand_in(
     icon: usize,
 ) -> HWND {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    const CLASS: PCWSTR = w!("MacBox.title");
+    const CLASS: PCWSTR = w!("Palmera.title");
     // SAFETY: registers our class (again is harmless) and creates a window
     // of it; `text` is NUL-terminated.
     unsafe {
@@ -772,11 +772,11 @@ fn constrain_then_suspend(constrain: &[Registration], suspend: &[Registration]) 
     }
 }
 
-/// Set in the environment of a relaunched `macbox`: an inherited handle
+/// Set in the environment of a relaunched `palmera`: an inherited handle
 /// of the process it replaces.
-const RELAUNCHED_FROM: &str = "MACBOX_RELAUNCHED_FROM";
+const RELAUNCHED_FROM: &str = "PALMERA_RELAUNCHED_FROM";
 
-/// Starts `macbox` again with `args` (after the title has suspended); the
+/// Starts `palmera` again with `args` (after the title has suspended); the
 /// new process waits until this one has ended.
 pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
     use windows_sys::Win32::Foundation::{DUPLICATE_SAME_ACCESS, DuplicateHandle, HANDLE};
@@ -807,7 +807,7 @@ pub(crate) fn relaunch(args: Vec<std::ffi::OsString>) {
     }
 }
 
-/// In a relaunched `macbox`: waits (30 s at most) for the process it
+/// In a relaunched `palmera`: waits (30 s at most) for the process it
 /// replaces to be gone, so the two never share the title's files.
 pub fn wait_for_previous() {
     use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
@@ -1333,7 +1333,7 @@ mod tests {
         );
     }
 
-    const QUIT_MARKER_ENV: &str = "MACBOX_TEST_QUIT_MARKER";
+    const QUIT_MARKER_ENV: &str = "PALMERA_TEST_QUIT_MARKER";
     static QUIT_REPLY_WRITTEN: AtomicBool = AtomicBool::new(false);
 
     fn append_marker(line: &str) {
@@ -1417,7 +1417,7 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let marker = format!(r"Z:\tmp\macbox-quit-test-{}-{nanos}.log", std::process::id());
+        let marker = format!(r"Z:\tmp\palmera-quit-test-{}-{nanos}.log", std::process::id());
         let exe = std::env::current_exe().unwrap();
         let out = std::process::Command::new(&exe)
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])

@@ -1,4 +1,4 @@
-//! `MACBOX_READ_STATS=1`: requests and bytes read from each of the title's
+//! `PALMERA_READ_STATS=1`: requests and bytes read from each of the title's
 //! files, through DirectStorage and `ReadFile`, logged every 30 s, the 30
 //! most read first. Which files a slow share serves most , to copy
 //! those to fast local storage.
@@ -9,7 +9,7 @@ use std::sync::{Mutex, OnceLock};
 /// Whether the statistics are kept.
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_READ_STATS").is_some_and(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_READ_STATS").is_some_and(|v| v != "0"))
 }
 
 /// Requests and bytes by file name.

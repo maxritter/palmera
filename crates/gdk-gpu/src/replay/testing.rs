@@ -16,7 +16,7 @@
 //! - four more draws by arguments the host layer clamps
 //!   (`crate::indirect`): three in the list before theirs, two of those in
 //!   one batch and one alone (as it records the clamps of a title's runs of
-//!   indirect draws with `MACBOX_BATCH_CLAMPS=1`), and one in place;
+//!   indirect draws with `PALMERA_BATCH_CLAMPS=1`), and one in place;
 //! - a buffer the CPU writes anew before every submission, read by a
 //!   compute pass that writes another, which the draws read;
 //! - a view slot whose view is replaced between two submissions, and one

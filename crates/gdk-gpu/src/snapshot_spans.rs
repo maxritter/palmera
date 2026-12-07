@@ -1,5 +1,5 @@
 //! macOS port (, macOS port as
-//! ported by Michael McCrimmons), behind `MACBOX_SNAPSHOT_SPANS=1`: a
+//! ported by Michael McCrimmons), behind `PALMERA_SNAPSHOT_SPANS=1`: a
 //! write snapshot that saves only the bytes each declared GPU write newly
 //! covers. Spans keep their title-address order; the bytes behind them stay
 //! in capture order in one pooled buffer. Off, `Shadow::writing` keeps

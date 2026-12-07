@@ -19,8 +19,8 @@ fn a_frame_recorded_through_the_host_layer_is_replayed() {
     // device is made; five frames after the world's first.
     // SAFETY: no other thread of this process reads the environment yet.
     unsafe {
-        std::env::set_var("MACBOX_RECORD", dir.path());
-        std::env::set_var("MACBOX_RECORD_AT", "w5");
+        std::env::set_var("PALMERA_RECORD", dir.path());
+        std::env::set_var("PALMERA_RECORD_AT", "w5");
     }
     let Some(made) = testing::run(14, 4) else {
         eprintln!("skipped: no host GPU");

@@ -1,4 +1,4 @@
-//! mac: stage 2's tile plan (`MACBOX_ALIAS_PHYSICAL`,
+//! mac: stage 2's tile plan (`PALMERA_ALIAS_PHYSICAL`,
 //! `internal notes` §2, increment I3a): how the title's
 //! mappings of physical pages become tile mappings of reserved buffers.
 //!

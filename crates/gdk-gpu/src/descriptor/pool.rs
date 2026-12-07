@@ -1,13 +1,13 @@
 //! mac: threads that make a heap sync's changed slots beside the thread
-//! that syncs (`MACBOX_HEAP_SYNC_THREADS=<n>`, off by default; only with
-//! `MACBOX_HEAP_LOCKS=1`, `super::slots`).
+//! that syncs (`PALMERA_HEAP_SYNC_THREADS=<n>`, off by default; only with
+//! `PALMERA_HEAP_LOCKS=1`, `super::slots`).
 //!
 //! A heap sync makes again every slot whose record the title rewrote as
 //! bytes, 25,000 to 40,000 a world frame, one after the other on the thread
 //! that submits. With the heap's one slot lock, more threads only stood in
 //! line for it (tried: four threads, no gain). With locks of
-//! their own (`MACBOX_HEAP_LOCKS=1`) the slots of a pass can be made side
-//! by side: the idea is upstream's (6c17ce9, `MACBOX_VIEW_THREADS`).
+//! their own (`PALMERA_HEAP_LOCKS=1`) the slots of a pass can be made side
+//! by side: the idea is upstream's (6c17ce9, `PALMERA_VIEW_THREADS`).
 //!
 //! The threads are kept: a pass is one 64 KiB page of the title's heap, a
 //! few hundred of them a frame, and a thread started for each would cost
@@ -105,7 +105,7 @@ impl Pool {
         let mut workers = 0;
         for i in 1..threads.max(1) {
             let shared = shared.clone();
-            let started = std::thread::Builder::new().name(format!("macbox-heap-sync-{i}")).spawn(move || {
+            let started = std::thread::Builder::new().name(format!("palmera-heap-sync-{i}")).spawn(move || {
                 let mut state = shared.state();
                 // The round this thread last worked in: its indices are all
                 // taken, so it is not entered again while it stays open.
@@ -198,18 +198,18 @@ impl Drop for Pool {
     }
 }
 
-/// The pool heap syncs use, if `MACBOX_HEAP_SYNC_THREADS` asks for one
+/// The pool heap syncs use, if `PALMERA_HEAP_SYNC_THREADS` asks for one
 /// (read once; said in the log when it is set to something).
 pub(crate) fn get() -> Option<&'static Pool> {
     static POOL: OnceLock<Option<Pool>> = OnceLock::new();
     POOL.get_or_init(|| {
-        let value = std::env::var("MACBOX_HEAP_SYNC_THREADS").ok();
+        let value = std::env::var("PALMERA_HEAP_SYNC_THREADS").ok();
         let split = super::slots::mode().split;
         let threads = crate::mac_switches::heap_sync_threads(value.as_deref(), split, MOST);
         if threads < 2 {
             if crate::mac_switches::heap_sync_threads(value.as_deref(), true, MOST) > 1 {
                 tracing::warn!(
-                    "MACBOX_HEAP_SYNC_THREADS is set without MACBOX_HEAP_LOCKS=1: left off (with the heap's one \
+                    "PALMERA_HEAP_SYNC_THREADS is set without PALMERA_HEAP_LOCKS=1: left off (with the heap's one \
                      slot lock the threads would only wait for each other)"
                 );
             }
@@ -219,7 +219,7 @@ pub(crate) fn get() -> Option<&'static Pool> {
         tracing::info!(
             threads = pool.threads(),
             worth = WORTH,
-            "MACBOX_HEAP_SYNC_THREADS: a heap sync makes the changed slots of a pass on this many threads (its \
+            "PALMERA_HEAP_SYNC_THREADS: a heap sync makes the changed slots of a pass on this many threads (its \
              own among them), a pass of fewer slots than `worth` alone (the frame line's \"heap sync threads\")"
         );
         Some(pool)
@@ -248,7 +248,7 @@ pub(crate) fn log(frames: f64) {
     let Some(pool) = get() else { return };
     let [passes, wide, alone] = [0, 1, 2].map(|i| COUNTS[i].swap(0, Relaxed) as f64 / frames);
     tracing::info!(
-        "heap sync threads (MACBOX_HEAP_SYNC_THREADS={}): {wide:.0} changed slots/frame made on several threads in \
+        "heap sync threads (PALMERA_HEAP_SYNC_THREADS={}): {wide:.0} changed slots/frame made on several threads in \
          {passes:.1} passes/frame, {alone:.0} slots/frame in passes too small for it (under {WORTH} slots), made by \
          the syncing thread alone",
         pool.threads(),

@@ -11,14 +11,14 @@ use std::sync::OnceLock;
 /// Whether pixel programs that ask for the depth test before the shader
 /// get DXIL's early depth-stencil flag
 /// (`gdk_shader::emit::Options::early_depth`): by default under Wine
-/// (`wine`). `MACBOX_EARLY_DEPTH=0` or `1` overrides.
+/// (`wine`). `PALMERA_EARLY_DEPTH=0` or `1` overrides.
 pub(crate) fn early_depth(wine: bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_EARLY_DEPTH").ok().as_deref(), wine);
+        let on = setting(std::env::var("PALMERA_EARLY_DEPTH").ok().as_deref(), wine);
         tracing::info!(
             on,
-            "MACBOX_EARLY_DEPTH: pixel programs that ask for the depth test first get the early depth-stencil flag"
+            "PALMERA_EARLY_DEPTH: pixel programs that ask for the depth test first get the early depth-stencil flag"
         );
         on
     })
@@ -28,18 +28,18 @@ pub(crate) fn early_depth(wine: bool) -> bool {
 /// (`gdk_shader::emit::Options::atomic_lock_helpers` and
 /// `atomic_lock_keys`; they act only where atomic locks are on): by default
 /// under Wine (`wine`) both the helper lanes of pixel programs and the lanes
-/// whose `umax` key is below the texel's. `MACBOX_ATOMIC_LOCK_WRITERS=0`:
+/// whose `umax` key is below the texel's. `PALMERA_ATOMIC_LOCK_WRITERS=0`:
 /// every lane takes the lock, as before; `helpers`: only helper lanes stay
 /// out; `1`: both, anywhere.
 pub(crate) fn lock_writers(wine: bool) -> [bool; 2] {
     static ON: OnceLock<[bool; 2]> = OnceLock::new();
     *ON.get_or_init(|| {
-        let value = std::env::var("MACBOX_ATOMIC_LOCK_WRITERS").ok();
+        let value = std::env::var("PALMERA_ATOMIC_LOCK_WRITERS").ok();
         let [helpers, keys] = writers(value.as_deref(), wine);
         tracing::info!(
             helpers,
             keys,
-            "MACBOX_ATOMIC_LOCK_WRITERS: lanes that cannot change the texel stay out of the lock loop of 64-bit image atomics"
+            "PALMERA_ATOMIC_LOCK_WRITERS: lanes that cannot change the texel stay out of the lock loop of 64-bit image atomics"
         );
         [helpers, keys]
     })
@@ -51,24 +51,24 @@ pub(crate) fn lock_writers(wine: bool) -> [bool; 2] {
 /// (`crate::census_maps`), and buffer shader views made from one lookup
 /// (`crate::descriptor::host`, "quick"). By default both under Wine (`wine`
 /// says whether; asked once), where a frame's CPU part is the cost.
-/// `MACBOX_QUICK_SYNC=0`: neither, as before; `maps` or `views`: that part
+/// `PALMERA_QUICK_SYNC=0`: neither, as before; `maps` or `views`: that part
 /// alone; `1`: both, anywhere. Neither changes what a slot shows.
 ///
-/// mac: `MACBOX_AB=MACBOX_QUICK_SYNC` (`crate::ab`) flips the views part
+/// mac: `PALMERA_AB=PALMERA_QUICK_SYNC` (`crate::ab`) flips the views part
 /// only (read once a heap sync pass); the maps are how a census is made.
 pub(crate) fn quick_sync(wine: impl Fn() -> bool) -> [bool; 2] {
     static ON: OnceLock<[bool; 2]> = OnceLock::new();
     let [maps, views] = *ON.get_or_init(|| {
-        let value = std::env::var("MACBOX_QUICK_SYNC").ok();
+        let value = std::env::var("PALMERA_QUICK_SYNC").ok();
         let [maps, views] = quick(value.as_deref(), wine());
         tracing::info!(
             maps,
             views,
-            "MACBOX_QUICK_SYNC: the heap census in hash maps, buffer shader views of a heap sync made from one lookup"
+            "PALMERA_QUICK_SYNC: the heap census in hash maps, buffer shader views of a heap sync made from one lookup"
         );
         [maps, views]
     });
-    [maps, crate::ab::flag("MACBOX_QUICK_SYNC", views, |v| quick(Some(v), wine())[1])]
+    [maps, crate::ab::flag("PALMERA_QUICK_SYNC", views, |v| quick(Some(v), wine())[1])]
 }
 
 /// [`quick_sync`]'s rule: census maps, views.
@@ -84,16 +84,16 @@ fn quick(value: Option<&str>, default: bool) -> [bool; 2] {
 /// barriers at its common blocks cannot order by themselves gets the finer
 /// order of `gdk_shader::emit::lower::lds_order`
 /// (`gdk_shader::emit::Options::lds_order`; `internal notes`,
-/// "Shared LDS"): only with `MACBOX_HALVES_LDS_ORDER=1`. Exact where it
+/// "Shared LDS"): only with `PALMERA_HALVES_LDS_ORDER=1`. Exact where it
 /// applies; a program it cannot order stays refused, or runs unsynced with
-/// `MACBOX_HALVES_SHARED_LDS=1`.
+/// `PALMERA_HALVES_SHARED_LDS=1`.
 pub(crate) fn lds_order() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_LDS_ORDER").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_LDS_ORDER").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_LDS_ORDER=1: one-wave64 groups that share LDS get group barriers where every lane runs, when that orders the LDS exactly"
+                "PALMERA_HALVES_LDS_ORDER=1: one-wave64 groups that share LDS get group barriers where every lane runs, when that orders the LDS exactly"
             );
         }
         on
@@ -104,16 +104,16 @@ pub(crate) fn lds_order() -> bool {
 /// in a block every lane runs once, is handed over through group-shared
 /// memory at a group barrier (`gdk_shader::emit::lower::exchange`,
 /// `gdk_shader::emit::Options::halves_exchange`;
-/// `internal notes`): only with `MACBOX_HALVES_EXCHANGE=1`.
+/// `internal notes`): only with `PALMERA_HALVES_EXCHANGE=1`.
 /// Exact where it applies; a read it does not cover stays refused, or is
-/// answered by the reader's half with `MACBOX_HALVES_LOCAL=1`.
+/// answered by the reader's half with `PALMERA_HALVES_LOCAL=1`.
 pub(crate) fn exchange() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_EXCHANGE").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_EXCHANGE").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_EXCHANGE=1: lane reads across 32-lane halves are handed over through group-shared memory where every lane runs"
+                "PALMERA_HALVES_EXCHANGE=1: lane reads across 32-lane halves are handed over through group-shared memory where every lane runs"
             );
         }
         on
@@ -121,21 +121,21 @@ pub(crate) fn exchange() -> bool {
 }
 
 /// Whether, in a program in halves with half-local reads
-/// (`MACBOX_HALVES_LOCAL=1`), a read across the halves is handed over the
+/// (`PALMERA_HALVES_LOCAL=1`), a read across the halves is handed over the
 /// way macOS port does it (its and;
 /// `gdk_shader::emit::Options::halves_across`) before it is answered
-/// from the reader's own half: only with `MACBOX_HALVES_ACROSS=1`. This
-/// line's own exchange (`MACBOX_HALVES_EXCHANGE=1`) still comes first.
+/// from the reader's own half: only with `PALMERA_HALVES_ACROSS=1`. This
+/// line's own exchange (`PALMERA_HALVES_EXCHANGE=1`) still comes first.
 /// Unset, a translation with half-local reads is what it was before that
 /// hand-over was merged; without half-local reads the hand-over is always
 /// made, as in macOS port, where the read would otherwise be refused.
 pub(crate) fn across() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_ACROSS").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_ACROSS").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_ACROSS=1: reads across 32-lane halves are handed over where every lane of the group runs together, before half-local reads answer them"
+                "PALMERA_HALVES_ACROSS=1: reads across 32-lane halves are handed over where every lane of the group runs together, before half-local reads answer them"
             );
         }
         on
@@ -146,17 +146,17 @@ pub(crate) fn across() -> bool {
 /// rounds of a loop, with lanes that leave the program before it, gets
 /// group barriers where every thread that has not ended meets
 /// (`gdk_shader::emit::lower::lds_rounds`,
-/// `gdk_shader::emit::Options::lds_rounds`): only with `MACBOX_HALVES_LDS_ROUNDS=1`. Exact for the LDS where it applies; a program it
+/// `gdk_shader::emit::Options::lds_rounds`): only with `PALMERA_HALVES_LDS_ROUNDS=1`. Exact for the LDS where it applies; a program it
 /// does not order stays as it was (refused, or raced with
-/// `MACBOX_HALVES_SHARED_LDS=1`). It rests on a thread that has ended not
+/// `PALMERA_HALVES_SHARED_LDS=1`). It rests on a thread that has ended not
 /// holding up a group barrier, measured on D3DMetal.
 pub(crate) fn lds_rounds() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_LDS_ROUNDS").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_LDS_ROUNDS").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_LDS_ROUNDS=1: one-wave64 groups that share LDS across loop rounds get group barriers where every thread that has not ended meets, when that orders the LDS exactly"
+                "PALMERA_HALVES_LDS_ROUNDS=1: one-wave64 groups that share LDS across loop rounds get group barriers where every thread that has not ended meets, when that orders the LDS exactly"
             );
         }
         on
@@ -167,17 +167,17 @@ pub(crate) fn lds_rounds() -> bool {
 /// loads a UAV after a UAV store with no group barrier between gets group
 /// barriers where every lane of the group runs together
 /// (`gdk_shader::emit::Options::halves_order`): only with
-/// `MACBOX_HALVES_ORDER=1`. The console wave's lockstep orders such a load
+/// `PALMERA_HALVES_ORDER=1`. The console wave's lockstep orders such a load
 /// after another lane's store; two 32-lane host waves do not. The programs
 /// that have it are logged at translation either way ("UAV order across
 /// 32-lane halves").
 pub(crate) fn halves_order() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_ORDER").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_ORDER").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_ORDER=1: wave64 compute programs that load a UAV after another lane's store get group barriers where every lane runs together"
+                "PALMERA_HALVES_ORDER=1: wave64 compute programs that load a UAV after another lane's store get group barriers where every lane runs together"
             );
         }
         on
@@ -191,18 +191,18 @@ pub(crate) fn halves_order() -> bool {
 /// is no zero, the flush of the other operand where that constant beats every
 /// denormal, and the zero tests of a legacy multiply with a constant, of a
 /// square, or of a positive constant times a value converted from an integer.
-/// On by default on native Metal (`MACBOX_GPU=metal`; override with
-/// `MACBOX_FAST_MATH=0`). The same results, bit for bit.
+/// On by default on native Metal (`PALMERA_GPU=metal`; override with
+/// `PALMERA_FAST_MATH=0`). The same results, bit for bit.
 pub(crate) fn fast_math() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = setting(
-            std::env::var("MACBOX_FAST_MATH").ok().as_deref(),
+            std::env::var("PALMERA_FAST_MATH").ok().as_deref(),
             !cfg!(test) && metal_default(),
         );
         if on {
             tracing::info!(
-                "MACBOX_FAST_MATH=1: minimum, maximum and legacy multiply leave out the fix-ups a known operand makes unnecessary"
+                "PALMERA_FAST_MATH=1: minimum, maximum and legacy multiply leave out the fix-ups a known operand makes unnecessary"
             );
         }
         on
@@ -210,22 +210,22 @@ pub(crate) fn fast_math() -> bool {
 }
 
 /// After staged-copy's `FAST_EXCHANGE` (upstream, `fork/gdk-shader-speed.patch`,
-/// the fused pair exchange): whether, with `MACBOX_HALVES_WHOLE_WAVE=1`, a
+/// the fused pair exchange): whether, with `PALMERA_HALVES_WHOLE_WAVE=1`, a
 /// first-lane read under a narrowed EXEC is handed over across the 32-lane
 /// halves at one group barrier, each half's ballot and its own first lane's
 /// value together, instead of two (`gdk_shader::emit::Options::halves_fast_first`).
-/// On by default on native Metal (`MACBOX_GPU=metal`; override with
-/// `MACBOX_HALVES_FAST_FIRST=0`). The same value.
+/// On by default on native Metal (`PALMERA_GPU=metal`; override with
+/// `PALMERA_HALVES_FAST_FIRST=0`). The same value.
 pub(crate) fn fast_first() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = setting(
-            std::env::var("MACBOX_HALVES_FAST_FIRST").ok().as_deref(),
+            std::env::var("PALMERA_HALVES_FAST_FIRST").ok().as_deref(),
             !cfg!(test) && metal_default(),
         );
         if on {
             tracing::info!(
-                "MACBOX_HALVES_FAST_FIRST=1: a first-lane read under a narrowed EXEC is handed over across the halves at one barrier"
+                "PALMERA_HALVES_FAST_FIRST=1: a first-lane read under a narrowed EXEC is handed over across the halves at one barrier"
             );
         }
         on
@@ -236,18 +236,18 @@ pub(crate) fn fast_first() -> bool {
 /// value cannot be one (`gdk_shader::emit::Options::fast_flush`): the
 /// result of a minimum, maximum or median, after an output modifier, a
 /// flushed value clamped, a converted integer, a constant. On by default on
-/// native Metal (`MACBOX_GPU=metal`; override with `MACBOX_FAST_FLUSH=0`).
+/// native Metal (`PALMERA_GPU=metal`; override with `PALMERA_FAST_FLUSH=0`).
 /// The same results, bit for bit.
 pub(crate) fn fast_flush() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = setting(
-            std::env::var("MACBOX_FAST_FLUSH").ok().as_deref(),
+            std::env::var("PALMERA_FAST_FLUSH").ok().as_deref(),
             !cfg!(test) && metal_default(),
         );
         if on {
             tracing::info!(
-                "MACBOX_FAST_FLUSH=1: values that cannot be denormals are not flushed again"
+                "PALMERA_FAST_FLUSH=1: values that cannot be denormals are not flushed again"
             );
         }
         on
@@ -259,16 +259,16 @@ pub(crate) fn fast_flush() -> bool {
 /// lane-dependent inputs (`v_div_fmas`'s VCC, the inline sources 251-254
 /// and attributes, a MAC's accumulator and `v_swap_b32`'s other side;
 /// `gdk_shader::emit::Options::halves_uniform_strict`): only with
-/// `MACBOX_HALVES_UNIFORM_STRICT=1`. More conservative only: a first-lane
+/// `PALMERA_HALVES_UNIFORM_STRICT=1`. More conservative only: a first-lane
 /// read of such a value is handed over across the halves, or the program
 /// refused, where it was kept as the host wave's first lane before.
 pub(crate) fn uniform_strict() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_UNIFORM_STRICT").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_UNIFORM_STRICT").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_UNIFORM_STRICT=1: in halves, VCC of v_div_fmas, inline sources 251-254, attributes and implicit MAC/swap reads are not one value per console wave"
+                "PALMERA_HALVES_UNIFORM_STRICT=1: in halves, VCC of v_div_fmas, inline sources 251-254, attributes and implicit MAC/swap reads are not one value per console wave"
             );
         }
         on
@@ -278,18 +278,18 @@ pub(crate) fn uniform_strict() -> bool {
 /// Whether the halves' walk also opens regions holding whole-wave code, and
 /// a first-lane read under a narrowed EXEC is handed over across the halves
 /// (`gdk_shader::emit::Options::halves_whole_wave`): only with
-/// `MACBOX_HALVES_WHOLE_WAVE=1`, and only where `MACBOX_HALVES_EXCHANGE=1`
-/// and `MACBOX_HALVES_WALK=1` are on. Whole-wave ballot/binning computations
+/// `PALMERA_HALVES_WHOLE_WAVE=1`, and only where `PALMERA_HALVES_EXCHANGE=1`
+/// and `PALMERA_HALVES_WALK=1` are on. Whole-wave ballot/binning computations
 /// then count over all 64 console lanes instead of each 32-lane half alone,
 /// and one-wave groups with unsynchronised LDS across branches get barriers.
 /// Exact where it applies; a program it does not make exact stays as it was.
 pub(crate) fn whole_wave() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_WHOLE_WAVE").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_WHOLE_WAVE").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_HALVES_WHOLE_WAVE=1: the halves' walk opens regions with whole-wave code, and first-lane reads under a narrowed EXEC are handed over, where that is exact"
+                "PALMERA_HALVES_WHOLE_WAVE=1: the halves' walk opens regions with whole-wave code, and first-lane reads under a narrowed EXEC are handed over, where that is exact"
             );
         }
         on
@@ -299,15 +299,15 @@ pub(crate) fn whole_wave() -> bool {
 /// Whether multi-wave64 compute shaders (`threads > 64`, multiple of 64) run
 /// each 64-lane console wave in a single 32-thread host SIMD group (each host
 /// thread executing console lanes `n` and `n + 32`,
-/// `gdk_shader::emit::Options::paired_waves`): `MACBOX_PAIRED_WAVES=1` (or `0`
+/// `gdk_shader::emit::Options::paired_waves`): `PALMERA_PAIRED_WAVES=1` (or `0`
 /// to disable). Exact with zero threadgroup barriers or shared-memory hand-overs.
 pub(crate) fn paired_waves() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_PAIRED_WAVES").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_PAIRED_WAVES").ok().as_deref(), false);
         if on {
             tracing::info!(
-                "MACBOX_PAIRED_WAVES=1: multi-wave64 compute shaders pair console lanes n and n+32 in one 32-lane host wave"
+                "PALMERA_PAIRED_WAVES=1: multi-wave64 compute shaders pair console lanes n and n+32 in one 32-lane host wave"
             );
         }
         on
@@ -315,7 +315,7 @@ pub(crate) fn paired_waves() -> bool {
 }
 
 /// Whether the program `container` keeps the LDS part of
-/// `MACBOX_HALVES_WHOLE_WAVE=1`: unset or empty applies to every program,
+/// `PALMERA_HALVES_WHOLE_WAVE=1`: unset or empty applies to every program,
 /// `0` applies to none, and a comma-separated list of 16-digit shader hashes
 /// applies to those programs only.
 pub(crate) fn whole_wave_lds_for(container: &[u8]) -> bool {
@@ -328,18 +328,18 @@ pub(crate) fn whole_wave_lds_for(container: &[u8]) -> bool {
 fn whole_wave_lds_rule() -> &'static Option<Vec<String>> {
     static RULE: OnceLock<Option<Vec<String>>> = OnceLock::new();
     RULE.get_or_init(|| {
-        let rule = whole_wave_lds(std::env::var("MACBOX_HALVES_WHOLE_WAVE_LDS").ok().as_deref());
+        let rule = whole_wave_lds(std::env::var("PALMERA_HALVES_WHOLE_WAVE_LDS").ok().as_deref());
         if let Some(only) = &rule {
             tracing::info!(
                 programs = ?only,
-                "MACBOX_HALVES_WHOLE_WAVE_LDS: the whole-wave walk orders one-wave LDS in these programs only"
+                "PALMERA_HALVES_WHOLE_WAVE_LDS: the whole-wave walk orders one-wave LDS in these programs only"
             );
         }
         rule
     })
 }
 
-/// `MACBOX_HALVES_WHOLE_WAVE_LDS`'s rule: `None` is every program (unset,
+/// `PALMERA_HALVES_WHOLE_WAVE_LDS`'s rule: `None` is every program (unset,
 /// empty or unreadable: today's behaviour), `Some` the programs listed
 /// (`0`: none).
 fn whole_wave_lds(value: Option<&str>) -> Option<Vec<String>> {
@@ -359,8 +359,8 @@ fn whole_wave_lds(value: Option<&str>) -> Option<Vec<String>> {
 
 /// Whether a size query on a writable image asks for level 0 in every
 /// program (`gdk_shader::emit::Options::uav_size_level0`): on by default when
-/// `MACBOX_GPU=metal` (override with `MACBOX_UAV_SIZE_LEVEL0=0`), otherwise
-/// only with `MACBOX_UAV_SIZE_LEVEL0=1`. D3DMetal and the native Metal shader
+/// `PALMERA_GPU=metal` (override with `PALMERA_UAV_SIZE_LEVEL0=0`), otherwise
+/// only with `PALMERA_UAV_SIZE_LEVEL0=1`. D3DMetal and the native Metal shader
 /// converter answer the undefined level DXC writes with a size of 0
 /// (measured: `uav_size_tests` in `gdk-shader`), which breaks tiled bounds
 /// calculations. A list of hashes turns it on for those programs only
@@ -370,7 +370,7 @@ pub(crate) fn uav_size_level0() -> bool {
 }
 
 /// Whether the program in `container` gets the level-0 size query: by default
-/// under `MACBOX_GPU=metal`, with `MACBOX_UAV_SIZE_LEVEL0=1`, or when the
+/// under `PALMERA_GPU=metal`, with `PALMERA_UAV_SIZE_LEVEL0=1`, or when the
 /// variable lists its hash (16 digits, as `shader translated` lines print it;
 /// several with commas), to try the change on one program at a time.
 pub(crate) fn uav_size_level0_for(container: &[u8]) -> bool {
@@ -393,22 +393,22 @@ fn uav_size_rule() -> &'static (bool, Vec<String>) {
     static RULE: OnceLock<(bool, Vec<String>)> = OnceLock::new();
     RULE.get_or_init(|| {
         let rule = uav_size_with_default(
-            std::env::var("MACBOX_UAV_SIZE_LEVEL0").ok().as_deref(),
+            std::env::var("PALMERA_UAV_SIZE_LEVEL0").ok().as_deref(),
             metal_default(),
         );
         if rule.0 {
-            tracing::info!("MACBOX_UAV_SIZE_LEVEL0=1: size queries on writable images ask for level 0");
+            tracing::info!("PALMERA_UAV_SIZE_LEVEL0=1: size queries on writable images ask for level 0");
         } else if !rule.1.is_empty() {
             tracing::info!(
                 programs = ?rule.1,
-                "MACBOX_UAV_SIZE_LEVEL0: size queries on writable images ask for level 0 in these programs only"
+                "PALMERA_UAV_SIZE_LEVEL0: size queries on writable images ask for level 0 in these programs only"
             );
         }
         rule
     })
 }
 
-/// `MACBOX_UAV_SIZE_LEVEL0`'s rule: `None` follows `default_on` (`true` on
+/// `PALMERA_UAV_SIZE_LEVEL0`'s rule: `None` follows `default_on` (`true` on
 /// native Metal); `1` is every program; a list of 16-digit shader hashes is
 /// those programs; `0` or anything else is off.
 fn uav_size_with_default(value: Option<&str>, default_on: bool) -> (bool, Vec<String>) {
@@ -439,20 +439,20 @@ fn uav_size(value: Option<&str>) -> (bool, Vec<String>) {
 /// sit in code only some lanes run is translated with those skips left
 /// out, every lane walking the skipped code with its EXEC bit clear
 /// (`gdk_shader::emit::walk`, `gdk_shader::emit::Options::halves_walk`): only with
-/// `MACBOX_HALVES_WALK=1`, and only together with
-/// `MACBOX_HALVES_EXCHANGE=1` (alone it changes nothing, and is then left
+/// `PALMERA_HALVES_WALK=1`, and only together with
+/// `PALMERA_HALVES_EXCHANGE=1` (alone it changes nothing, and is then left
 /// out of the cache key too). Exact where it applies; a program it does
 /// not make exact is translated as without it.
 pub(crate) fn walk() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_HALVES_WALK").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_HALVES_WALK").ok().as_deref(), false);
         if on && exchange() {
             tracing::info!(
-                "MACBOX_HALVES_WALK=1: every lane walks the skips around a hand-over across 32-lane halves, where that makes the program exact"
+                "PALMERA_HALVES_WALK=1: every lane walks the skips around a hand-over across 32-lane halves, where that makes the program exact"
             );
         } else if on {
-            tracing::warn!("MACBOX_HALVES_WALK=1 does nothing without MACBOX_HALVES_EXCHANGE=1");
+            tracing::warn!("PALMERA_HALVES_WALK=1 does nothing without PALMERA_HALVES_EXCHANGE=1");
         }
         on && exchange()
     })
@@ -460,7 +460,7 @@ pub(crate) fn walk() -> bool {
 
 /// Whether a title copy recorded in a list keeps its order with the
 /// commands before it that read what it changes, and the longest read
-/// range looked at: only with `MACBOX_COPY_ORDER=split` (every range) or
+/// range looked at: only with `PALMERA_COPY_ORDER=split` (every range) or
 /// `split:<bytes>` (ranges of at most so many bytes).
 ///
 /// On the console a list's copies (`CopyBufferRegion`, buffer
@@ -475,7 +475,7 @@ pub(crate) fn walk() -> bool {
 /// anything else leave it off (the diagnostics of `crate::host` read the
 /// same variable).
 ///
-/// This is side A of `MACBOX_AB` (`crate::ab`); what a list records reads
+/// This is side A of `PALMERA_AB` (`crate::ab`); what a list records reads
 /// its title list's side ([`copy_order_split_at`]).
 pub(crate) fn copy_order_split() -> Option<usize> {
     #[cfg(test)]
@@ -484,14 +484,14 @@ pub(crate) fn copy_order_split() -> Option<usize> {
     }
     static RULE: OnceLock<Option<usize>> = OnceLock::new();
     *RULE.get_or_init(|| {
-        let rule = copy_order(std::env::var("MACBOX_COPY_ORDER").ok().as_deref());
+        let rule = copy_order(std::env::var("PALMERA_COPY_ORDER").ok().as_deref());
         match rule {
             Some(usize::MAX) => tracing::info!(
-                "MACBOX_COPY_ORDER=split: a title copy that changes what earlier commands of its submission read starts a new host submission"
+                "PALMERA_COPY_ORDER=split: a title copy that changes what earlier commands of its submission read starts a new host submission"
             ),
             Some(bytes) => tracing::info!(
                 bytes,
-                "MACBOX_COPY_ORDER=split:<bytes>: a title copy that changes a range of at most so many bytes that earlier commands of its submission read starts a new host submission"
+                "PALMERA_COPY_ORDER=split:<bytes>: a title copy that changes a range of at most so many bytes that earlier commands of its submission read starts a new host submission"
             ),
             None => {}
         }
@@ -499,12 +499,12 @@ pub(crate) fn copy_order_split() -> Option<usize> {
     })
 }
 
-/// mac: [`copy_order_split`] on `MACBOX_AB` side `b` (`crate::ab`): side
+/// mac: [`copy_order_split`] on `PALMERA_AB` side `b` (`crate::ab`): side
 /// B is off where A splits, else every range, or `=<value>` by the rule.
 pub(crate) fn copy_order_split_at(b: bool) -> Option<usize> {
     let a = copy_order_split();
     crate::ab::value_at(
-        "MACBOX_COPY_ORDER",
+        "PALMERA_COPY_ORDER",
         b,
         a,
         |a| if a.is_some() { None } else { Some(usize::MAX) },
@@ -512,7 +512,7 @@ pub(crate) fn copy_order_split_at(b: bool) -> Option<usize> {
     )
 }
 
-/// `MACBOX_COPY_ORDER`'s rule for the split: `split` is every read range,
+/// `PALMERA_COPY_ORDER`'s rule for the split: `split` is every read range,
 /// `split:<bytes>` those of at most `bytes` (1 or more); anything else is
 /// off.
 fn copy_order(value: Option<&str>) -> Option<usize> {
@@ -525,33 +525,33 @@ fn copy_order(value: Option<&str>) -> Option<usize> {
 /// How the clamps of indirect draws are recorded (`crate::indirect`):
 /// whether the clamps of a run of indirect draws go to the host list before
 /// the one that draws, and whether a run's clamps are then one dispatch.
-/// Both only with `MACBOX_BATCH_CLAMPS=1`; `hoist` moves the clamps and
+/// Both only with `PALMERA_BATCH_CLAMPS=1`; `hoist` moves the clamps and
 /// leaves each a dispatch of its own (to tell the two steps apart in a
 /// run). Off by default: each clamp is a dispatch of ours just before its
 /// draw, about 4,200 a world frame, each between two draws.
 ///
-/// This is side A of `MACBOX_AB` (`crate::ab`); lists read their title
+/// This is side A of `PALMERA_AB` (`crate::ab`); lists read their title
 /// list's side ([`batch_clamps_at`]).
 pub(crate) fn batch_clamps() -> [bool; 2] {
     static ON: OnceLock<[bool; 2]> = OnceLock::new();
     *ON.get_or_init(|| {
-        let [hoist, batch] = clamps(std::env::var("MACBOX_BATCH_CLAMPS").ok().as_deref());
+        let [hoist, batch] = clamps(std::env::var("PALMERA_BATCH_CLAMPS").ok().as_deref());
         if hoist {
             tracing::info!(
                 batch,
-                "MACBOX_BATCH_CLAMPS: the clamps of a run of indirect draws go to the host list before it (batch: as one dispatch a run)"
+                "PALMERA_BATCH_CLAMPS: the clamps of a run of indirect draws go to the host list before it (batch: as one dispatch a run)"
             );
         }
         [hoist, batch]
     })
 }
 
-/// mac: [`batch_clamps`] on `MACBOX_AB` side `b` (`crate::ab`), a title
+/// mac: [`batch_clamps`] on `PALMERA_AB` side `b` (`crate::ab`), a title
 /// list's from its reset: side B is off where A hoists, else both, or
 /// `=<value>` by the rule.
 pub(crate) fn batch_clamps_at(b: bool) -> [bool; 2] {
     crate::ab::value_at(
-        "MACBOX_BATCH_CLAMPS",
+        "PALMERA_BATCH_CLAMPS",
         b,
         batch_clamps(),
         |a| if a[0] { [false, false] } else { [true, true] },
@@ -559,7 +559,7 @@ pub(crate) fn batch_clamps_at(b: bool) -> [bool; 2] {
     )
 }
 
-/// `MACBOX_BATCH_CLAMPS`'s rule: hoisted, batched. `1` is both, `hoist`
+/// `PALMERA_BATCH_CLAMPS`'s rule: hoisted, batched. `1` is both, `hoist`
 /// the first alone; anything else is off.
 fn clamps(value: Option<&str>) -> [bool; 2] {
     match value.map(str::trim) {
@@ -570,72 +570,72 @@ fn clamps(value: Option<&str>) -> [bool; 2] {
 }
 
 /// Whether the clamps of indirect dispatches go to the host list before
-/// too, as those of draws do with `MACBOX_BATCH_CLAMPS` (`crate::indirect`,
-/// `crate::list`): `MACBOX_DISPATCH_CLAMPS=1`, and only where
-/// `MACBOX_BATCH_CLAMPS` hoists (`1` batches them, `hoist` leaves each a
+/// too, as those of draws do with `PALMERA_BATCH_CLAMPS` (`crate::indirect`,
+/// `crate::list`): `PALMERA_DISPATCH_CLAMPS=1`, and only where
+/// `PALMERA_BATCH_CLAMPS` hoists (`1` batches them, `hoist` leaves each a
 /// dispatch of its own). A run of them ends at the title's next barrier,
 /// pipeline sync, copy, clear or immediate write, not at its dispatches.
 /// Off by default: each indirect dispatch has a clamp of ours just before
 /// it, about many per frame in heavy test scenes.
 ///
-/// mac: on `MACBOX_AB` side `b` (`crate::ab`; false is the switch as set),
+/// mac: on `PALMERA_AB` side `b` (`crate::ab`; false is the switch as set),
 /// a title list's from its reset: asked for on that side (the opposite of
 /// side A's asking, or `=<value>`), and only where that side hoists
 /// ([`batch_clamps_at`]: a toggle of the draws' clamps takes these along).
 pub(crate) fn dispatch_clamps_at(b: bool) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
-        let asked = dispatch_rule(std::env::var("MACBOX_DISPATCH_CLAMPS").ok().as_deref());
+        let asked = dispatch_rule(std::env::var("PALMERA_DISPATCH_CLAMPS").ok().as_deref());
         if asked && batch_clamps()[0] {
             tracing::info!(
                 batch = batch_clamps()[1],
-                "MACBOX_DISPATCH_CLAMPS: the clamps of a run of indirect dispatches go to the host list before it too (a run ends at the title's next barrier)"
+                "PALMERA_DISPATCH_CLAMPS: the clamps of a run of indirect dispatches go to the host list before it too (a run ends at the title's next barrier)"
             );
         } else if asked {
-            tracing::warn!("MACBOX_DISPATCH_CLAMPS=1 does nothing without MACBOX_BATCH_CLAMPS=1 or hoist");
+            tracing::warn!("PALMERA_DISPATCH_CLAMPS=1 does nothing without PALMERA_BATCH_CLAMPS=1 or hoist");
         }
         asked
     });
-    crate::ab::flag_at("MACBOX_DISPATCH_CLAMPS", b, asked, |v| dispatch_rule(Some(v))) && batch_clamps_at(b)[0]
+    crate::ab::flag_at("PALMERA_DISPATCH_CLAMPS", b, asked, |v| dispatch_rule(Some(v))) && batch_clamps_at(b)[0]
 }
 
 /// Whether the clamps of a run of indirect dispatches are one dispatch of
 /// ours in the title's own host list (`crate::indirect::dispatch_batch`):
-/// `MACBOX_DISPATCH_BATCH=1`, off by default (from upstream's
-/// staged-copy). The run ends where `MACBOX_DISPATCH_CLAMPS`'s does, but
+/// `PALMERA_DISPATCH_BATCH=1`, off by default (from upstream's
+/// staged-copy). The run ends where `PALMERA_DISPATCH_CLAMPS`'s does, but
 /// the title list is not cut: the first dispatch of a run records the
 /// batch, the others add their entry to its table. Where
-/// `MACBOX_DISPATCH_CLAMPS` hoists a dispatch's clamp, that comes first.
+/// `PALMERA_DISPATCH_CLAMPS` hoists a dispatch's clamp, that comes first.
 ///
-/// mac: on `MACBOX_AB` side `b` (`crate::ab`), a title list's from its
+/// mac: on `PALMERA_AB` side `b` (`crate::ab`), a title list's from its
 /// reset, as [`dispatch_clamps_at`].
 pub(crate) fn dispatch_batch_at(b: bool) -> bool {
     static ASKED: OnceLock<bool> = OnceLock::new();
     let asked = *ASKED.get_or_init(|| {
-        let asked = dispatch_rule(std::env::var("MACBOX_DISPATCH_BATCH").ok().as_deref());
+        let asked = dispatch_rule(std::env::var("PALMERA_DISPATCH_BATCH").ok().as_deref());
         if asked {
             tracing::info!(
-                "MACBOX_DISPATCH_BATCH=1: the clamps of a run of indirect dispatches are one dispatch in the title's list (a run ends at the title's next barrier)"
+                "PALMERA_DISPATCH_BATCH=1: the clamps of a run of indirect dispatches are one dispatch in the title's list (a run ends at the title's next barrier)"
             );
         }
         asked
     });
-    crate::ab::flag_at("MACBOX_DISPATCH_BATCH", b, asked, |v| dispatch_rule(Some(v)))
+    crate::ab::flag_at("PALMERA_DISPATCH_BATCH", b, asked, |v| dispatch_rule(Some(v)))
 }
 
 /// Whether every BVH node test misses without reading the node
-/// (`gdk_shader::emit::Options::bvh_miss`): `MACBOX_BVH_MISS=1`, as in
+/// (`gdk_shader::emit::Options::bvh_miss`): `PALMERA_BVH_MISS=1`, as in
 /// upstream 24a479d3. Off by default. This line holds the structure
 /// builder back, so the title's reflection rays walk memory that was never
 /// built: in heavy test scenes, whole 8x8 tiles of the reflections came back dark
-/// once the denoiser's history reached the lighting (`MACBOX_PLACED_TWIN`;
+/// once the denoiser's history reached the lighting (`PALMERA_PLACED_TWIN`;
 /// run 08-32-25 of without the ray binning pass had none).
 pub(crate) fn bvh_miss() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_BVH_MISS").is_ok_and(|v| v.trim() == "1");
+        let on = std::env::var("PALMERA_BVH_MISS").is_ok_and(|v| v.trim() == "1");
         if on {
-            tracing::info!("MACBOX_BVH_MISS=1: every BVH node test misses without reading the node (the title's rays find nothing)");
+            tracing::info!("PALMERA_BVH_MISS=1: every BVH node test misses without reading the node (the title's rays find nothing)");
         }
         on
     })
@@ -644,18 +644,18 @@ pub(crate) fn bvh_miss() -> bool {
 /// Whether a vector buffer load through a descriptor a program builds
 /// around its own constant table reads the table
 /// (`gdk_shader::emit::Options::code_table_loads`): on by default when
-/// `MACBOX_GPU=metal` (override with `MACBOX_CODE_TABLE_LOADS=0`), otherwise
-/// only with `MACBOX_CODE_TABLE_LOADS=1`. Without it, such a load is a
+/// `PALMERA_GPU=metal` (override with `PALMERA_CODE_TABLE_LOADS=0`), otherwise
+/// only with `PALMERA_CODE_TABLE_LOADS=1`. Without it, such a load is a
 /// missing value (e.g. a display LUT of one value).
 pub(crate) fn code_table_loads() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         let on = setting(
-            std::env::var("MACBOX_CODE_TABLE_LOADS").ok().as_deref(),
+            std::env::var("PALMERA_CODE_TABLE_LOADS").ok().as_deref(),
             metal_default(),
         );
         if on {
-            tracing::info!("MACBOX_CODE_TABLE_LOADS=1: buffer loads through a descriptor around the code's constant table read the table");
+            tracing::info!("PALMERA_CODE_TABLE_LOADS=1: buffer loads through a descriptor around the code's constant table read the table");
         }
         on
     })
@@ -663,15 +663,15 @@ pub(crate) fn code_table_loads() -> bool {
 
 /// Whether a read of title memory that crosses onto the next 64 KiB page
 /// reads that page's copy (`gdk_shader::emit::Options::cross_page_reads`):
-/// `MACBOX_CROSS_PAGE_READS=1`, macOS port (, open
+/// `PALMERA_CROSS_PAGE_READS=1`, macOS port (, open
 /// when taken). Off by default: the dwords past the first page then read
 /// through its copy, 0 where another copy follows, as before.
 pub(crate) fn cross_page_reads() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_CROSS_PAGE_READS").is_ok_and(|v| v.trim() == "1");
+        let on = std::env::var("PALMERA_CROSS_PAGE_READS").is_ok_and(|v| v.trim() == "1");
         if on {
-            tracing::info!("MACBOX_CROSS_PAGE_READS=1: a title-memory read that crosses onto the next page reads that page's copy");
+            tracing::info!("PALMERA_CROSS_PAGE_READS=1: a title-memory read that crosses onto the next page reads that page's copy");
         }
         on
     })
@@ -679,7 +679,7 @@ pub(crate) fn cross_page_reads() -> bool {
 
 /// Whether the dwords of one console load are read four a call
 /// (`gdk_shader::emit::Options::wide_loads`): bit 64 of
-/// `MACBOX_SHADER_OPT`, as in 64bitMango 759c4d6b and
+/// `PALMERA_SHADER_OPT`, as in 64bitMango 759c4d6b and
 /// upstream/upstream port (a number, decimal or `0x` hex; its other bits are
 /// the fork's and not read here). Off by default. 64bitMango measured 19
 /// to 29 ms less GPU time of about 150 in a recorded frame on the same Wine
@@ -687,7 +687,7 @@ pub(crate) fn cross_page_reads() -> bool {
 pub(crate) fn wide_loads() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let env = std::env::var("MACBOX_SHADER_OPT").ok();
+        let env = std::env::var("PALMERA_SHADER_OPT").ok();
         let on = match env.as_deref() {
             Some(v) => shader_opt_wide(Some(v)),
             None => {
@@ -708,7 +708,7 @@ pub(crate) fn wide_loads() -> bool {
     })
 }
 
-/// `MACBOX_SHADER_OPT`'s bit 64; off when unset or unreadable.
+/// `PALMERA_SHADER_OPT`'s bit 64; off when unset or unreadable.
 fn shader_opt_wide(value: Option<&str>) -> bool {
     let bits = value.map(str::trim).and_then(|v| match v.strip_prefix("0x") {
         Some(hex) => u32::from_str_radix(hex, 16).ok(),
@@ -719,8 +719,8 @@ fn shader_opt_wide(value: Option<&str>) -> bool {
 
 /// The clean-up passes over each translated module
 /// (`gdk_shader::emit::Options::shader_clean`; from staged-copy's
-/// `emit/bitcode/opt.rs`): `MACBOX_SHADER_CLEAN=1` turns them on, every
-/// pass unless `MACBOX_SHADER_CLEAN_PASSES` names some (a mask of
+/// `emit/bitcode/opt.rs`): `PALMERA_SHADER_CLEAN=1` turns them on, every
+/// pass unless `PALMERA_SHADER_CLEAN_PASSES` names some (a mask of
 /// `gdk_shader::emit::clean`'s bits, decimal or `0x` hex: 1 dead code,
 /// 2 constants and identities, 4 one instruction for one value, 8 what a
 /// branch taken says, 16 one read for one place within a block). Off by
@@ -729,15 +729,15 @@ fn shader_opt_wide(value: Option<&str>) -> bool {
 pub(crate) fn shader_clean() -> u32 {
     static PASSES: OnceLock<u32> = OnceLock::new();
     *PASSES.get_or_init(|| {
-        let on = std::env::var("MACBOX_SHADER_CLEAN").ok();
-        let passes = std::env::var("MACBOX_SHADER_CLEAN_PASSES").ok();
+        let on = std::env::var("PALMERA_SHADER_CLEAN").ok();
+        let passes = std::env::var("PALMERA_SHADER_CLEAN_PASSES").ok();
         let passes = shader_clean_passes_with_default(
             on.as_deref(),
             passes.as_deref(),
             !cfg!(test) && metal_default(),
         );
         if passes != 0 {
-            tracing::info!(passes, "MACBOX_SHADER_CLEAN=1: translated modules get the clean-up passes (IR cleanup)");
+            tracing::info!(passes, "PALMERA_SHADER_CLEAN=1: translated modules get the clean-up passes (IR cleanup)");
         }
         passes
     })
@@ -809,9 +809,9 @@ mod wide_load_tests {
 /// From staged-copy (credit upstream): whether 16-bit float results are the
 /// host's conversion and the fused `v_fma_f16` an f32 multiply-add before it
 /// (`gdk_shader::emit::Options::f16_host`, `lower::host16` there): only
-/// with `MACBOX_F16_HOST=1` or an allowlist of 16-char Blake3 shader hashes
-/// (`MACBOX_F16_HOST=hash1,hash2`), optionally excluding specific hashes via
-/// `MACBOX_F16_HOST_DENY=hash1,hash2`. The results are the exact forms' where
+/// with `PALMERA_F16_HOST=1` or an allowlist of 16-char Blake3 shader hashes
+/// (`PALMERA_F16_HOST=hash1,hash2`), optionally excluding specific hashes via
+/// `PALMERA_F16_HOST_DENY=hash1,hash2`. The results are the exact forms' where
 /// the host's conversion rounds to nearest even and keeps f16 denormals, apart
 /// from a fused multiply-add whose f32 sum lands on an f16 midpoint (one
 /// f16 ulp). D3DMetal's conversion is measured by
@@ -880,24 +880,24 @@ fn f16_host_rule() -> &'static (bool, Vec<String>, Vec<String>) {
     static RULE: OnceLock<(bool, Vec<String>, Vec<String>)> = OnceLock::new();
     RULE.get_or_init(|| {
         let rule = parse_f16_host_with_default(
-            std::env::var("MACBOX_F16_HOST").ok().as_deref(),
-            std::env::var("MACBOX_F16_HOST_DENY").ok().as_deref(),
+            std::env::var("PALMERA_F16_HOST").ok().as_deref(),
+            std::env::var("PALMERA_F16_HOST_DENY").ok().as_deref(),
             !cfg!(test) && metal_default(),
         );
         if rule.0 {
             if rule.2.is_empty() {
-                tracing::info!("MACBOX_F16_HOST=1: 16-bit float results go through the host's conversion, fused f16 multiply-adds through an f32 multiply-add");
+                tracing::info!("PALMERA_F16_HOST=1: 16-bit float results go through the host's conversion, fused f16 multiply-adds through an f32 multiply-add");
             } else {
                 tracing::info!(
                     denied = ?rule.2,
-                    "MACBOX_F16_HOST=1 (selective): host FP16 active except denied shader hashes (MACBOX_F16_HOST_DENY)"
+                    "PALMERA_F16_HOST=1 (selective): host FP16 active except denied shader hashes (PALMERA_F16_HOST_DENY)"
                 );
             }
         } else if !rule.1.is_empty() {
             tracing::info!(
                 allowed = ?rule.1,
                 denied = ?rule.2,
-                "MACBOX_F16_HOST (allowlist): host FP16 active for listed shader hashes only"
+                "PALMERA_F16_HOST (allowlist): host FP16 active for listed shader hashes only"
             );
         }
         rule
@@ -943,19 +943,19 @@ fn f16_host_match(all: bool, only: &[String], deny: &[String], hex: &str) -> boo
 /// the diagonal, read one lane or none are one quad operation instead of
 /// four quad reads and a select
 /// (`gdk_shader::emit::Options::quad_swap`, `lower::quad_swap` there):
-/// only with `MACBOX_QUAD_SWAP=1`. Exact.
+/// only with `PALMERA_QUAD_SWAP=1`. Exact.
 pub(crate) fn quad_swap() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = setting(std::env::var("MACBOX_QUAD_SWAP").ok().as_deref(), false);
+        let on = setting(std::env::var("PALMERA_QUAD_SWAP").ok().as_deref(), false);
         if on {
-            tracing::info!("MACBOX_QUAD_SWAP=1: quad swaps and broadcasts are one quad operation");
+            tracing::info!("PALMERA_QUAD_SWAP=1: quad swaps and broadcasts are one quad operation");
         }
         on
     })
 }
 
-/// `MACBOX_DISPATCH_CLAMPS`'s rule: on only for `1`.
+/// `PALMERA_DISPATCH_CLAMPS`'s rule: on only for `1`.
 fn dispatch_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
@@ -965,53 +965,53 @@ fn dispatch_rule(value: Option<&str>) -> bool {
 /// are kept apart and their answer kept until they change, so a list's
 /// heap-writing draws no longer walk every range of the census under its
 /// lock at each barrier, and a heap sync enters the slots of a pass a batch
-/// at a time, not one lock a slot. Only with `MACBOX_CENSUS_FAST=1`, read
+/// at a time, not one lock a slot. Only with `PALMERA_CENSUS_FAST=1`, read
 /// once (at the first view heap). What a slot shows, what a submission
 /// refreshes and what widened views get stay as they are.
 pub(crate) fn census_fast() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = census_rule(std::env::var("MACBOX_CENSUS_FAST").ok().as_deref());
+        let on = census_rule(std::env::var("PALMERA_CENSUS_FAST").ok().as_deref());
         if on {
             tracing::info!(
-                "MACBOX_CENSUS_FAST=1: view heap censuses keep their unordered ranges apart with a kept answer, and heap syncs enter their slots in batches"
+                "PALMERA_CENSUS_FAST=1: view heap censuses keep their unordered ranges apart with a kept answer, and heap syncs enter their slots in batches"
             );
         }
         on
     })
 }
 
-/// `MACBOX_CENSUS_FAST`'s rule: on only for `1`.
+/// `PALMERA_CENSUS_FAST`'s rule: on only for `1`.
 fn census_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
 
 /// From macOS port : whether a submission's refresh of a buffer
 /// range none of whose pages the title wrote since the host copy took them
-/// is left out (`MACBOX_SYNC_EPOCH=1`, `crate::shadow::Shadow::synced`):
+/// is left out (`PALMERA_SYNC_EPOCH=1`, `crate::shadow::Shadow::synced`):
 /// `Shadow::update` would copy nothing there, and asking costs the copy's
 /// locks and a place in the submission's batch. Off (unset, `0`, or
 /// anything else): every request is refreshed, as before. Nothing with
-/// `MACBOX_FLIGHTS=1`, where refreshes are asked for while the submission
+/// `PALMERA_FLIGHTS=1`, where refreshes are asked for while the submission
 /// before still runs and its copy-back can still change title memory.
 ///
-/// mac: `MACBOX_AB=MACBOX_SYNC_EPOCH` (`crate::ab`) flips it per range
-/// asked; refused with `MACBOX_FLIGHTS=1` ([`ab_blocked`]).
+/// mac: `PALMERA_AB=PALMERA_SYNC_EPOCH` (`crate::ab`) flips it per range
+/// asked; refused with `PALMERA_FLIGHTS=1` ([`ab_blocked`]).
 pub(crate) fn sync_epoch(flights: impl FnOnce() -> bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let asked = epoch(std::env::var("MACBOX_SYNC_EPOCH").ok().as_deref());
+        let asked = epoch(std::env::var("PALMERA_SYNC_EPOCH").ok().as_deref());
         let on = asked && !flights();
         if on {
             tracing::info!(
-                "MACBOX_SYNC_EPOCH=1: a refresh of a buffer range no page of changed since the copy took it is left out"
+                "PALMERA_SYNC_EPOCH=1: a refresh of a buffer range no page of changed since the copy took it is left out"
             );
         } else if asked {
-            tracing::warn!("MACBOX_SYNC_EPOCH=1 does nothing with MACBOX_FLIGHTS=1");
+            tracing::warn!("PALMERA_SYNC_EPOCH=1 does nothing with PALMERA_FLIGHTS=1");
         }
         on
     });
-    crate::ab::flag("MACBOX_SYNC_EPOCH", a, |v| epoch(Some(v)))
+    crate::ab::flag("PALMERA_SYNC_EPOCH", a, |v| epoch(Some(v)))
 }
 
 /// [`sync_epoch`]'s rule: `1` turns it on; every other value leaves it off.
@@ -1019,7 +1019,7 @@ fn epoch(value: Option<&str>) -> bool {
     setting(value, false)
 }
 
-/// From macOS port : `MACBOX_TEXTURE_WORKERS`'s rule
+/// From macOS port : `PALMERA_TEXTURE_WORKERS`'s rule
 /// (`crate::texture`'s worker threads): a count of 2 or more, at most the
 /// CPUs, asks for that many; anything else (and unset) leaves the quarter
 /// of the CPUs, four at most, as before. `None` where that is fewer than
@@ -1035,22 +1035,22 @@ pub(crate) fn texture_workers(value: Option<&str>, cpus: usize) -> Option<usize>
 /// Whether a heap sync pass also holds the census updates of the slots
 /// `HostHeap::mirror` and `HostHeap::make_null` make in it, and enters them
 /// a batch at a time (`crate::bindless::Pass`, `crate::census_fast::Hold`)
-/// instead of one census lock a slot. Only with `MACBOX_CENSUS_BATCH=1`
-/// and `MACBOX_CENSUS_FAST=1` (whose tickets keep a slot's last making),
+/// instead of one census lock a slot. Only with `PALMERA_CENSUS_BATCH=1`
+/// and `PALMERA_CENSUS_FAST=1` (whose tickets keep a slot's last making),
 /// read once (at the first view heap). Every held update is entered before
 /// the pass returns.
 pub(crate) fn census_batch() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = census_rule(std::env::var("MACBOX_CENSUS_BATCH").ok().as_deref());
+        let asked = census_rule(std::env::var("PALMERA_CENSUS_BATCH").ok().as_deref());
         let on = asked && census_fast();
         if on {
             tracing::info!(
-                "MACBOX_CENSUS_BATCH=1: heap sync passes hold the census updates of mirror and make_null too, \
+                "PALMERA_CENSUS_BATCH=1: heap sync passes hold the census updates of mirror and make_null too, \
                  entered 256 at a time and before the pass returns"
             );
         } else if asked {
-            tracing::warn!("MACBOX_CENSUS_BATCH=1 does nothing without MACBOX_CENSUS_FAST=1");
+            tracing::warn!("PALMERA_CENSUS_BATCH=1 does nothing without PALMERA_CENSUS_FAST=1");
         }
         on
     })
@@ -1063,20 +1063,20 @@ pub(crate) fn census_batch() -> bool {
 /// a console build reuses BC5 memory as BC7 in the world. Such memory then gets its
 /// own host texture, as on hosts that refuse castable lists, and a copy that
 /// asked for a same-family cast (BC5 UNORM as SNORM) no longer finds it in the
-/// list. Only with `MACBOX_METAL_BC_CASTS=1` and under Wine (`wine`, asked
+/// list. Only with `PALMERA_METAL_BC_CASTS=1` and under Wine (`wine`, asked
 /// only then), read once (at the first colour host texture).
 pub(crate) fn metal_bc_casts(wine: impl FnOnce() -> bool) -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let asked = bc_casts_rule(std::env::var("MACBOX_METAL_BC_CASTS").ok().as_deref());
+        let asked = bc_casts_rule(std::env::var("PALMERA_METAL_BC_CASTS").ok().as_deref());
         let on = asked && wine();
         if on {
             tracing::info!(
-                "MACBOX_METAL_BC_CASTS=1: block-compressed host textures are castable only to their sRGB partner; \
+                "PALMERA_METAL_BC_CASTS=1: block-compressed host textures are castable only to their sRGB partner; \
                  memory viewed in another compression gets its own host texture"
             );
         } else if asked {
-            tracing::warn!("MACBOX_METAL_BC_CASTS=1 does nothing outside Wine");
+            tracing::warn!("PALMERA_METAL_BC_CASTS=1 does nothing outside Wine");
         }
         on
     })
@@ -1091,26 +1091,26 @@ pub(crate) fn metal_bc_casts(wine: impl FnOnce() -> bool) -> bool {
 /// blocks), and makes the list of a barrier's expanded writes again each
 /// time. In place, the buffers stay with the list, and keep their room from
 /// one use to the next. The same writes reach `sync` in the same order.
-/// Only with `MACBOX_WIDENED_IN_PLACE=1`, read once (at the first barrier).
+/// Only with `PALMERA_WIDENED_IN_PLACE=1`, read once (at the first barrier).
 ///
-/// This is side A of `MACBOX_AB` (`crate::ab`); a host list reads its
+/// This is side A of `PALMERA_AB` (`crate::ab`); a host list reads its
 /// title list's side from its reset to its close ([`widened_in_place_at`]).
 pub(crate) fn widened_in_place() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = in_place_rule(std::env::var("MACBOX_WIDENED_IN_PLACE").ok().as_deref());
+        let on = in_place_rule(std::env::var("PALMERA_WIDENED_IN_PLACE").ok().as_deref());
         if on {
             tracing::info!(
-                "MACBOX_WIDENED_IN_PLACE=1: buffer barriers take new UAV writes into the widened history without copying it"
+                "PALMERA_WIDENED_IN_PLACE=1: buffer barriers take new UAV writes into the widened history without copying it"
             );
         }
         on
     })
 }
 
-/// mac: [`widened_in_place`] on `MACBOX_AB` side `b` (`crate::ab`).
+/// mac: [`widened_in_place`] on `PALMERA_AB` side `b` (`crate::ab`).
 pub(crate) fn widened_in_place_at(b: bool) -> bool {
-    crate::ab::flag_at("MACBOX_WIDENED_IN_PLACE", b, widened_in_place(), |v| in_place_rule(Some(v)))
+    crate::ab::flag_at("PALMERA_WIDENED_IN_PLACE", b, widened_in_place(), |v| in_place_rule(Some(v)))
 }
 
 /// macOS port : whether a write snapshot keeps only
@@ -1118,9 +1118,9 @@ pub(crate) fn widened_in_place_at(b: bool) -> bool {
 /// (`crate::snapshot_spans::Spans`), instead of merging overlapping
 /// declarations into one segment copied again whenever it grows. Only for
 /// unmarked writes (marked ones keep no snapshot). Only with
-/// `MACBOX_SNAPSHOT_SPANS=1`, read once.
+/// `PALMERA_SNAPSHOT_SPANS=1`, read once.
 ///
-/// mac: `MACBOX_AB=MACBOX_SNAPSHOT_SPANS` (`crate::ab`): a snapshot keeps
+/// mac: `PALMERA_AB=PALMERA_SNAPSHOT_SPANS` (`crate::ab`): a snapshot keeps
 /// the form its first capture took until copy-back empties it
 /// (`crate::shadow::Shadow::writing`), so a flip changes the next ones.
 pub(crate) fn snapshot_spans() -> bool {
@@ -1130,18 +1130,18 @@ pub(crate) fn snapshot_spans() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = spans_rule(std::env::var("MACBOX_SNAPSHOT_SPANS").ok().as_deref());
+        let on = spans_rule(std::env::var("PALMERA_SNAPSHOT_SPANS").ok().as_deref());
         if on {
             tracing::info!(
-                "MACBOX_SNAPSHOT_SPANS=1: write snapshots copy only the bytes no earlier declaration of the submission took"
+                "PALMERA_SNAPSHOT_SPANS=1: write snapshots copy only the bytes no earlier declaration of the submission took"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_SNAPSHOT_SPANS", a, |v| spans_rule(Some(v)))
+    crate::ab::flag("PALMERA_SNAPSHOT_SPANS", a, |v| spans_rule(Some(v)))
 }
 
-/// `MACBOX_SNAPSHOT_SPANS`'s rule: on only for `1`.
+/// `PALMERA_SNAPSHOT_SPANS`'s rule: on only for `1`.
 fn spans_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
@@ -1151,22 +1151,22 @@ fn spans_rule(value: Option<&str>) -> bool {
 /// verified-block fast skips, copy staged CPU descriptors via
 /// `CopyDescriptorsSimple`, precompute `descriptor_as_data` words, skip
 /// same-buffer retirements, and update the bindless census in place. Off
-/// unless `MACBOX_HEAP_SYNC_FAST=1`.
+/// unless `PALMERA_HEAP_SYNC_FAST=1`.
 ///
-/// mac: `MACBOX_AB=MACBOX_HEAP_SYNC_FAST` (`crate::ab`): read per heap-sync
+/// mac: `PALMERA_AB=PALMERA_HEAP_SYNC_FAST` (`crate::ab`): read per heap-sync
 /// pass; both sides leave `HostHeap` and `Viewed` in the same state.
 pub(crate) fn heap_sync_fast() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = heap_sync_fast_rule(std::env::var("MACBOX_HEAP_SYNC_FAST").ok().as_deref());
+        let on = heap_sync_fast_rule(std::env::var("PALMERA_HEAP_SYNC_FAST").ok().as_deref());
         if on {
             tracing::info!(
-                "MACBOX_HEAP_SYNC_FAST=1: heap syncs batch dirty pages, stage buffer views for CopyDescriptorsSimple, skip same-buffer retirements, and update census slots in place"
+                "PALMERA_HEAP_SYNC_FAST=1: heap syncs batch dirty pages, stage buffer views for CopyDescriptorsSimple, skip same-buffer retirements, and update census slots in place"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_HEAP_SYNC_FAST", a, |v| heap_sync_fast_rule(Some(v)))
+    crate::ab::flag("PALMERA_HEAP_SYNC_FAST", a, |v| heap_sync_fast_rule(Some(v)))
 }
 
 fn heap_sync_fast_rule(value: Option<&str>) -> bool {
@@ -1176,10 +1176,10 @@ fn heap_sync_fast_rule(value: Option<&str>) -> bool {
 /// Whether marked and snapshot copy-backs scan 8 bytes at a time, batch
 /// marked-page tracker and guard locks, and write back only coalesced changed
 /// byte spans (`crate::copy_back_spans`, `crate::shadow::copy_back_fast`).
-/// Worker splitting stays under `MACBOX_COPY_BACK_SPLIT`. Off unless
-/// `MACBOX_COPY_BACK_SPANS=1`.
+/// Worker splitting stays under `PALMERA_COPY_BACK_SPLIT`. Off unless
+/// `PALMERA_COPY_BACK_SPANS=1`.
 ///
-/// mac: `MACBOX_AB=MACBOX_COPY_BACK_SPANS` (`crate::ab`): read per copy-back
+/// mac: `PALMERA_AB=PALMERA_COPY_BACK_SPANS` (`crate::ab`): read per copy-back
 /// call, and both sides leave `Shadow` and page guards in the same state.
 pub(crate) fn copy_back_spans() -> bool {
     #[cfg(test)]
@@ -1188,18 +1188,18 @@ pub(crate) fn copy_back_spans() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = copy_back_spans_rule(std::env::var("MACBOX_COPY_BACK_SPANS").ok().as_deref());
+        let on = copy_back_spans_rule(std::env::var("PALMERA_COPY_BACK_SPANS").ok().as_deref());
         if on {
             tracing::info!(
-                "MACBOX_COPY_BACK_SPANS=1: marked and snapshot copy-backs word-scan pages, batch marked-page guard locks, and write back only changed byte spans"
+                "PALMERA_COPY_BACK_SPANS=1: marked and snapshot copy-backs word-scan pages, batch marked-page guard locks, and write back only changed byte spans"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_COPY_BACK_SPANS", a, |v| copy_back_spans_rule(Some(v)))
+    crate::ab::flag("PALMERA_COPY_BACK_SPANS", a, |v| copy_back_spans_rule(Some(v)))
 }
 
-/// `MACBOX_COPY_BACK_SPANS`'s rule: on only for `1`.
+/// `PALMERA_COPY_BACK_SPANS`'s rule: on only for `1`.
 fn copy_back_spans_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
@@ -1209,36 +1209,36 @@ fn copy_back_spans_rule(value: Option<&str>) -> bool {
 /// only the pending refreshes whose queued ranges reach its window, leaving
 /// the others queued until the submission's flush (`crate::host`,
 /// `Batch::title_copied`). Off: every title copy makes all pending
-/// refreshes first, as before. Only with `MACBOX_FLUSH_OVERLAPPING=1`, read
+/// refreshes first, as before. Only with `PALMERA_FLUSH_OVERLAPPING=1`, read
 /// once.
 ///
-/// mac: `MACBOX_AB=MACBOX_FLUSH_OVERLAPPING` (`crate::ab`): a submission's
+/// mac: `PALMERA_AB=PALMERA_FLUSH_OVERLAPPING` (`crate::ab`): a submission's
 /// batch takes the side once, when it is made.
 pub(crate) fn flush_overlapping() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = overlapping_rule(std::env::var("MACBOX_FLUSH_OVERLAPPING").ok().as_deref());
+        let on = overlapping_rule(std::env::var("PALMERA_FLUSH_OVERLAPPING").ok().as_deref());
         if on {
             tracing::info!(
-                "MACBOX_FLUSH_OVERLAPPING=1: a title copy makes only the pending refreshes it can change"
+                "PALMERA_FLUSH_OVERLAPPING=1: a title copy makes only the pending refreshes it can change"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_FLUSH_OVERLAPPING", a, |v| overlapping_rule(Some(v)))
+    crate::ab::flag("PALMERA_FLUSH_OVERLAPPING", a, |v| overlapping_rule(Some(v)))
 }
 
-/// `MACBOX_FLUSH_OVERLAPPING`'s rule: on only for `1`.
+/// `PALMERA_FLUSH_OVERLAPPING`'s rule: on only for `1`.
 fn overlapping_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
 
-/// `MACBOX_METAL_BC_CASTS`'s rule: on only for `1`.
+/// `PALMERA_METAL_BC_CASTS`'s rule: on only for `1`.
 fn bc_casts_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
 
-/// `MACBOX_WIDENED_IN_PLACE`'s rule: on only for `1`.
+/// `PALMERA_WIDENED_IN_PLACE`'s rule: on only for `1`.
 fn in_place_rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
@@ -1262,7 +1262,7 @@ pub(crate) enum PlacedAtOnce {
     /// not yet (the host textures the null rule spares: memory).
     All,
     /// `read`: as `keep`, and a slot a shader read through the heap in the
-    /// last `MACBOX_PLACED_READ_FRAMES` frames is made at once as with
+    /// last `PALMERA_PLACED_READ_FRAMES` frames is made at once as with
     /// `all` (`crate::placed_read`).
     Read,
 }
@@ -1280,7 +1280,7 @@ impl PlacedAtOnce {
     }
 }
 
-/// `MACBOX_PLACED_AT_ONCE`'s rule.
+/// `PALMERA_PLACED_AT_ONCE`'s rule.
 fn placed_rule(value: Option<&str>) -> PlacedAtOnce {
     match value.map(str::trim) {
         Some("1") => PlacedAtOnce::Made,
@@ -1291,9 +1291,9 @@ fn placed_rule(value: Option<&str>) -> PlacedAtOnce {
     }
 }
 
-/// `MACBOX_PLACED_AT_ONCE`, read once ([`PlacedAtOnce`]).
+/// `PALMERA_PLACED_AT_ONCE`, read once ([`PlacedAtOnce`]).
 ///
-/// mac: `MACBOX_AB=MACBOX_PLACED_AT_ONCE` (`crate::ab`): side B is off
+/// mac: `PALMERA_AB=PALMERA_PLACED_AT_ONCE` (`crate::ab`): side B is off
 /// where A is on, else `all`, or `=<value>`; read once a slot a heap sync
 /// makes. A slot made either way stays valid the other way: a view made at
 /// once stays until the slot is rewritten, a slot left null is made when a
@@ -1305,17 +1305,17 @@ pub(crate) fn placed_at_once() -> PlacedAtOnce {
     }
     static ON: OnceLock<PlacedAtOnce> = OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let mode = placed_rule(std::env::var("MACBOX_PLACED_AT_ONCE").ok().as_deref());
+        let mode = placed_rule(std::env::var("PALMERA_PLACED_AT_ONCE").ok().as_deref());
         match mode {
             PlacedAtOnce::Off => {}
             PlacedAtOnce::Made => tracing::info!(
-                "MACBOX_PLACED_AT_ONCE=1: heap slots rewritten with views of placed textures whose host texture is made are made at once, not left null until read"
+                "PALMERA_PLACED_AT_ONCE=1: heap slots rewritten with views of placed textures whose host texture is made are made at once, not left null until read"
             ),
             PlacedAtOnce::Keep => tracing::info!(
-                "MACBOX_PLACED_AT_ONCE=keep: as =1, and a slot that showed a view keeps it until a shader reads the slot, not null"
+                "PALMERA_PLACED_AT_ONCE=keep: as =1, and a slot that showed a view keeps it until a shader reads the slot, not null"
             ),
             PlacedAtOnce::All => tracing::info!(
-                "MACBOX_PLACED_AT_ONCE=all: every heap slot rewritten with a view of a placed texture is made at once, its texture made if need be"
+                "PALMERA_PLACED_AT_ONCE=all: every heap slot rewritten with a view of a placed texture is made at once, its texture made if need be"
             ),
             // Its line is `crate::placed_read`'s, with the window.
             PlacedAtOnce::Read => {}
@@ -1323,7 +1323,7 @@ pub(crate) fn placed_at_once() -> PlacedAtOnce {
         mode
     });
     crate::ab::value(
-        "MACBOX_PLACED_AT_ONCE",
+        "PALMERA_PLACED_AT_ONCE",
         a,
         |a| if a.made() { PlacedAtOnce::Off } else { PlacedAtOnce::All },
         |v| placed_rule(Some(v)),
@@ -1332,7 +1332,7 @@ pub(crate) fn placed_at_once() -> PlacedAtOnce {
 
 /// Which views a record names whole instead of through the view table
 /// (`crate::descriptor::inline`, after upstream's fork):
-/// `MACBOX_VIEW_INLINE=1`, constant buffer views; `all`, also views of
+/// `PALMERA_VIEW_INLINE=1`, constant buffer views; `all`, also views of
 /// placed memory. Unset or `0`: every view is a table entry, as before.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ViewInline {
@@ -1341,7 +1341,7 @@ pub(crate) enum ViewInline {
     All,
 }
 
-/// `MACBOX_VIEW_INLINE`'s rule.
+/// `PALMERA_VIEW_INLINE`'s rule.
 fn view_inline_rule(value: Option<&str>) -> ViewInline {
     match value.map(str::trim) {
         Some("1") => ViewInline::Constants,
@@ -1350,18 +1350,18 @@ fn view_inline_rule(value: Option<&str>) -> ViewInline {
     }
 }
 
-/// `MACBOX_VIEW_INLINE`, read once ([`ViewInline`]).
+/// `PALMERA_VIEW_INLINE`, read once ([`ViewInline`]).
 pub(crate) fn view_inline() -> ViewInline {
     static ON: OnceLock<ViewInline> = OnceLock::new();
     *ON.get_or_init(|| {
-        let mode = view_inline_rule(std::env::var("MACBOX_VIEW_INLINE").ok().as_deref());
+        let mode = view_inline_rule(std::env::var("PALMERA_VIEW_INLINE").ok().as_deref());
         match mode {
             ViewInline::Off => {}
             ViewInline::Constants => tracing::info!(
-                "MACBOX_VIEW_INLINE=1: constant buffer views are named whole in their records, not entries of the view table"
+                "PALMERA_VIEW_INLINE=1: constant buffer views are named whole in their records, not entries of the view table"
             ),
             ViewInline::All => tracing::info!(
-                "MACBOX_VIEW_INLINE=all: constant buffer views and views of placed memory are named whole in their records, not entries of the view table"
+                "PALMERA_VIEW_INLINE=all: constant buffer views and views of placed memory are named whole in their records, not entries of the view table"
             ),
         }
         mode
@@ -1432,7 +1432,7 @@ mod census_tests {
             [false, false, true, false, true]
         );
         // Read once; the tests never set it.
-        if std::env::var_os("MACBOX_PLACED_AT_ONCE").is_none() {
+        if std::env::var_os("PALMERA_PLACED_AT_ONCE").is_none() {
             assert_eq!(super::placed_at_once(), PlacedAtOnce::Off);
         }
     }
@@ -1440,7 +1440,7 @@ mod census_tests {
     #[test]
     fn the_census_batch_is_off_by_default() {
         // Read once; the tests never set it.
-        if std::env::var_os("MACBOX_CENSUS_BATCH").is_none() {
+        if std::env::var_os("PALMERA_CENSUS_BATCH").is_none() {
             assert!(!super::census_batch());
         }
     }
@@ -1470,13 +1470,13 @@ mod clamp_tests {
     }
 }
 
-/// mac: `MACBOX_AB` (`crate::ab`): side B of each switch read here. The
+/// mac: `PALMERA_AB` (`crate::ab`): side B of each switch read here. The
 /// tests set none of these switches, so side A is each one's default.
 #[cfg(test)]
 mod ab_tests {
     use super::*;
 
-    /// Runs `f` with `MACBOX_AB=<toggle>` on side `b` on this thread.
+    /// Runs `f` with `PALMERA_AB=<toggle>` on side `b` on this thread.
     fn with(toggle: &str, b: bool, f: impl FnOnce()) {
         crate::ab::force(Some(crate::ab::parse(toggle).unwrap()), b);
         f();
@@ -1489,86 +1489,86 @@ mod ab_tests {
 
     #[test]
     fn on_off_switches_read_the_opposite_or_the_value_on_side_b() {
-        if !unset(&["MACBOX_FLUSH_OVERLAPPING", "MACBOX_SNAPSHOT_SPANS", "MACBOX_HEAP_SYNC_FAST", "MACBOX_COPY_BACK_SPANS", "MACBOX_SYNC_EPOCH", "MACBOX_WIDENED_IN_PLACE"]) {
+        if !unset(&["PALMERA_FLUSH_OVERLAPPING", "PALMERA_SNAPSHOT_SPANS", "PALMERA_HEAP_SYNC_FAST", "PALMERA_COPY_BACK_SPANS", "PALMERA_SYNC_EPOCH", "PALMERA_WIDENED_IN_PLACE"]) {
             return;
         }
         assert!(!flush_overlapping() && !snapshot_spans() && !heap_sync_fast() && !copy_back_spans() && !sync_epoch(|| false) && !widened_in_place());
-        with("MACBOX_FLUSH_OVERLAPPING:10", true, || assert!(flush_overlapping()));
-        with("MACBOX_FLUSH_OVERLAPPING:10", false, || assert!(!flush_overlapping(), "side A: as set"));
-        with("MACBOX_FLUSH_OVERLAPPING=0:10", true, || assert!(!flush_overlapping(), "=0 on side B: off (A/A)"));
-        with("MACBOX_SNAPSHOT_SPANS:10", true, || {
+        with("PALMERA_FLUSH_OVERLAPPING:10", true, || assert!(flush_overlapping()));
+        with("PALMERA_FLUSH_OVERLAPPING:10", false, || assert!(!flush_overlapping(), "side A: as set"));
+        with("PALMERA_FLUSH_OVERLAPPING=0:10", true, || assert!(!flush_overlapping(), "=0 on side B: off (A/A)"));
+        with("PALMERA_SNAPSHOT_SPANS:10", true, || {
             assert!(snapshot_spans());
             assert!(!flush_overlapping(), "another switch keeps side A");
         });
-        with("MACBOX_HEAP_SYNC_FAST:10", true, || {
+        with("PALMERA_HEAP_SYNC_FAST:10", true, || {
             assert!(heap_sync_fast());
             assert!(!snapshot_spans(), "another switch keeps side A");
         });
-        with("MACBOX_COPY_BACK_SPANS:10", true, || {
+        with("PALMERA_COPY_BACK_SPANS:10", true, || {
             assert!(copy_back_spans());
             assert!(!snapshot_spans(), "another switch keeps side A");
         });
-        with("MACBOX_SYNC_EPOCH:10", true, || assert!(sync_epoch(|| false)));
+        with("PALMERA_SYNC_EPOCH:10", true, || assert!(sync_epoch(|| false)));
         // A list's side, not the side now.
-        with("MACBOX_WIDENED_IN_PLACE:10", false, || {
+        with("PALMERA_WIDENED_IN_PLACE:10", false, || {
             assert!(widened_in_place_at(true) && !widened_in_place_at(false));
         });
     }
 
     #[test]
     fn quick_sync_flips_only_its_views() {
-        if !unset(&["MACBOX_QUICK_SYNC"]) {
+        if !unset(&["PALMERA_QUICK_SYNC"]) {
             return;
         }
         let a = quick_sync(|| true);
-        with("MACBOX_QUICK_SYNC:10", true, || assert_eq!(quick_sync(|| true), [a[0], !a[1]]));
-        with("MACBOX_QUICK_SYNC=views:10", true, || assert_eq!(quick_sync(|| true), [a[0], true]));
-        with("MACBOX_QUICK_SYNC=0:10", true, || assert_eq!(quick_sync(|| true), [a[0], false]));
+        with("PALMERA_QUICK_SYNC:10", true, || assert_eq!(quick_sync(|| true), [a[0], !a[1]]));
+        with("PALMERA_QUICK_SYNC=views:10", true, || assert_eq!(quick_sync(|| true), [a[0], true]));
+        with("PALMERA_QUICK_SYNC=0:10", true, || assert_eq!(quick_sync(|| true), [a[0], false]));
     }
 
     #[test]
     fn placed_views_are_made_at_once_on_side_b_where_side_a_leaves_them() {
-        if !unset(&["MACBOX_PLACED_AT_ONCE"]) {
+        if !unset(&["PALMERA_PLACED_AT_ONCE"]) {
             return;
         }
         assert_eq!(placed_at_once(), PlacedAtOnce::Off);
-        with("MACBOX_PLACED_AT_ONCE:10", true, || assert_eq!(placed_at_once(), PlacedAtOnce::All));
-        with("MACBOX_PLACED_AT_ONCE=keep:10", true, || assert_eq!(placed_at_once(), PlacedAtOnce::Keep));
-        with("MACBOX_PLACED_AT_ONCE=read:10", true, || assert_eq!(placed_at_once(), PlacedAtOnce::Read));
+        with("PALMERA_PLACED_AT_ONCE:10", true, || assert_eq!(placed_at_once(), PlacedAtOnce::All));
+        with("PALMERA_PLACED_AT_ONCE=keep:10", true, || assert_eq!(placed_at_once(), PlacedAtOnce::Keep));
+        with("PALMERA_PLACED_AT_ONCE=read:10", true, || assert_eq!(placed_at_once(), PlacedAtOnce::Read));
     }
 
     #[test]
     fn clamps_flip_per_list_and_take_the_dispatch_clamps_along() {
-        if !unset(&["MACBOX_BATCH_CLAMPS", "MACBOX_DISPATCH_CLAMPS"]) {
+        if !unset(&["PALMERA_BATCH_CLAMPS", "PALMERA_DISPATCH_CLAMPS"]) {
             return;
         }
         assert_eq!(batch_clamps_at(false), [false, false]);
-        with("MACBOX_BATCH_CLAMPS:10", false, || {
+        with("PALMERA_BATCH_CLAMPS:10", false, || {
             assert_eq!(batch_clamps_at(true), [true, true], "a list on side B");
             assert_eq!(batch_clamps_at(false), [false, false], "a list on side A");
             assert!(!dispatch_clamps_at(true), "dispatch clamps not asked for: off on both sides");
         });
-        with("MACBOX_BATCH_CLAMPS=hoist:10", false, || assert_eq!(batch_clamps_at(true), [true, false]));
+        with("PALMERA_BATCH_CLAMPS=hoist:10", false, || assert_eq!(batch_clamps_at(true), [true, false]));
         // Dispatch clamps asked for on side B only hoist where side B hoists.
-        with("MACBOX_DISPATCH_CLAMPS:10", false, || {
+        with("PALMERA_DISPATCH_CLAMPS:10", false, || {
             assert!(!dispatch_clamps_at(true), "side A does not hoist the draws' clamps");
         });
     }
 
     #[test]
     fn the_copy_order_split_flips_per_list() {
-        if !unset(&["MACBOX_COPY_ORDER"]) || tests::FORCED_COPY_ORDER.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+        if !unset(&["PALMERA_COPY_ORDER"]) || tests::FORCED_COPY_ORDER.load(std::sync::atomic::Ordering::Relaxed) > 0 {
             return;
         }
         assert_eq!(copy_order_split_at(false), None);
-        with("MACBOX_COPY_ORDER:10", false, || {
+        with("PALMERA_COPY_ORDER:10", false, || {
             // (Another test may force the split on meanwhile: then both are.)
             if tests::FORCED_COPY_ORDER.load(std::sync::atomic::Ordering::Relaxed) == 0 {
                 assert_eq!(copy_order_split_at(true), Some(usize::MAX));
                 assert_eq!(copy_order_split_at(false), None);
             }
         });
-        with("MACBOX_COPY_ORDER=split:4096:10", false, || {
+        with("PALMERA_COPY_ORDER=split:4096:10", false, || {
             if tests::FORCED_COPY_ORDER.load(std::sync::atomic::Ordering::Relaxed) == 0 {
                 assert_eq!(copy_order_split_at(true), Some(4096));
             }
@@ -1584,7 +1584,7 @@ fn writers(value: Option<&str>, default: bool) -> [bool; 2] {
     }
 }
 
-/// `MACBOX_ASYNC_HEAP_SYNC`'s rule (`crate::descriptor::ahead`): off when
+/// `PALMERA_ASYNC_HEAP_SYNC`'s rule (`crate::descriptor::ahead`): off when
 /// unset, empty or `0`; else on, and the milliseconds between a round of
 /// the heap sync and the next while the GPU still runs: 8 for `1` (or
 /// anything that is no number), a larger number for itself.
@@ -1595,7 +1595,7 @@ pub(crate) fn heap_sync_pause(value: Option<&str>) -> Option<u64> {
     }
 }
 
-/// `MACBOX_HEAP_LOCKS`'s rule (`crate::descriptor::slots`): whether a host
+/// `PALMERA_HEAP_LOCKS`'s rule (`crate::descriptor::slots`): whether a host
 /// heap's slots get locks of their own, and whether lock waits and made
 /// slots are counted. Unset, empty or `0`: neither, as before; `count`:
 /// the one lock as before, counted; anything else: both.
@@ -1607,17 +1607,17 @@ pub(crate) fn heap_locks(value: Option<&str>) -> [bool; 2] {
     }
 }
 
-/// `MACBOX_HEAP_SYNC_THREADS`'s rule (`crate::descriptor::pool`): the
+/// `PALMERA_HEAP_SYNC_THREADS`'s rule (`crate::descriptor::pool`): the
 /// threads a heap sync makes a pass's changed slots on, its own among them;
 /// 1 is the syncing thread alone, as before. Unset, no number, 0 or 1: 1;
 /// a larger number: itself, `most` at most. Always 1 unless the heap's
-/// slots have locks of their own (`split`, `MACBOX_HEAP_LOCKS=1`).
+/// slots have locks of their own (`split`, `PALMERA_HEAP_LOCKS=1`).
 pub(crate) fn heap_sync_threads(value: Option<&str>, split: bool, most: usize) -> usize {
     let asked = value.and_then(|v| v.trim().parse::<usize>().ok()).unwrap_or(1);
     if split { asked.clamp(1, most.max(1)) } else { 1 }
 }
 
-/// mac: what `MACBOX_ALIAS_PHYSICAL` asks of the title's physical pages
+/// mac: what `PALMERA_ALIAS_PHYSICAL` asks of the title's physical pages
 ///.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AliasPhysical {
@@ -1750,26 +1750,26 @@ impl AliasPhysical {
     /// The switch as written.
     pub(crate) fn name(self) -> &'static str {
         match self {
-            AliasPhysical::Off => "MACBOX_ALIAS_PHYSICAL unset",
-            AliasPhysical::Count => "MACBOX_ALIAS_PHYSICAL=count",
-            AliasPhysical::Cpu => "MACBOX_ALIAS_PHYSICAL=cpu",
-            AliasPhysical::Gpu => "MACBOX_ALIAS_PHYSICAL=gpu",
-            AliasPhysical::GpuTiles => "MACBOX_ALIAS_PHYSICAL=gpu-tiles",
-            AliasPhysical::GpuSingle => "MACBOX_ALIAS_PHYSICAL=gpu-single",
-            AliasPhysical::Verify => "MACBOX_ALIAS_PHYSICAL=verify",
-            AliasPhysical::VerifyTiles => "MACBOX_ALIAS_PHYSICAL=verify-tiles",
-            AliasPhysical::GpuSections => "MACBOX_ALIAS_PHYSICAL=gpu-sections",
-            AliasPhysical::VerifySections => "MACBOX_ALIAS_PHYSICAL=verify-sections",
-            AliasPhysical::GpuRangesOld => "MACBOX_ALIAS_PHYSICAL=gpu-ranges-old",
-            AliasPhysical::VerifyRangesOld => "MACBOX_ALIAS_PHYSICAL=verify-ranges-old",
+            AliasPhysical::Off => "PALMERA_ALIAS_PHYSICAL unset",
+            AliasPhysical::Count => "PALMERA_ALIAS_PHYSICAL=count",
+            AliasPhysical::Cpu => "PALMERA_ALIAS_PHYSICAL=cpu",
+            AliasPhysical::Gpu => "PALMERA_ALIAS_PHYSICAL=gpu",
+            AliasPhysical::GpuTiles => "PALMERA_ALIAS_PHYSICAL=gpu-tiles",
+            AliasPhysical::GpuSingle => "PALMERA_ALIAS_PHYSICAL=gpu-single",
+            AliasPhysical::Verify => "PALMERA_ALIAS_PHYSICAL=verify",
+            AliasPhysical::VerifyTiles => "PALMERA_ALIAS_PHYSICAL=verify-tiles",
+            AliasPhysical::GpuSections => "PALMERA_ALIAS_PHYSICAL=gpu-sections",
+            AliasPhysical::VerifySections => "PALMERA_ALIAS_PHYSICAL=verify-sections",
+            AliasPhysical::GpuRangesOld => "PALMERA_ALIAS_PHYSICAL=gpu-ranges-old",
+            AliasPhysical::VerifyRangesOld => "PALMERA_ALIAS_PHYSICAL=verify-ranges-old",
         }
     }
 }
 
-/// mac: `MACBOX_WITHHELD_COPIES` (`internal notes`, "Withheld
+/// mac: `PALMERA_WITHHELD_COPIES` (`internal notes`, "Withheld
 /// writes"): which ranges written by programs using title memory stop being
-/// written through an alias (`MACBOX_ALIAS_BUFFERS`) or a view
-/// (`MACBOX_ALIAS_PHYSICAL=gpu`) and get a host copy instead.
+/// written through an alias (`PALMERA_ALIAS_BUFFERS`) or a view
+/// (`PALMERA_ALIAS_PHYSICAL=gpu`) and get a host copy instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum WithheldCopies {
     /// Unset, empty or `0`: none, as before (withheld writes through an
@@ -1788,11 +1788,11 @@ pub(crate) enum WithheldCopies {
 pub(crate) fn withheld_copies() -> WithheldCopies {
     static RULE: OnceLock<WithheldCopies> = OnceLock::new();
     *RULE.get_or_init(|| {
-        let value = std::env::var("MACBOX_WITHHELD_COPIES").ok();
+        let value = std::env::var("PALMERA_WITHHELD_COPIES").ok();
         let rule = withheld_copies_rule(value.as_deref());
         if rule != WithheldCopies::Off {
             tracing::info!(
-                "MACBOX_WITHHELD_COPIES={}: {} gets a host copy, never an alias or a view, so that what \
+                "PALMERA_WITHHELD_COPIES={}: {} gets a host copy, never an alias or a view, so that what \
                  programs using title memory write while it is withheld stays out of title memory; frame line \
                  'withheld writes'",
                 value.as_deref().unwrap_or_default().trim(),
@@ -1820,18 +1820,18 @@ fn withheld_copies_rule(value: Option<&str>) -> WithheldCopies {
 pub(crate) fn alias_physical() -> AliasPhysical {
     static RULE: OnceLock<AliasPhysical> = OnceLock::new();
     *RULE.get_or_init(|| {
-        let value = std::env::var("MACBOX_ALIAS_PHYSICAL").ok();
+        let value = std::env::var("PALMERA_ALIAS_PHYSICAL").ok();
         let (rule, known) = alias_physical_rule(value.as_deref());
         if !known {
             tracing::warn!(
-                "MACBOX_ALIAS_PHYSICAL={}: not one of count, cpu, gpu, gpu-tiles, gpu-single, gpu-sections, gpu-ranges-old, \
+                "PALMERA_ALIAS_PHYSICAL={}: not one of count, cpu, gpu, gpu-tiles, gpu-single, gpu-sections, gpu-ranges-old, \
                  verify, verify-tiles, verify-sections and verify-ranges-old; stage 2's counts alone",
                 value.as_deref().unwrap_or_default()
             );
         }
         if rule != AliasPhysical::Off {
             tracing::info!(
-                "MACBOX_ALIAS_PHYSICAL: stage 2's counts of the title's physical pages, in the physical pages line"
+                "PALMERA_ALIAS_PHYSICAL: stage 2's counts of the title's physical pages, in the physical pages line"
             );
         }
         rule
@@ -1866,7 +1866,7 @@ fn setting(value: Option<&str>, default: bool) -> bool {
     }
 }
 
-/// mac: why `MACBOX_AB` (`crate::ab`) cannot flip switch `name` in this
+/// mac: why `PALMERA_AB` (`crate::ab`) cannot flip switch `name` in this
 /// run (side B's `value`, if given), asked at the first present: a side
 /// the switch's own rules refuse would measure nothing, or a picture the
 /// line never runs with.
@@ -1874,17 +1874,17 @@ fn setting(value: Option<&str>, default: bool) -> bool {
 pub(crate) fn ab_blocked(name: &str, value: Option<&str>) -> Option<String> {
     let _ = value;
     match name {
-        "MACBOX_SYNC_EPOCH" if crate::host::unwaited::flights::on() => {
-            Some("MACBOX_SYNC_EPOCH does nothing with MACBOX_FLIGHTS=1".to_owned())
+        "PALMERA_SYNC_EPOCH" if crate::host::unwaited::flights::on() => {
+            Some("PALMERA_SYNC_EPOCH does nothing with PALMERA_FLIGHTS=1".to_owned())
         }
-        "MACBOX_DISPATCH_CLAMPS" if !batch_clamps()[0] => {
-            Some("MACBOX_DISPATCH_CLAMPS does nothing without MACBOX_BATCH_CLAMPS=1 or hoist".to_owned())
+        "PALMERA_DISPATCH_CLAMPS" if !batch_clamps()[0] => {
+            Some("PALMERA_DISPATCH_CLAMPS does nothing without PALMERA_BATCH_CLAMPS=1 or hoist".to_owned())
         }
         // `crate::alias` turns the aliasing on only with the split: off on
         // side B, commands before a title copy into aliased memory would
         // read its new bytes.
-        "MACBOX_COPY_ORDER" if crate::alias::enabled() && copy_order_split_at(true).is_none() => Some(
-            "MACBOX_ALIAS_BUFFERS is on, which needs MACBOX_COPY_ORDER=split on both sides \
+        "PALMERA_COPY_ORDER" if crate::alias::enabled() && copy_order_split_at(true).is_none() => Some(
+            "PALMERA_ALIAS_BUFFERS is on, which needs PALMERA_COPY_ORDER=split on both sides \
              (side B may be =split:<bytes>)"
                 .to_owned(),
         ),
@@ -2043,7 +2043,7 @@ pub(crate) mod tests {
     }
 
     /// While it lives, `snapshot_spans` is on for snapshots this thread
-    /// starts, as with `MACBOX_SNAPSHOT_SPANS=1` (other threads' tests keep
+    /// starts, as with `PALMERA_SNAPSHOT_SPANS=1` (other threads' tests keep
     /// the default form).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) struct SpansHere;
@@ -2111,7 +2111,7 @@ pub(crate) mod tests {
 
     /// While it lives, `placed_at_once` is `mode` on this thread: for tests
     /// that assert what a heap sync does with a placed view under one rule,
-    /// so that `MACBOX_PLACED_AT_ONCE` set for the suite (or `=read`'s
+    /// so that `PALMERA_PLACED_AT_ONCE` set for the suite (or `=read`'s
     /// history, one per process, filled by other tests) does not change it.
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) struct PlacedHere(Option<super::PlacedAtOnce>);
@@ -2193,7 +2193,7 @@ pub(crate) mod tests {
     pub(crate) static FORCED_COPY_ORDER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
     /// While it lives, `copy_order_split` is on for the process, as with
-    /// `MACBOX_COPY_ORDER=split` (other tests then only note what their
+    /// `PALMERA_COPY_ORDER=split` (other tests then only note what their
     /// lists read).
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) struct ForcedCopyOrder;

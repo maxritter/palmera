@@ -592,7 +592,7 @@ mod tests {
             names.of("[compute 1111111111111111]"),
             "[compute 1111111111111111]"
         );
-        assert_eq!(names.of("macbox: clamp"), "macbox: clamp");
+        assert_eq!(names.of("palmera: clamp"), "palmera: clamp");
         assert_eq!(Names::default().of("[mesh 0123456789abcdef]"), "[mesh 0123456789abcdef]");
     }
 }

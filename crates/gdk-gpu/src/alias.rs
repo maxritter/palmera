@@ -1,7 +1,7 @@
 //! Zero-copy title buffers on Apple Silicon through D3DMetal (`mach_vm_remap`
 //! aliasing, issue).
 //!
-//! D3DMetal refuses `OpenExistingHeapFromAddress*`, so MacBox normally keeps
+//! D3DMetal refuses `OpenExistingHeapFromAddress*`, so Palmera normally keeps
 //! host copies of title buffers (`crate::shadow`) and copies pages back and
 //! forth. On Apple Silicon (unified memory), D3DMetal's own mapped write-back
 //! L0 buffers are backed by the same physical RAM. Under Wine + Rosetta 2, raw
@@ -9,7 +9,7 @@
 //! `VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE`) point the title's `VirtualAlloc`
 //! virtual address range directly at the D3DMetal buffer's physical pages.
 //!
-//! On by default on Rosetta + D3DMetal (never WARP); `MACBOX_ALIAS_BUFFERS=0`
+//! On by default on Rosetta + D3DMetal (never WARP); `PALMERA_ALIAS_BUFFERS=0`
 //! keeps the host copies. The probe at start-up ([`supported`]) still falls
 //! back to the copies where the remap does not work. (mac: unset is off on
 //! this line, [`UNSET_HERE`].)
@@ -20,7 +20,7 @@
 //! marked; a commit that brings back memory the title released or
 //! decommitted through the host puts its aliases right
 //! (`crate::alias_plan`); and the frame line counts both paths
-//! ([`frame_line`]); it needs `MACBOX_COPY_ORDER=split`.
+//! ([`frame_line`]); it needs `PALMERA_COPY_ORDER=split`.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -268,24 +268,24 @@ mod mach {
     }
 }
 
-/// `asked`: `Some(on)` when `MACBOX_ALIAS_BUFFERS` is set (`0` is off, any
+/// `asked`: `Some(on)` when `PALMERA_ALIAS_BUFFERS` is set (`0` is off, any
 /// other value on), `None` when it is not: then on.
 fn decide_enabled(asked: Option<bool>, rosetta: bool, warp: bool) -> bool {
     asked.unwrap_or(true) && rosetta && !warp
 }
 
-/// mac: what an unset `MACBOX_ALIAS_BUFFERS` asks for on this line: off.
+/// mac: what an unset `PALMERA_ALIAS_BUFFERS` asks for on this line: off.
 /// macOS port has it on (, [`decide_enabled`]). Here the line runs
 /// with fault tracking and its copy-order split, which the aliasing as
 /// merged does not follow (a title copy lands in aliased memory before the
 /// commands recorded ahead of it have run; an alias the title freed through
 /// the host stays registered): the adaptation is prepared apart (branch
 /// `prep24/zero-copy`) and the default waits for it and for an A/B run.
-/// `MACBOX_ALIAS_BUFFERS=1` turns the aliasing on as the Mac port has it.
+/// `PALMERA_ALIAS_BUFFERS=1` turns the aliasing on as the Mac port has it.
 const UNSET_HERE: bool = false;
 
 /// Whether title buffers are aliased on this host: Rosetta + D3DMetal, with
-/// `MACBOX_ALIAS_BUFFERS=1` (mac: unset is off here, [`UNSET_HERE`]), and
+/// `PALMERA_ALIAS_BUFFERS=1` (mac: unset is off here, [`UNSET_HERE`]), and
 /// the copy-order split on (mac). Asked first by the title's first
 /// `XMemVirtualAlloc`, which prints the switch's one line.
 pub fn enabled() -> bool {
@@ -296,28 +296,28 @@ pub fn enabled() -> bool {
         if crate::metal::on() {
             return false;
         }
-        let asked = std::env::var_os("MACBOX_ALIAS_BUFFERS")
-            .map(|_| crate::switch::on("MACBOX_ALIAS_BUFFERS"))
+        let asked = std::env::var_os("PALMERA_ALIAS_BUFFERS")
+            .map(|_| crate::switch::on("PALMERA_ALIAS_BUFFERS"))
             .or(Some(UNSET_HERE));
         let wanted = asked == Some(true);
-        let warp = cfg!(feature = "diagnostics") && crate::switch::on("MACBOX_D3D12_WARP");
+        let warp = cfg!(feature = "diagnostics") && crate::switch::on("PALMERA_D3D12_WARP");
         let rosetta = crate::watch::rosetta();
         // Title copies are made on the CPU while their submission is
         // prepared. Into aliased memory, every command of that submission
         // reads their bytes, also the commands before them, unless the
-        // copy-order split (`MACBOX_COPY_ORDER=split`) has run those first.
+        // copy-order split (`PALMERA_COPY_ORDER=split`) has run those first.
         let split = crate::mac_switches::copy_order_split();
         // With flights the next submission is prepared while the one left
         // on the GPU still writes: its texture uploads can read aliased
         // memory those shaders are writing, which host copies only see when
         // the copy-back lands (`crate::host::unwaited::flights`). mac:
-        // unless `MACBOX_FLIGHTS_WITH=alias` checks the uploads against
+        // unless `PALMERA_FLIGHTS_WITH=alias` checks the uploads against
         // what that one may write first (`Host::beside_texture_reads`).
         let flights = crate::host::unwaited::flights::on() && !crate::host::unwaited::flights::with_alias();
         let on = decide_enabled(asked, rosetta, warp) && split.is_some() && !flights;
         if on {
             tracing::info!(
-                "MACBOX_ALIAS_BUFFERS: read-write title memory committed in 64 KiB pages shares its pages with host \
+                "PALMERA_ALIAS_BUFFERS: read-write title memory committed in 64 KiB pages shares its pages with host \
                  buffers (mach_vm_remap): title buffers there are neither copied nor copied \
                  back; shaders' writes there mark the other trackers without opening guards (fault tracking {}); \
                  writes the runtime withholds land in title memory there all the same; counters at the end of the \
@@ -326,23 +326,23 @@ pub fn enabled() -> bool {
             );
             if split != Some(usize::MAX) {
                 tracing::warn!(
-                    "MACBOX_ALIAS_BUFFERS with MACBOX_COPY_ORDER=split:<bytes>: a title copy into aliased memory that \
+                    "PALMERA_ALIAS_BUFFERS with PALMERA_COPY_ORDER=split:<bytes>: a title copy into aliased memory that \
                      earlier commands read through a longer range is not cut, and those commands read its new bytes"
                 );
             }
         } else if wanted {
             tracing::warn!(
-                "MACBOX_ALIAS_BUFFERS refused: {}; title buffers keep their host copies",
+                "PALMERA_ALIAS_BUFFERS refused: {}; title buffers keep their host copies",
                 if !rosetta {
                     "not under Rosetta"
                 } else if warp {
                     "WARP draws in software, its buffers are not the GPU's memory"
                 } else if flights {
-                    "MACBOX_FLIGHTS is on: the next submission is prepared while the one on the GPU still writes \
+                    "PALMERA_FLIGHTS is on: the next submission is prepared while the one on the GPU still writes \
                      aliased memory, and its texture uploads could read those writes half done \
-                     (MACBOX_FLIGHTS_WITH=alias checks them)"
+                     (PALMERA_FLIGHTS_WITH=alias checks them)"
                 } else {
-                    "MACBOX_COPY_ORDER is not split: without its cuts every command of a submission would read the \
+                    "PALMERA_COPY_ORDER is not split: without its cuts every command of a submission would read the \
                      bytes of the submission's last title copy into aliased memory, also the commands before the copy"
                 }
             );
@@ -423,7 +423,7 @@ pub(crate) fn noted(bytes: usize, pages: usize, withheld: bool) {
 /// `CopyMemoryToMemoryX`) of `len` bytes into `dst`, made on the CPU while
 /// its submission is prepared (`crate::host`, `Step::Copy`): counted where it
 /// lands in aliased memory, and `cut` where it opens a host list the
-/// copy-order split cut (`MACBOX_COPY_ORDER=split`). Such a copy is made
+/// copy-order split cut (`PALMERA_COPY_ORDER=split`). Such a copy is made
 /// only once the part before it has run on the GPU, so the commands before
 /// it read the old bytes in aliased memory as in a host copy. A copy the
 /// split did not cut changes what every command of its submission reads,
@@ -472,7 +472,7 @@ pub(crate) fn frame_line(frames: f64) -> String {
          {copies_cut:.0} of them after a copy-order cut; {mended:.1} commits mended; aliased now {now} regions \
          {:.0} MB ({made} made, {failed} refused, {stale} stale dropped, {again} runs pointed back); withheld \
          writes: {:.1} MB kept out of title memory, {:.1} MB landed anyway ({landed_ranges:.1} ranges); carved {carved} \
-         ranges ({:.1} MB, MACBOX_WITHHELD_COPIES {})",
+         ranges ({:.1} MB, PALMERA_WITHHELD_COPIES {})",
         asked / 1e6,
         copied / 1e6,
         written / 1e6,
@@ -542,7 +542,7 @@ pub fn committed(at: usize, len: usize, fresh: bool, eligible: bool, before: Opt
                 len,
                 stale = plan.stale.len(),
                 again = plan.again.len(),
-                "MACBOX_ALIAS_BUFFERS: the title released or decommitted aliased memory through the host and committed \
+                "PALMERA_ALIAS_BUFFERS: the title released or decommitted aliased memory through the host and committed \
                  it again; its aliases were put right (counted in the frame line, logged once)"
             );
         });
@@ -602,7 +602,7 @@ static LOCK: Mutex<()> = Mutex::new(());
 fn supported() -> Option<bool> {
     static PROBE: OnceLock<Option<bool>> = OnceLock::new();
     *PROBE.get_or_init(|| {
-        let warp = cfg!(feature = "diagnostics") && crate::switch::on("MACBOX_D3D12_WARP");
+        let warp = cfg!(feature = "diagnostics") && crate::switch::on("PALMERA_D3D12_WARP");
         if !crate::watch::rosetta() || warp || mach::task_self() == 0 {
             return None;
         }
@@ -669,7 +669,7 @@ fn supported() -> Option<bool> {
 /// CPU-visible backing for XMem physical pages. The placed buffer keeps a
 /// CPU mapping of the heap from which reserved resources can take tiles.
 ///
-/// mac: in every build, with `MACBOX_ALIAS_PHYSICAL=cpu` ([`physical_heap`]).
+/// mac: in every build, with `PALMERA_ALIAS_PHYSICAL=cpu` ([`physical_heap`]).
 pub struct PhysicalHeap {
     backing: ID3D12Resource,
     // A placed buffer must keep its heap alive.
@@ -679,7 +679,7 @@ pub struct PhysicalHeap {
     /// mac: made by [`physical_heap`], so counted in stage 2's line until
     /// dropped (the probes make their own).
     counted: bool,
-    /// mac: with `MACBOX_ALIAS_PHYSICAL=gpu`, its number among the heaps the
+    /// mac: with `PALMERA_ALIAS_PHYSICAL=gpu`, its number among the heaps the
     /// reservations' pieces are tiled from (`crate::alias_physical`); its
     /// last tile, past the section's pages, is then the sink.
     id: Option<u32>,
@@ -745,7 +745,7 @@ impl PhysicalHeap {
     }
 
     /// mac: its number among the heaps the reservations' pieces are tiled
-    /// from (`MACBOX_ALIAS_PHYSICAL=gpu`), if it is one.
+    /// from (`PALMERA_ALIAS_PHYSICAL=gpu`), if it is one.
     pub fn id(&self) -> Option<u32> {
         self.id
     }
@@ -797,8 +797,8 @@ impl Drop for PhysicalHeap {
 }
 
 /// mac: whether the title's physical sections get heaps
-/// (`MACBOX_ALIAS_PHYSICAL=cpu`, `gpu` or `gpu-single`, or macOS port's diagnostics trial
-/// `MACBOX_PHYSICAL_TILES=1`), asked once, at the title's first physical
+/// (`PALMERA_ALIAS_PHYSICAL=cpu`, `gpu` or `gpu-single`, or macOS port's diagnostics trial
+/// `PALMERA_PHYSICAL_TILES=1`), asked once, at the title's first physical
 /// allocation. The switch needs the aliasing on ([`enabled`]: Rosetta, the
 /// copy-order split, no flights; `internal notes`). Both need
 /// the remap probe ([`supported`]), which makes the host device if nothing
@@ -808,14 +808,14 @@ pub(crate) fn physical_on() -> bool {
     *ON.get_or_init(|| {
         let mode = crate::mac_switches::alias_physical();
         let asked = mode.heaps();
-        let trial = cfg!(feature = "diagnostics") && crate::switch::on("MACBOX_PHYSICAL_TILES");
+        let trial = cfg!(feature = "diagnostics") && crate::switch::on("PALMERA_PHYSICAL_TILES");
         if !asked && !trial {
             return false;
         }
-        let name = if asked { mode.name() } else { "MACBOX_PHYSICAL_TILES=1" };
+        let name = if asked { mode.name() } else { "PALMERA_PHYSICAL_TILES=1" };
         let refused = if asked && !enabled() {
             Some(
-                "it needs MACBOX_ALIAS_BUFFERS on (Rosetta, MACBOX_COPY_ORDER=split, no MACBOX_FLIGHTS), which is off \
+                "it needs PALMERA_ALIAS_BUFFERS on (Rosetta, PALMERA_COPY_ORDER=split, no PALMERA_FLIGHTS), which is off \
                  or refused",
             )
         } else if supported().is_none() {
@@ -843,7 +843,7 @@ pub(crate) fn physical_on() -> bool {
     })
 }
 
-/// CPU-visible Metal backing for XMem physical pages (`MACBOX_GPU=metal`):
+/// CPU-visible Metal backing for XMem physical pages (`PALMERA_GPU=metal`):
 /// one shared `MTLBuffer` per physical section, with mapped title views
 /// remapped directly onto it via `mach_vm_remap` instead of wrapping each
 /// 64 KiB view separately.
@@ -969,7 +969,7 @@ pub fn physical_heap(len: usize) -> Option<PhysicalHeap> {
                 cpu = format_args!("{:#x}", heap.cpu_address()),
                 sections,
                 total_mb = bytes >> 20,
-                "MACBOX_ALIAS_PHYSICAL: a physical section of mb MiB is backed by a CPU-visible D3D12 heap at cpu, \
+                "PALMERA_ALIAS_PHYSICAL: a physical section of mb MiB is backed by a CPU-visible D3D12 heap at cpu, \
                  made in ms; sections and total_mb: all heap-backed sections now"
             );
             Some(heap)
@@ -980,7 +980,7 @@ pub fn physical_heap(len: usize) -> Option<PhysicalHeap> {
                 len,
                 mb = len >> 20,
                 %error,
-                "MACBOX_ALIAS_PHYSICAL: no CPU-visible heap that large; this section stays a pagefile section"
+                "PALMERA_ALIAS_PHYSICAL: no CPU-visible heap that large; this section stays a pagefile section"
             );
             None
         }

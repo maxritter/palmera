@@ -1,4 +1,4 @@
-//! mac: `MACBOX_WHOLE_CHANGED=1` (off by default): of the title memory
+//! mac: `PALMERA_WHOLE_CHANGED=1` (off by default): of the title memory
 //! our copies take whole at each refresh because it is not tracked (views
 //! of physical pages above all, `crate::shadow`), how much changed since
 //! the copy last took it, in 4 KiB and 64 KiB blocks. Logged with the
@@ -14,10 +14,10 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_WHOLE_CHANGED");
+        let on = crate::switch::on("PALMERA_WHOLE_CHANGED");
         if on {
             tracing::info!(
-                "MACBOX_WHOLE_CHANGED=1: how much of the memory copied whole changed since its last copy is counted (whole copies lines)"
+                "PALMERA_WHOLE_CHANGED=1: how much of the memory copied whole changed since its last copy is counted (whole copies lines)"
             );
         }
         on

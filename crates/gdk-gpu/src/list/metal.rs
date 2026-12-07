@@ -1,4 +1,4 @@
-//! mac: the title's command lists recorded for Metal (`MACBOX_GPU=metal`).
+//! mac: the title's command lists recorded for Metal (`PALMERA_GPU=metal`).
 //!
 //! A list gets its own method table here ([`table`]): the same slots as
 //! [`super::list_table`], the commands recorded into plain command streams
@@ -176,7 +176,7 @@ pub(crate) struct Segment {
     buffer_uploads: Vec<BufferUpload>,
     /// Unwrapped texture-to-buffer staging downloads copied back on completion.
     buffer_downloads: Vec<BufferDownload>,
-    /// `MACBOX_TEXTURE_BACK` GPU->CPU texture copy-backs tiled into title memory on completion.
+    /// `PALMERA_TEXTURE_BACK` GPU->CPU texture copy-backs tiled into title memory on completion.
     pub(crate) texbacks: Vec<Arc<crate::texback::MetalBack>>,
     /// Title memory ranges written directly on the GPU (`copy_memory`, `t2b`),
     /// notified to `crate::watch` once the segment finishes.
@@ -351,7 +351,7 @@ pub(crate) struct Recording {
     twin_uses: std::collections::HashMap<usize, TwinUse>,
     /// Depth/stencil table descriptors discovered in `arguments` for the current call.
     pending_twin_uses: Vec<(Arc<MetalTexture>, bool)>,
-    /// `MACBOX_TEXTURE_BACK` textures written in the current segment, downloaded on segment close.
+    /// `PALMERA_TEXTURE_BACK` textures written in the current segment, downloaded on segment close.
     texback_targets: Vec<crate::texback::MetalTarget>,
     /// Deferred full-target RTV/DSV clears merged into the next matching render pass.
     pending_clears: Vec<PendingClear>,
@@ -376,13 +376,13 @@ pub(crate) struct Recording {
     cache_unmap_epoch: u64,
     cache_grow_epoch: u64,
     caches: Option<Box<RecordingCaches>>,
-    /// Per-resource compute barrier wave planner (`MACBOX_METAL_WAVE_PLAN`, on by default).
+    /// Per-resource compute barrier wave planner (`PALMERA_METAL_WAVE_PLAN`, on by default).
     wave: ComputeWave,
 }
 
 fn wave_plan_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_METAL_WAVE_PLAN").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_METAL_WAVE_PLAN").is_none_or(|v| v != "0"))
 }
 
 const WAVE_BUF_CAP: usize = 128;
@@ -4668,7 +4668,7 @@ mod tests {
     fn texture_copies_run_on_the_gpu_between_textures_and_title_memory() {
         let name = "texture_copies_run_on_the_gpu_between_textures_and_title_memory";
         let Some(m) = crate::metal::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         const RGBA8_UNORM: u32 = 28;
@@ -4713,7 +4713,7 @@ mod tests {
         }
     }
 
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     const ROOT_VIEW: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-root-view.dxil"));
 
     /// Root views a shader reads through the heap: the user data the
@@ -4722,14 +4722,14 @@ mod tests {
     /// offsets there), given to root-view-test.hlsl, which reads 64 dwords
     /// through one and writes them plus one through the other. A root
     /// address no wrap holds reads 0.
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     #[test]
     fn root_views_read_through_the_heap_find_their_wraps() {
         use gdk_shader::emit::root::{Param, ParamKind, RootLayout, with_root_signature};
         use gdk_shader::emit::{ROOT_SRV_VIEW, ROOT_UAV_VIEW, ROOT_VIEW_OFFSET};
         let name = "root_views_read_through_the_heap_find_their_wraps";
         let Some(m) = crate::metal::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         let layout = RootLayout {
@@ -4740,7 +4740,7 @@ mod tests {
         let container = with_root_signature(ROOT_VIEW, &layout.serialize()).expect("container");
         let pipeline = match m.compute_pipeline(&container) {
             Ok(p) => p,
-            Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            Err(e) if e.contains("PALMERA_MSC_LIB") => {
                 println!("SKIPPED {name}: {e}");
                 return;
             }
@@ -4795,7 +4795,7 @@ mod tests {
     fn depth_twin_sync_and_clear_uav_work_on_metal() {
         let name = "depth_twin_sync_and_clear_uav_work_on_metal";
         let Some(m) = crate::metal::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         let test_depth = |dxgi: u32, check_stencil: bool| {

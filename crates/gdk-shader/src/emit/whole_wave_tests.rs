@@ -369,7 +369,7 @@ fn whole_wave_code_whose_vgpr_is_read_after_stays_as_it_was() {
 
 /// Without the switch the LDS behind the early-out is refused (no block
 /// every lane runs holds a place for a barrier), or with
-/// `MACBOX_HALVES_SHARED_LDS` raced. With it the walk opens the early-out
+/// `PALMERA_HALVES_SHARED_LDS` raced. With it the walk opens the early-out
 /// and the program translates with group barriers, raced or not asked:
 /// the same bytes, and other than the raced ones.
 #[test]
@@ -384,7 +384,7 @@ fn lds_behind_an_early_out_is_walked_and_ordered() {
     assert_ne!(on.dxil, raced.dxil);
 }
 
-/// With the LDS part left out (`MACBOX_HALVES_WHOLE_WAVE_LDS` not naming
+/// With the LDS part left out (`PALMERA_HALVES_WHOLE_WAVE_LDS` not naming
 /// the program) the LDS behind the early-out is as without the switch:
 /// refused, or raced with the same bytes.
 #[test]

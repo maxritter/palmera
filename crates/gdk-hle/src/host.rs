@@ -75,7 +75,7 @@ impl HostPolicy {
             return None;
         }
         let address = imp::resolve(dll, symbol)?;
-        // macOS port: with `MACBOX_HEAP_REPORTS` the title's memcpy and
+        // macOS port: with `PALMERA_HEAP_REPORTS` the title's memcpy and
         // memmove tell of the view records they copy into its view heap
         // (`gdk_gpu::heap_reports`); the host's own without it.
         #[cfg(windows)]
@@ -160,7 +160,7 @@ mod imp {
             CreateThread, INFINITE, Sleep, WaitForSingleObject,
         };
 
-        const CHILD: &str = "MACBOX_HOST_LOCK_CHILD";
+        const CHILD: &str = "PALMERA_HOST_LOCK_CHILD";
         static ARMED: AtomicBool = AtomicBool::new(false);
         static IN_ATTACH: AtomicBool = AtomicBool::new(false);
         static STARTED: AtomicBool = AtomicBool::new(false);

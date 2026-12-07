@@ -18,7 +18,7 @@ impl Drop for ScratchDir {
 fn census_reports_unreadable_files_and_continues_scanning() {
     let timestamp = SystemTime::now().duration_since(UNIX_EPOCH).unwrap();
     let path = std::env::temp_dir().join(format!(
-        "macbox-census-unreadable-{}-{}",
+        "palmera-census-unreadable-{}-{}",
         std::process::id(),
         timestamp.as_nanos()
     ));

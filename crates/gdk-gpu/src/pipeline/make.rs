@@ -31,7 +31,7 @@ enum Priority {
     Now = 0,
     /// Known gameplay pipeline (`early-pipelines.txt`) or active prewarm kind.
     Early = 1,
-    /// Remaining created pipelines queued in background (`MACBOX_PREWARM=all`).
+    /// Remaining created pipelines queued in background (`PALMERA_PREWARM=all`).
     Background = 2,
 }
 
@@ -43,17 +43,17 @@ impl Priority {
     }
 }
 
-/// Pre-launch / background precompilation policy (`MACBOX_PREWARM`, with
-/// legacy `MACBOX_PREWARM_ALL=1` support).
+/// Pre-launch / background precompilation policy (`PALMERA_PREWARM`, with
+/// legacy `PALMERA_PREWARM_ALL=1` support).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PrewarmMode {
     /// Normal play / warm refresh: prewarm only `early-pipelines.txt` in Tier 1.
     Early,
-    /// Fast cold/warm prewarm (`MACBOX_PREWARM=fast` or `active`): prewarm
+    /// Fast cold/warm prewarm (`PALMERA_PREWARM=fast` or `active`): prewarm
     /// `early-pipelines.txt` plus compute, mesh, and screen-pass pipelines in
     /// Tier 1, skipping tens of thousands of unused graphics permutations.
     Active,
-    /// Full prewarm (`MACBOX_PREWARM=all` or `MACBOX_PREWARM_ALL=1`): prioritize
+    /// Full prewarm (`PALMERA_PREWARM=all` or `PALMERA_PREWARM_ALL=1`): prioritize
     /// `early-pipelines.txt` in Tier 1, then compile all remaining pipelines in
     /// Tier 2 (`Background`) so gameplay pipelines are never starved.
     All,
@@ -72,7 +72,7 @@ fn prewarm_mode_for(prewarm: Option<&str>, prewarm_all: Option<&str>) -> Prewarm
         }
         tracing::warn!(
             value = raw,
-            "unknown MACBOX_PREWARM value (expected early, active, fast, or all); using early"
+            "unknown PALMERA_PREWARM value (expected early, active, fast, or all); using early"
         );
         return PrewarmMode::Early;
     }
@@ -87,8 +87,8 @@ fn prewarm_mode() -> PrewarmMode {
     static MODE: OnceLock<PrewarmMode> = OnceLock::new();
     *MODE.get_or_init(|| {
         let mode = prewarm_mode_for(
-            std::env::var("MACBOX_PREWARM").ok().as_deref(),
-            std::env::var("MACBOX_PREWARM_ALL").ok().as_deref(),
+            std::env::var("PALMERA_PREWARM").ok().as_deref(),
+            std::env::var("PALMERA_PREWARM_ALL").ok().as_deref(),
         );
         if mode != PrewarmMode::Early {
             tracing::info!(?mode, "pipeline prewarm mode active");
@@ -101,15 +101,15 @@ fn prewarm_progress_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
         prewarm_mode() != PrewarmMode::Early
-            || std::env::var_os("MACBOX_PREWARM_PROGRESS").is_some_and(|v| v == "1")
+            || std::env::var_os("PALMERA_PREWARM_PROGRESS").is_some_and(|v| v == "1")
     })
 }
 
 /// Keep background pipeline workers at normal thread priority during dedicated
-/// pre-launch precompilation (`MACBOX_PREWARM_BOOST=1`).
+/// pre-launch precompilation (`PALMERA_PREWARM_BOOST=1`).
 fn prewarm_boost_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_PREWARM_BOOST").is_some_and(|v| v == "1"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_PREWARM_BOOST").is_some_and(|v| v == "1"))
 }
 
 /// Whether `p` is an active-tier pipeline kind (compute, mesh, or screen-pass)
@@ -150,11 +150,11 @@ pub(crate) struct Pending {
     bg_tier: AtomicBool,
     taken: AtomicBool,
     made: OnceLock<Option<HostPipeline>>,
-    /// The Metal pipeline (`MACBOX_GPU=metal`), made where `made` is.
+    /// The Metal pipeline (`PALMERA_GPU=metal`), made where `made` is.
     metal: OnceLock<Option<super::metal::MetalPipeline>>,
     /// A pass over the screen (see [`screen`]).
     screen: bool,
-    /// Its shader named by `MACBOX_SKIP_PIPELINES`, if one is: it has no
+    /// Its shader named by `PALMERA_SKIP_PIPELINES`, if one is: it has no
     /// host pipeline and is never queued.
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     pub(super) skipped_shader: Option<String>,
@@ -306,7 +306,7 @@ pub(crate) fn log_built(key: &str) {
     }
 }
 
-/// `MACBOX_PIPELINE_LOG=<file>` (diagnostics): a line per title pipeline
+/// `PALMERA_PIPELINE_LOG=<file>` (diagnostics): a line per title pipeline
 /// key created (`created`, its shaders, its state as described) and first
 /// drawn or dispatched with (`used`), and its host pipeline's library name
 /// once made or loaded (`built`, also from the pre-build), to compare what
@@ -317,7 +317,7 @@ fn log(what: &str, key: &str, rest: impl FnOnce() -> String) {
     use std::io::Write;
     static LOG: Mutex<Option<(std::fs::File, HashSet<String>)>> = Mutex::new(None);
     static PATH: OnceLock<Option<std::ffi::OsString>> = OnceLock::new();
-    let Some(path) = PATH.get_or_init(|| std::env::var_os("MACBOX_PIPELINE_LOG")) else {
+    let Some(path) = PATH.get_or_init(|| std::env::var_os("PALMERA_PIPELINE_LOG")) else {
         return;
     };
     let mut log = LOG.lock().unwrap_or_else(|e| e.into_inner());
@@ -355,22 +355,22 @@ const COMPUTE_BURST_MS: u64 = 4;
 const BURST_QUEUE: u64 = 8;
 
 /// Optional user override for non-screen graphics pipelines during live
-/// gameplay (`MACBOX_GRAPHICS_BUDGET_MS`).
+/// gameplay (`PALMERA_GRAPHICS_BUDGET_MS`).
 fn graphics_budget_override() -> Option<u64> {
     static MS: OnceLock<Option<u64>> = OnceLock::new();
     *MS.get_or_init(|| {
-        std::env::var("MACBOX_GRAPHICS_BUDGET_MS")
+        std::env::var("PALMERA_GRAPHICS_BUDGET_MS")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
     })
 }
 
 /// Optional user override for compute pipelines during live gameplay
-/// (`MACBOX_COMPUTE_BUDGET_MS`).
+/// (`PALMERA_COMPUTE_BUDGET_MS`).
 fn compute_budget_override() -> Option<u64> {
     static MS: OnceLock<Option<u64>> = OnceLock::new();
     *MS.get_or_init(|| {
-        std::env::var("MACBOX_COMPUTE_BUDGET_MS")
+        std::env::var("PALMERA_COMPUTE_BUDGET_MS")
             .ok()
             .and_then(|s| s.trim().parse::<u64>().ok())
     })
@@ -412,7 +412,7 @@ static EARLY_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
 static PREWARM_STARTED: OnceLock<Instant> = OnceLock::new();
 
 /// Uses skipped because the pipeline was still compiling when the frame's wait
-/// budget ran out (not refused or explicitly skipped via `MACBOX_SKIP_PIPELINES`).
+/// budget ran out (not refused or explicitly skipped via `PALMERA_SKIP_PIPELINES`).
 static PENDING_SKIPS: AtomicU64 = AtomicU64::new(0);
 
 /// Pipelines queued and not made yet (for the frame line).
@@ -445,7 +445,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
     p.made.get()?.as_ref()
 }
 
-/// The Metal pipeline (`MACBOX_GPU=metal`), queued on first use and waited for
+/// The Metal pipeline (`PALMERA_GPU=metal`), queued on first use and waited for
 /// within the per-frame budget just like [`ready`].
 pub(crate) fn ready_metal(p: &Arc<Pending>) -> Option<&super::metal::MetalPipeline> {
     let _ = ready(p);
@@ -520,7 +520,7 @@ fn enqueue_with_tier(
 }
 
 /// At the title's creation of a pipeline: starts it at once according to the
-/// active prewarm policy (`MACBOX_PREWARM` / `MACBOX_PREWARM_ALL`), always
+/// active prewarm policy (`PALMERA_PREWARM` / `PALMERA_PREWARM_ALL`), always
 /// placing `early-pipelines.txt` gameplay pipelines in Tier 1 (`Early`) ahead
 /// of any Tier 2 (`Background`) pipelines.
 pub(crate) fn early(p: &Arc<Pending>) {
@@ -687,7 +687,7 @@ fn queue(p: Arc<Pending>, priority: Priority) {
 /// prewarm, and saves the cache when idle.
 fn work(kind: usize) {
     // Keep non-screen background workers below the title's threads during play,
-    // unless `MACBOX_PREWARM_BOOST=1` asks for full-speed pre-launch compilation;
+    // unless `PALMERA_PREWARM_BOOST=1` asks for full-speed pre-launch compilation;
     // leave screen-pass workers (kind == 1) at normal priority on Metal to prevent
     // priority inversion while the render thread waits for a pipeline.
     if (kind == 0 && !prewarm_boost_on()) || !crate::metal::on() {
@@ -850,9 +850,9 @@ mod tests {
         assert_eq!(prewarm_mode_for(Some("fast"), None), PrewarmMode::Active);
         assert_eq!(prewarm_mode_for(Some("ACTIVE"), None), PrewarmMode::Active);
         assert_eq!(prewarm_mode_for(Some("all"), None), PrewarmMode::All);
-        // Legacy `MACBOX_PREWARM_ALL=1` maps to `All` when `MACBOX_PREWARM` is unset.
+        // Legacy `PALMERA_PREWARM_ALL=1` maps to `All` when `PALMERA_PREWARM` is unset.
         assert_eq!(prewarm_mode_for(None, Some("1")), PrewarmMode::All);
-        // Explicit `MACBOX_PREWARM` takes precedence over `MACBOX_PREWARM_ALL`.
+        // Explicit `PALMERA_PREWARM` takes precedence over `PALMERA_PREWARM_ALL`.
         assert_eq!(prewarm_mode_for(Some("fast"), Some("1")), PrewarmMode::Active);
 
         // `Early` mode only queues recorded `early-pipelines.txt` entries.

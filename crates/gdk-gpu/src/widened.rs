@@ -163,7 +163,7 @@ enum GroupKind {
 }
 
 /// mac: the list histories `HostList::sync_widened` copied to call [`sync`]
-/// (`MACBOX_WIDENED_IN_PLACE` off) or took in place (on): calls and bytes
+/// (`PALMERA_WIDENED_IN_PLACE` off) or took in place (on): calls and bytes
 /// (the copy, history and new writes, at 24 bytes a write) since the last
 /// frame line, by `[copied, in place]`.
 pub(crate) static HISTORY: [[std::sync::atomic::AtomicU64; 2]; 2] = [
@@ -188,7 +188,7 @@ pub(crate) fn count_history(in_place: bool, writes: usize) {
 }
 
 /// mac: with the frame line (`frames` since the last one), once widened
-/// views exist or with `MACBOX_WIDENED_IN_PLACE=1`: the live widened views
+/// views exist or with `PALMERA_WIDENED_IN_PLACE=1`: the live widened views
 /// and the list histories copied for [`sync`], or taken without a copy.
 pub(crate) fn log(frames: f64) {
     use std::sync::atomic::Ordering::Relaxed;
@@ -215,13 +215,13 @@ fn line(views: usize, in_place: bool, [copies, copied_mb, kept, saved_mb]: [f64;
     let switch = if in_place { "1" } else { "off" };
     format!(
         "widened RGB32 views: {views} live; barrier history copies {copies:.1}/frame ({copied_mb:.2} MB), \
-         skipped {kept:.1}/frame ({saved_mb:.2} MB saved) (MACBOX_WIDENED_IN_PLACE={switch})"
+         skipped {kept:.1}/frame ({saved_mb:.2} MB saved) (PALMERA_WIDENED_IN_PLACE={switch})"
     )
 }
 
 /// mac: whether a widened patch moves its sources to the copy-source state
 /// around its copies and back (macOS port, f89b086e): only with
-/// `MACBOX_WIDENED_COPY_SOURCE=1`. It changes what the copies read (the
+/// `PALMERA_WIDENED_COPY_SOURCE=1`. It changes what the copies read (the
 /// shader's writes before them in the list rather than older bytes under
 /// D3DMetal) and adds two barriers a patch.
 fn copy_source() -> bool {
@@ -231,10 +231,10 @@ fn copy_source() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_WIDENED_COPY_SOURCE");
+        let on = crate::switch::on("PALMERA_WIDENED_COPY_SOURCE");
         if on {
             tracing::info!(
-                "MACBOX_WIDENED_COPY_SOURCE=1: widened patches move their sources to the copy-source state after shaders write them"
+                "PALMERA_WIDENED_COPY_SOURCE=1: widened patches move their sources to the copy-source state after shaders write them"
             );
         }
         on
@@ -249,7 +249,7 @@ struct Group {
 /// Refreshes the widened views touched by writes before a buffer barrier:
 /// `new`, the writes since the last one, after `history`, those of the
 /// list's earlier barriers (two slices, so that with
-/// `MACBOX_WIDENED_IN_PLACE=1` no list made of both is needed; from
+/// `PALMERA_WIDENED_IN_PLACE=1` no list made of both is needed; from
 /// macOS port). History is replayed for new views and views touched
 /// by this barrier, so a partial patch keeps widened-only bytes from earlier
 /// barriers.
@@ -542,7 +542,7 @@ fn patch(list: &HostList, copier: &Copier, view: &Widened, prepared: Prepared) {
     list.keep(&copier.root);
     list.keep(&copier.patch);
     // macOS port (f89b086e), mac: behind
-    // `MACBOX_WIDENED_COPY_SOURCE=1` ([`copy_source`]). The copies read what
+    // `PALMERA_WIDENED_COPY_SOURCE=1` ([`copy_source`]). The copies read what
     // shaders earlier in the list wrote through unordered views, and a UAV
     // barrier orders unordered accesses only: each source goes to the
     // copy-source state for them and back (D3DMetal ran the copies before
@@ -644,7 +644,7 @@ mod line_tests {
         assert_eq!(
             super::line(3, true, [0.0, 0.0, 55.0, 99.5]),
             "widened RGB32 views: 3 live; barrier history copies 0.0/frame (0.00 MB), \
-             skipped 55.0/frame (99.50 MB saved) (MACBOX_WIDENED_IN_PLACE=1)"
+             skipped 55.0/frame (99.50 MB saved) (PALMERA_WIDENED_IN_PLACE=1)"
         );
     }
 }

@@ -226,11 +226,11 @@ impl Host {
             .then(|| WARP_LOCK.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// The default adapter, or WARP with `warp` (or `MACBOX_WARP=1`).
+    /// The default adapter, or WARP with `warp` (or `PALMERA_WARP=1`).
     /// A software default adapter (a machine without a GPU, as CI) is
     /// refused, so hardware-only checks never run on WARP.
     pub fn new(warp: bool) -> Result<Self, String> {
-        let warp = warp || std::env::var("MACBOX_WARP").is_ok_and(|v| v == "1");
+        let warp = warp || std::env::var("PALMERA_WARP").is_ok_and(|v| v == "1");
         if warp {
             static WARP: OnceLock<Result<SharedDevice, String>> = OnceLock::new();
             let shared = WARP.get_or_init(|| {

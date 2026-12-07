@@ -16,12 +16,12 @@
 //! libraries recording into title lists. Planned:
 //! `present` (swap chain).
 
-// mac: `MACBOX_AB`, one switch flipped while running; plain std,
+// mac: `PALMERA_AB`, one switch flipped while running; plain std,
 // so its tests run everywhere.
 mod ab;
 #[cfg(windows)]
 mod alias;
-// mac: stage 2's GPU side (`MACBOX_ALIAS_PHYSICAL=gpu`).
+// mac: stage 2's GPU side (`PALMERA_ALIAS_PHYSICAL=gpu`).
 #[cfg(windows)]
 mod alias_physical;
 // Plain std, so its tests run everywhere.
@@ -45,24 +45,24 @@ mod composite;
 #[cfg(windows)]
 mod compute;
 pub mod console;
-// mac: `MACBOX_COPY_BACK_RACE_COUNT=1`, a count only; plain std, so its
+// mac: `PALMERA_COPY_BACK_RACE_COUNT=1`, a count only; plain std, so its
 // tests run everywhere.
 #[cfg(any(windows, test))]
 mod copy_back_race;
 #[cfg(all(windows, feature = "diagnostics"))]
 mod copystat;
-// mac: `MACBOX_DEPTH_TOUCH_LOG=1`, log only.
+// mac: `PALMERA_DEPTH_TOUCH_LOG=1`, log only.
 mod depth_touch;
 pub mod descriptor;
 pub mod device;
 #[cfg(windows)]
 mod draw;
 pub mod dxgi;
-// mac: `MACBOX_MASK_COUNT=1`, log only.
+// mac: `PALMERA_MASK_COUNT=1`, log only.
 mod mask_count;
 // mac: typed views outside every GPU wrap; plain std, so its tests run everywhere.
 mod unwrapped_views;
-// mac: `MACBOX_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
+// mac: `PALMERA_RENDER_SIZE_LOG=1`, log only; plain std, so its tests run
 // everywhere.
 mod render_size;
 #[cfg(windows)]
@@ -73,10 +73,10 @@ pub mod fence;
 mod heap_worker;
 #[cfg(any(windows, test))]
 mod flights;
-// mac: `MACBOX_FLICKER_WATCH`; plain std, so its tests run everywhere.
+// mac: `PALMERA_FLICKER_WATCH`; plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod flicker;
-// mac: `MACBOX_PLACED_AT_ONCE=read`; plain std, so its tests run everywhere.
+// mac: `PALMERA_PLACED_AT_ONCE=read`; plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod placed_read;
 pub mod frame;
@@ -94,7 +94,7 @@ mod memory;
 #[cfg(windows)]
 pub(crate) mod metal;
 
-/// Promotes the calling thread on macOS (`MACBOX_GPU=metal`) to
+/// Promotes the calling thread on macOS (`PALMERA_GPU=metal`) to
 /// `QOS_CLASS_USER_INTERACTIVE` (or `USER_INITIATED` when `user_interactive` is
 /// false), optionally requesting a Mach real-time time-constraint policy.
 /// Returns `false` when the Metal backend is not active.
@@ -115,7 +115,7 @@ pub mod pipeline;
 mod placement;
 #[cfg(windows)]
 mod primitive;
-// mac: a sampling profile of the process's threads (`MACBOX_PROFILE`).
+// mac: a sampling profile of the process's threads (`PALMERA_PROFILE`).
 pub mod profile;
 pub mod query;
 pub mod queue;
@@ -148,11 +148,11 @@ pub mod signature;
 // mac: the serial path's clocks, log only;
 // plain std, so its tests run everywhere.
 mod serial_clocks;
-// mac: the lists' slot steps, counted, and `MACBOX_SLOT_STEPS`.
+// mac: the lists' slot steps, counted, and `PALMERA_SLOT_STEPS`.
 #[cfg(any(windows, test))]
 mod slot_steps;
 // from staged-copy: the copies into host copies, counted, and
-// `MACBOX_NMT_COPIES`; plain std, so its tests
+// `PALMERA_NMT_COPIES`; plain std, so its tests
 // run everywhere.
 #[cfg(any(windows, test))]
 mod nmt_copies;
@@ -162,17 +162,17 @@ mod nmt_copies;
 #[cfg(any(windows, test))]
 mod nmt_tex;
 // from staged-copy: fewer guarded pages, and the title's write faults
-// counted by what holds the page (`MACBOX_NMT_PAGES`,
+// counted by what holds the page (`PALMERA_NMT_PAGES`,
 // `internal notes`); plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod nmt_pages;
-// mac: three cuts of the preparing at the cell (`MACBOX_PREP_FLUSH`,
-// `MACBOX_PREP_NULLS`, `MACBOX_PREP_GATHER`, `internal notes`), and
+// mac: three cuts of the preparing at the cell (`PALMERA_PREP_FLUSH`,
+// `PALMERA_PREP_NULLS`, `PALMERA_PREP_GATHER`, `internal notes`), and
 // their line; plain std, so its tests run everywhere.
 mod prep_cut;
 mod mac_switches;
-// mac (prep115): the read and write marks' switches (`MACBOX_READ_MARKS`,
-// `MACBOX_WRITE_MARKS`) and the read marks the host sets; plain std, so
+// mac (prep115): the read and write marks' switches (`PALMERA_READ_MARKS`,
+// `PALMERA_WRITE_MARKS`) and the read marks the host sets; plain std, so
 // its tests run everywhere.
 #[cfg(any(windows, test))]
 mod marks;
@@ -189,19 +189,19 @@ mod hot_pages;
 mod texback;
 #[cfg(windows)]
 mod texture;
-// mac: stage 2's tile plan (`MACBOX_ALIAS_PHYSICAL`); plain std, so its
+// mac: stage 2's tile plan (`PALMERA_ALIAS_PHYSICAL`); plain std, so its
 // tests run everywhere.
 #[cfg(any(windows, test))]
 mod tile_plan;
 #[cfg(windows)]
 mod twin;
-// mac: stage 2's verify mode (`MACBOX_ALIAS_PHYSICAL=verify`): the compare
+// mac: stage 2's verify mode (`PALMERA_ALIAS_PHYSICAL=verify`): the compare
 // over the tile plan in plain std, so its tests run everywhere; the hooks on
 // Windows.
 #[cfg(any(windows, test))]
 mod verify_plan;
 // mac: title ranges carved out of aliasing for withheld writes
-// (`MACBOX_WITHHELD_COPIES`); plain std, so its tests run everywhere.
+// (`PALMERA_WITHHELD_COPIES`); plain std, so its tests run everywhere.
 #[cfg(any(windows, test))]
 mod carve_set;
 // mac: stage 2's one-range rule (one GPU range per physical page while views
@@ -223,7 +223,7 @@ mod inplace_probe;
 mod tile_probe;
 
 /// mac: the title's descriptor stores report the slots they write
-/// (`MACBOX_HEAP_REPORTS`, `descriptor::reports`): what the launcher and
+/// (`PALMERA_HEAP_REPORTS`, `descriptor::reports`): what the launcher and
 /// the import resolver need of it.
 #[cfg(windows)]
 pub mod heap_reports {
@@ -237,7 +237,7 @@ pub use alias::{
     alias_region, committed as alias_committed, enabled as alias_buffers, unalias_region,
     uncommitted as alias_uncommitted,
 };
-// mac: in every build (`MACBOX_ALIAS_PHYSICAL=cpu`).
+// mac: in every build (`PALMERA_ALIAS_PHYSICAL=cpu`).
 #[cfg(windows)]
 pub use alias::{MetalPhysicalHeap, PhysicalHeap, metal_detach_view, metal_physical_heaps, physical_heap};
 
@@ -274,7 +274,7 @@ pub use physical_runs::{
     mapped as physical_mapped, mapped_metal as physical_mapped_metal, unmapped as physical_unmapped,
 };
 
-/// Wraps committed title memory `[at, at + len)` for Metal (`MACBOX_GPU=metal`).
+/// Wraps committed title memory `[at, at + len)` for Metal (`PALMERA_GPU=metal`).
 #[cfg(windows)]
 pub fn title_memory_committed(at: usize, len: usize) {
     title_memory_committed_with(at, len, true);
@@ -347,7 +347,7 @@ pub use alias_physical::{
 };
 #[cfg(windows)]
 pub use physical_runs::gpu_mode as physical_gpu_mode;
-// mac: `MACBOX_MEMORY_KINDS`.
+// mac: `PALMERA_MEMORY_KINDS`.
 pub use memory_kinds::{on as memory_kinds, region as memory_kind_region};
 #[cfg(windows)]
 pub use watch::{

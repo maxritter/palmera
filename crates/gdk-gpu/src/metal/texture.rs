@@ -1,4 +1,4 @@
-//! mac: title textures as Metal textures (`MACBOX_GPU=metal`).
+//! mac: title textures as Metal textures (`PALMERA_GPU=metal`).
 //!
 //! One Metal texture per texture memory (`crate::resource::memory_key`), as
 //! the D3D12 path has one host texture per memory: title textures at the
@@ -271,11 +271,11 @@ static LAST_TARGET_BYTES: AtomicU64 = AtomicU64::new(0);
 /// Host unified-memory tier driving adaptive VRAM, staging, and eviction budgets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MemTier {
-    /// 16–18 GiB Macs (`MACBOX_MEM_TIER=low`).
+    /// 16–18 GiB Macs (`PALMERA_MEM_TIER=low`).
     Low,
-    /// 24–36 GiB Macs (`MACBOX_MEM_TIER=mid`).
+    /// 24–36 GiB Macs (`PALMERA_MEM_TIER=mid`).
     Mid,
-    /// 48–64+ GiB Macs (`MACBOX_MEM_TIER=high`).
+    /// 48–64+ GiB Macs (`PALMERA_MEM_TIER=high`).
     High,
 }
 
@@ -345,7 +345,7 @@ fn mem_tier_from(ws: u64, phys: u64, override_val: Option<&str>) -> MemTier {
 pub(crate) fn mem_tier() -> MemTier {
     static TIER: OnceLock<MemTier> = OnceLock::new();
     *TIER.get_or_init(|| {
-        let ov = std::env::var("MACBOX_MEM_TIER").ok();
+        let ov = std::env::var("PALMERA_MEM_TIER").ok();
         let ws = super::working_set();
         let phys = host_physical_ram();
         let tier = mem_tier_from(ws, phys, ov.as_deref());
@@ -451,8 +451,8 @@ pub(crate) fn under_memory_pressure() -> bool {
 }
 
 /// Descriptor-heap eviction/refresh updates queued by background `evict_unused`
-/// on `macbox metal submit` and drained on the render thread before `sync_heaps`
-/// so `macbox metal submit` never contends on `LIVE`, `slot_locks`, or `LATE`.
+/// on `palmera metal submit` and drained on the render thread before `sync_heaps`
+/// so `palmera metal submit` never contends on `LIVE`, `slot_locks`, or `LATE`.
 static PENDING_EVICT_TARGETS: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
 static HAS_PENDING_EVICT_TARGETS: AtomicBool = AtomicBool::new(false);
 static PENDING_REFRESH_TEXTURES: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
@@ -502,7 +502,7 @@ pub(crate) fn drain_pending_descriptor_updates() {
 /// marks each evicted, detaches its tracker asynchronously, and queues its live
 /// descriptor slots for atomic re-mirroring via `descriptor::metal::refresh_textures`.
 ///
-/// When `non_blocking` is true (background `evict_unused` on `macbox metal submit`),
+/// When `non_blocking` is true (background `evict_unused` on `palmera metal submit`),
 /// any busy `TEXTURES` shard is skipped immediately and its entries are returned
 /// for retry on the next pass, and `t.try_take_tracked()` avoids blocking behind
 /// `take_dirty_batch`. When `defer_descriptor` is true, descriptor-slot refresh
@@ -1065,7 +1065,7 @@ pub(crate) fn evict_unused(frame: u64) {
     }
 }
 
-/// Diagnostic breakdown of `TEXTURES` (called only when `MACBOX_METAL_STATS` is set).
+/// Diagnostic breakdown of `TEXTURES` (called only when `PALMERA_METAL_STATS` is set).
 pub(crate) fn debug_stats() -> String {
     let (mut t_cnt, mut t_b) = (0u64, 0u64);
     let (mut l_cnt, mut l_b) = (0u64, 0u64);
@@ -1886,13 +1886,13 @@ pub(crate) fn texture_for_srv(resource: This, dxgi: u32, min_mip: u32) -> Option
 }
 
 /// Whether leading unmapped top mips are trimmed on streamed CPU-fed textures
-/// (`MACBOX_METAL_TRIM_MIPS=0` disables).
+/// (`PALMERA_METAL_TRIM_MIPS=0` disables).
 fn trim_mips_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_METAL_TRIM_MIPS").ok().as_deref() != Some("0");
+        let on = std::env::var("PALMERA_METAL_TRIM_MIPS").ok().as_deref() != Some("0");
         if on {
-            tracing::info!("MACBOX_METAL_TRIM_MIPS=1: trimming unmapped leading top mips on streamed Metal textures");
+            tracing::info!("PALMERA_METAL_TRIM_MIPS=1: trimming unmapped leading top mips on streamed Metal textures");
         }
         on
     })
@@ -2124,14 +2124,14 @@ pub(crate) fn promote_trimmed_for_new_wraps() {
 }
 
 /// Optional max dimension cap for streamed CPU-fed compressed mipmapped textures
-/// (`MACBOX_METAL_MAX_TEX_DIM=<px>`, `0` disables). Defaults to `512` on hosts
+/// (`PALMERA_METAL_MAX_TEX_DIM=<px>`, `0` disables). Defaults to `512` on hosts
 /// with GPU working set `<= 20 GiB` (16–24 GiB Macs) so streamed texture heaps
 /// stay comfortably inside wired RAM without triggering macOS VM compression
 /// or `VirtualProtect` stalls.
 fn max_tex_dim() -> u64 {
     static CAP: OnceLock<u64> = OnceLock::new();
     *CAP.get_or_init(|| {
-        let cap = match std::env::var("MACBOX_METAL_MAX_TEX_DIM").ok() {
+        let cap = match std::env::var("PALMERA_METAL_MAX_TEX_DIM").ok() {
             Some(v) if !v.is_empty() => v.parse::<u64>().unwrap_or(0),
             _ => match mem_tier() {
                 MemTier::Low => {
@@ -2142,7 +2142,7 @@ fn max_tex_dim() -> u64 {
             },
         };
         if cap > 0 {
-            tracing::info!(max_dim = cap, "MACBOX_METAL_MAX_TEX_DIM: capping streamed compressed mipmapped textures");
+            tracing::info!(max_dim = cap, "PALMERA_METAL_MAX_TEX_DIM: capping streamed compressed mipmapped textures");
         }
         cap
     })
@@ -2328,12 +2328,12 @@ fn make(memory: usize, desc: &ResourceDesc, more: u64, min_mip: u32) -> Option<M
     // upfront so aliased UAVs never force a remake, while leaving depth/stencil
     // and read-only sampled textures without ShaderWrite so Apple Silicon keeps
     // lossless compression (and never requests invalid depth ShaderWrite).
-    // With `MACBOX_METAL_RT_COMPRESS=1`, omit speculative ShaderWrite on pure
+    // With `PALMERA_METAL_RT_COMPRESS=1`, omit speculative ShaderWrite on pure
     // render targets (keeping it for UNORDERED and RGB9E5) so Apple7-9 GPUs
     // retain lossless TBDR render-target compression.
     let rt_compress = {
         static ON: OnceLock<bool> = OnceLock::new();
-        *ON.get_or_init(|| std::env::var("MACBOX_METAL_RT_COMPRESS").ok().as_deref() == Some("1"))
+        *ON.get_or_init(|| std::env::var("PALMERA_METAL_RT_COMPRESS").ok().as_deref() == Some("1"))
     };
     let target = desc.flags & (RENDER_TARGET | DEPTH_FLAG | UNORDERED) != 0 || more & 4 != 0;
     let upfront_write = if samples == 1
@@ -2807,7 +2807,7 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
 
 fn clean_verify_enabled() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_METAL_CLEAN_VERIFY").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_METAL_CLEAN_VERIFY").is_none_or(|v| v != "0"))
 }
 
 /// Early-exit 8-lane zero check without polluting L1 cache with a 64 KiB static zero array.
@@ -3163,7 +3163,7 @@ impl MetalTexture {
     }
 
     /// Non-blocking [`take_tracked`]: returns `None` immediately when
-    /// `take_dirty_batch` holds `self.tracked`, so `macbox metal submit` never
+    /// `take_dirty_batch` holds `self.tracked`, so `palmera metal submit` never
     /// blocks during background eviction (the tracker detaches on the next
     /// `refresh_viewed` sweep or when the last `Arc<MetalTexture>` drops).
     fn try_take_tracked(&self) -> Option<crate::watch::Tracked> {
@@ -3849,7 +3849,7 @@ mod tests {
     fn bc_compressed_textures_detile_and_upload_all_mips_including_sub_block_tails() {
         let name = "bc_compressed_textures_detile_and_upload_all_mips_including_sub_block_tails";
         let Some(m) = super::super::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         // BC7_UNORM (98), BC1_UNORM (71), BC3_UNORM (77) including non-power-of-two and 1x1/2x2 mips.
@@ -3893,7 +3893,7 @@ mod tests {
     fn a_copy_bound_again_after_its_memory_changed_is_uploaded_before_the_next_submission() {
         let name = "a_copy_bound_again_after_its_memory_changed_is_uploaded_before_the_next_submission";
         let Some(m) = super::super::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
@@ -4027,7 +4027,7 @@ mod tests {
     fn streamed_physical_texture_starts_trimmed_promotes_on_wrap_and_demotes_on_unwrap() {
         let name = "streamed_physical_texture_starts_trimmed_promotes_on_wrap_and_demotes_on_unwrap";
         let Some(m) = super::super::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         const BC7_UNORM: u32 = 98;
@@ -4127,7 +4127,7 @@ mod tests {
     fn concurrent_wraps_reservations_take_and_detile_never_deadlock() {
         let name = "concurrent_wraps_reservations_take_and_detile_never_deadlock";
         let Some(_m) = super::super::metal() else {
-            println!("SKIPPED {name}: no Metal bridge (MACBOX_METAL_DLL, WINEDLLPATH)");
+            println!("SKIPPED {name}: no Metal bridge (PALMERA_METAL_DLL, WINEDLLPATH)");
             return;
         };
         const MEM_WRITE_WATCH: u32 = 0x20_0000;
@@ -4193,7 +4193,7 @@ mod tests {
     }
 
     /// Verifies that background `evict_unused` never blocks when `TEXTURES`
-    /// shards are write-locked by another thread, keeping `macbox metal submit`
+    /// shards are write-locked by another thread, keeping `palmera metal submit`
     /// immune to eviction lock stalls or cross-thread cycles.
     #[test]
     fn evict_unused_skips_busy_shards_without_blocking() {

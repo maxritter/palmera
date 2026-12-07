@@ -1,5 +1,5 @@
-//! mac: `MACBOX_FLIGHTS_FOOTPRINT=fast|verify` (off by default, and only
-//! with flights, `MACBOX_FLIGHTS=1`): how the footprint of the submission
+//! mac: `PALMERA_FLIGHTS_FOOTPRINT=fast|verify` (off by default, and only
+//! with flights, `PALMERA_FLIGHTS=1`): how the footprint of the submission
 //! left ([`Footprint`]) is worked out, and the clocks of its parts on the
 //! flights line.
 //!
@@ -69,28 +69,28 @@ pub(crate) enum Mode {
 }
 
 /// In the tests a difference fails the test that made it (the flights
-/// tests run with `MACBOX_FLIGHTS_FOOTPRINT=verify` too), but in the one
+/// tests run with `PALMERA_FLIGHTS_FOOTPRINT=verify` too), but in the one
 /// that makes one on purpose.
 #[cfg(test)]
 static DIFFERENCE_MEANT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// `MACBOX_FLIGHTS_FOOTPRINT`, read once.
+/// `PALMERA_FLIGHTS_FOOTPRINT`, read once.
 fn named() -> Mode {
     static NAMED: OnceLock<Mode> = OnceLock::new();
     *NAMED.get_or_init(|| {
-        let value = std::env::var("MACBOX_FLIGHTS_FOOTPRINT").unwrap_or_default();
+        let value = std::env::var("PALMERA_FLIGHTS_FOOTPRINT").unwrap_or_default();
         let mode = match value.trim() {
             "" | "0" | "off" | "walk" => Mode::Walk,
             v if v.eq_ignore_ascii_case("fast") => Mode::Fast,
             v if v.eq_ignore_ascii_case("verify") => Mode::Verify,
             v => {
-                tracing::warn!("MACBOX_FLIGHTS_FOOTPRINT={v} is not fast or verify: the footprints are walked");
+                tracing::warn!("PALMERA_FLIGHTS_FOOTPRINT={v} is not fast or verify: the footprints are walked");
                 Mode::Walk
             }
         };
         if mode != Mode::Walk {
             tracing::info!(
-                "MACBOX_FLIGHTS_FOOTPRINT={value}: with MACBOX_FLIGHTS=1, the footprint of the submission left is \
+                "PALMERA_FLIGHTS_FOOTPRINT={value}: with PALMERA_FLIGHTS=1, the footprint of the submission left is \
                  made from the copies each heap's census keeps for unordered access (kept whole while no census's \
                  set and no link between addresses moved), and only its declared part is worked out each time{}",
                 if mode == Mode::Verify {
@@ -413,7 +413,7 @@ fn verify(left: &Left) -> Footprint {
                 a.iter().zip(b.iter()).find(|(x, y)| x != y)
             };
             tracing::warn!(
-                "MACBOX_FLIGHTS_FOOTPRINT=verify: a fast footprint differs from the walk's (title-memory programs, \
+                "PALMERA_FLIGHTS_FOOTPRINT=verify: a fast footprint differs from the walk's (title-memory programs, \
                  spans, other addresses, copies: {differ:?}): spans {} against {} (first apart: {:x?}), other \
                  addresses {} against {} (first apart: {:x?}), copies {} against {}; {} heaps' entries, {} distinct",
                 walked.landing.spans.len(),
@@ -469,7 +469,7 @@ pub(super) fn line(frames: f64) -> String {
     }
     if f[F_FOOTPRINTS] > 0 {
         out += &format!(
-            "; MACBOX_FLIGHTS_FOOTPRINT fast {fast:.1}/frame ({every:.1} with title-memory programs, nothing worked \
+            "; PALMERA_FLIGHTS_FOOTPRINT fast {fast:.1}/frame ({every:.1} with title-memory programs, nothing worked \
              out): the heap part {heaps_ms:.2} ms, kept whole {whole:.1}/frame, made again {again:.1}/frame (heaps' \
              copies the census's last answer {kept:.1}, made anew from its list {made:.1}, walked {walked:.1}); the \
              declared part with its other addresses {declared_ms:.2} ms; unions {unions_ms:.2} ms; kept memory \

@@ -1,4 +1,4 @@
-//! mac: title memory as Metal buffers, with no copy (`MACBOX_GPU=metal`).
+//! mac: title memory as Metal buffers, with no copy (`PALMERA_GPU=metal`).
 //!
 //! Each committed range of GPU-visible title memory is wrapped once as a
 //! shared, untracked Metal buffer over the same pages
@@ -55,7 +55,7 @@ fn next_wrap_id() -> u64 {
 static WRAPS: RwLock<BTreeMap<usize, Wrap>> = RwLock::new(BTreeMap::new());
 /// CPU-only committed title ranges (`flags & 3 == 1` or `PAGE_GRAPHICS_NOACCESS`)
 /// held back from eager `newBufferWithBytesNoCopy` wiring until GPU work actually
-/// touches them (`MACBOX_METAL_LAZY_CPU_WRAPS=1`, default on).
+/// touches them (`PALMERA_METAL_LAZY_CPU_WRAPS=1`, default on).
 static DEFERRED_WRAPS: RwLock<BTreeMap<usize, usize>> = RwLock::new(BTreeMap::new());
 static DEFERRED_COUNT: AtomicU64 = AtomicU64::new(0);
 static DEFERRED_PROMOTED: AtomicU64 = AtomicU64::new(0);
@@ -63,10 +63,10 @@ static DEFERRED_PROMOTED: AtomicU64 = AtomicU64::new(0);
 fn lazy_cpu_wraps() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = !std::env::var("MACBOX_METAL_LAZY_CPU_WRAPS")
+        let on = !std::env::var("PALMERA_METAL_LAZY_CPU_WRAPS")
             .is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"));
         if on {
-            tracing::info!("MACBOX_METAL_LAZY_CPU_WRAPS=1: deferring Metal wiring of CPU-only XMem commits until GPU access");
+            tracing::info!("PALMERA_METAL_LAZY_CPU_WRAPS=1: deferring Metal wiring of CPU-only XMem commits until GPU access");
         }
         on
     })
@@ -733,7 +733,7 @@ fn evict_cold_spans(frame: u64) {
     {
         // Lock order: `BUILDING.write` -> `SPANS.write` -> `descriptor::metal`.
         // Non-blocking: if `sync_ranges_parallel` or `pump` holds `BUILDING.read()`,
-        // skip this frame immediately rather than stalling `macbox metal submit` or `sync_heaps`.
+        // skip this frame immediately rather than stalling `palmera metal submit` or `sync_heaps`.
         let Ok(_building) = BUILDING.try_write() else {
             return;
         };
@@ -1785,7 +1785,7 @@ const REAP_BUDGET_NORMAL: std::time::Duration = std::time::Duration::from_micros
 const REAP_BUDGET_PRESSURE: std::time::Duration = std::time::Duration::from_micros(4_000);
 /// Frames during boot / initial 3D loading where background texture and span
 /// eviction stay idle unless texture memory exceeds its hard ceiling, keeping
-/// `macbox metal submit` completely clear of loading-screen streaming bursts.
+/// `palmera metal submit` completely clear of loading-screen streaming bursts.
 pub(crate) const BOOT_EVICT_GRACE_FRAMES: u64 = 1500;
 
 fn evict_period_for(tier: super::texture::MemTier, pressure: bool) -> u64 {
@@ -2228,7 +2228,7 @@ pub(crate) fn with_wraps_read<R>(f: impl FnOnce(&BTreeMap<usize, Wrap>) -> R) ->
 }
 
 /// Non-blocking [`with_wraps_read`]: returns `None` immediately when a writer
-/// holds or is queued on `WRAPS` so background eviction on `macbox metal submit`
+/// holds or is queued on `WRAPS` so background eviction on `palmera metal submit`
 /// never blocks behind concurrent `XMemMap`/`XMemUnmap` streaming traffic.
 pub(crate) fn try_with_wraps_read<R>(f: impl FnOnce(&BTreeMap<usize, Wrap>) -> R) -> Option<R> {
     let map = match WRAPS.try_read() {
@@ -2286,7 +2286,7 @@ pub(crate) fn wrapped_spans_in_into(lo: usize, hi: usize, out: &mut Vec<(usize, 
     false
 }
 
-/// Diagnostic breakdown of `WRAPS` and `SPANS` (called only when `MACBOX_METAL_STATS` is set).
+/// Diagnostic breakdown of `WRAPS` and `SPANS` (called only when `PALMERA_METAL_STATS` is set).
 pub(crate) fn debug_stats() -> String {
     let (mut wo_c, mut wo_b, mut ws_c, mut ws_b) = (0u64, 0u64, 0u64, 0u64);
     {

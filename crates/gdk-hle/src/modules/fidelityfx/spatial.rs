@@ -20,7 +20,7 @@ fn mode_for(value: Option<&str>) -> UpscaleMode {
 
 fn mode() -> UpscaleMode {
     static MODE: OnceLock<UpscaleMode> = OnceLock::new();
-    *MODE.get_or_init(|| mode_for(std::env::var("MACBOX_FIDELITYFX_METALFX").ok().as_deref()))
+    *MODE.get_or_init(|| mode_for(std::env::var("PALMERA_FIDELITYFX_METALFX").ok().as_deref()))
 }
 
 fn selected_for(gpu: Option<&str>, spatial: Option<&str>) -> bool {
@@ -31,8 +31,8 @@ pub(super) fn selected() -> bool {
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| {
         selected_for(
-            std::env::var("MACBOX_GPU").ok().as_deref(),
-            std::env::var("MACBOX_FIDELITYFX_SPATIAL").ok().as_deref(),
+            std::env::var("PALMERA_GPU").ok().as_deref(),
+            std::env::var("PALMERA_FIDELITYFX_SPATIAL").ok().as_deref(),
         )
     })
 }
@@ -52,7 +52,7 @@ struct Phase { header: Header, render: u32, display: u32, out: *mut i32 }
 #[repr(C)]
 struct Jitter { header: Header, index: i32, phases: i32, x: *mut f32, y: *mut f32 }
 
-const NAME: &CStr = c"MacBox MetalFX";
+const NAME: &CStr = c"Palmera MetalFX";
 const PROVIDER: u64 = u64::from_le_bytes(*b"MBoxScal");
 
 fn ratio(quality: u32) -> Option<f32> {
@@ -69,7 +69,7 @@ fn scale_override_for(value: Option<&str>) -> Option<f32> {
         _ => {
             tracing::warn!(
                 value = raw,
-                "MACBOX_FIDELITYFX_SCALE must be a finite ratio in 1.0..=3.0; ignoring"
+                "PALMERA_FIDELITYFX_SCALE must be a finite ratio in 1.0..=3.0; ignoring"
             );
             None
         }
@@ -79,9 +79,9 @@ fn scale_override_for(value: Option<&str>) -> Option<f32> {
 fn scale_override() -> Option<f32> {
     static OVERRIDE: OnceLock<Option<f32>> = OnceLock::new();
     *OVERRIDE.get_or_init(|| {
-        let ratio = scale_override_for(std::env::var("MACBOX_FIDELITYFX_SCALE").ok().as_deref());
+        let ratio = scale_override_for(std::env::var("PALMERA_FIDELITYFX_SCALE").ok().as_deref());
         if let Some(ratio) = ratio {
-            tracing::info!(ratio, "MACBOX_FIDELITYFX_SCALE overriding FidelityFX quality ratio");
+            tracing::info!(ratio, "PALMERA_FIDELITYFX_SCALE overriding FidelityFX quality ratio");
         }
         ratio
     })

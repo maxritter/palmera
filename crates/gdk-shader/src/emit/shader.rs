@@ -29,7 +29,7 @@ impl Drop for CleanScope {
     }
 }
 
-/// Tests only: `MACBOX_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
+/// Tests only: `PALMERA_SHADER_CLEAN_TESTS=1` (or a mask of [`opt`]'s
 /// passes) gives every program a test makes the clean-up passes, and each
 /// one is checked: the module after them must be in SSA form and do what it
 /// did before on made-up inputs (`opt::check`), or the test fails. For
@@ -38,7 +38,7 @@ impl Drop for CleanScope {
 pub(crate) fn clean_in_tests() -> u32 {
     static PASSES: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *PASSES.get_or_init(|| {
-        let v = std::env::var("MACBOX_SHADER_CLEAN_TESTS").unwrap_or_default();
+        let v = std::env::var("PALMERA_SHADER_CLEAN_TESTS").unwrap_or_default();
         let v = v.trim();
         let n = match v.strip_prefix("0x") {
             Some(hex) => u32::from_str_radix(hex, 16).ok(),
@@ -123,7 +123,7 @@ pub const ATOMIC_LOCK_ROUNDS: u32 = 4;
 /// free, but it can end a compute command buffer of about 500 ms when
 /// WindowServer needs the GPU (an M1 Pro's trace, upstream issue):
 /// then the locks its shader held stay taken unless the host frees them
-/// (`MACBOX_FREE_LOCKS=1`, `gdk-gpu` `host/free_locks.rs`).
+/// (`PALMERA_FREE_LOCKS=1`, `gdk-gpu` `host/free_locks.rs`).
 pub const ATOMIC_LOCK_SPINS: u32 = 1 << 22;
 /// The same in the other stages, whose draws macOS ends when their pixels
 /// run about 50 ms (`docs/macos.md`, "Metal ends long draws"). An ended draw
@@ -1049,7 +1049,7 @@ impl Shader {
             .m
             .md_node(vec![Some(main), Some(name), sigs, resources, props]);
 
-        let ident = self.m.md_str("macbox");
+        let ident = self.m.md_str("palmera");
         let ident = self.m.md_node(vec![Some(ident)]);
         self.m.named_md("llvm.ident", vec![ident]);
         let one = i32c(&mut self, 1);

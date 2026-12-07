@@ -22,7 +22,7 @@
 //!    the workers at creation, during loading. A full list keeps the
 //!    latest run's first.
 //!
-//! 3. The pre-build (`macbox translate --cache --pipelines`) lists the
+//! 3. The pre-build (`palmera translate --cache --pipelines`) lists the
 //!    title pipelines it has put in the library, by the same key, so a
 //!    second pre-build skips them without translating or loading anything.
 //!    The list holds only for the library bytes it was saved with and for
@@ -248,10 +248,10 @@ fn unseal(mut file: Vec<u8>) -> Option<Vec<u8>> {
 
 /// Whether the library file is mapped, not read into memory, and saved
 /// through a mapping of the file it is saved to (on by default;
-/// `MACBOX_LIBRARY_MAP=0`: read and serialised in memory, as before).
+/// `PALMERA_LIBRARY_MAP=0`: read and serialised in memory, as before).
 ///
 /// The library is hundreds of megabytes (1.3-1.5 GB measured on Windows by
-/// codec-d/cool_fox, whose `MACBOX_LIBRARY_MAP` this follows; about 1.7 GB
+/// codec-d/cool_fox, whose `PALMERA_LIBRARY_MAP` this follows; about 1.7 GB
 /// on NVIDIA, see [`zeroed`]), and the host reads it for as long as it
 /// lives. Read into memory it was the process's own memory for the whole
 /// run, and while it was read a buffer that grew to up to twice its size.
@@ -263,7 +263,7 @@ fn unseal(mut file: Vec<u8>) -> Option<Vec<u8>> {
 /// library's size.
 fn mapped() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_LIBRARY_MAP").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_LIBRARY_MAP").is_none_or(|v| v != "0"))
 }
 
 /// A whole file mapped into memory, read-only or writable, with the file
@@ -362,7 +362,7 @@ impl Drop for Mapped {
 /// The bytes a library is made from: the host reads them for as long as
 /// the library lives, so they are kept beside it.
 enum Blob {
-    /// Read into memory (none: an empty library; `MACBOX_LIBRARY_MAP=0`,
+    /// Read into memory (none: an empty library; `PALMERA_LIBRARY_MAP=0`,
     /// a file of the mark before, or one that could not be mapped).
     Held(Vec<u8>),
     /// The file itself, mapped, its mark checked: the library starts

@@ -1,4 +1,4 @@
-//! mac: stage 2's one-range rule, its plain-std half (`MACBOX_ALIAS_PHYSICAL=gpu`
+//! mac: stage 2's one-range rule, its plain-std half (`PALMERA_ALIAS_PHYSICAL=gpu`
 //! and `=gpu-sections`; `internal notes`, "One range per page").
 //!
 //! Two GPU ranges over one physical page do not agree within a submission,

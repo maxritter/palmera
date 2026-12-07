@@ -8,7 +8,7 @@
 //! code faithfully, so for integer and control-flow results the HLSL
 //! semantics are the reference: results must be equal bit for bit.
 //!
-//! Needs `MACBOX_CONSOLE_DXC` and a PC `dxc.exe` (as `diff_tests`);
+//! Needs `PALMERA_CONSOLE_DXC` and a PC `dxc.exe` (as `diff_tests`);
 //! skipped without them.
 
 use std::path::{Path, PathBuf};
@@ -20,8 +20,8 @@ use super::valu_tests::ONE_AT_A_TIME;
 use super::{HostShader, RootType, translate, validator};
 
 fn tools() -> Option<(PathBuf, PathBuf)> {
-    let console = PathBuf::from(std::env::var_os("MACBOX_CONSOLE_DXC")?);
-    let pc = match std::env::var_os("MACBOX_PC_DXC") {
+    let console = PathBuf::from(std::env::var_os("PALMERA_CONSOLE_DXC")?);
+    let pc = match std::env::var_os("PALMERA_PC_DXC") {
         Some(p) => PathBuf::from(p),
         None => validator::Validator::default_path()?.with_file_name("dxc.exe"),
     };
@@ -368,7 +368,7 @@ fn run(pick: &dyn Fn(&str) -> bool) -> Vec<String> {
         eprintln!("no console or PC compiler; skipped");
         return Vec::new();
     };
-    let dir = std::env::temp_dir().join(format!("macbox-flow-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("palmera-flow-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let lanes = 256;
@@ -381,7 +381,7 @@ fn run(pick: &dyn Fn(&str) -> bool) -> Vec<String> {
         View::RawUav(lanes * 4),
     ];
     let mut failures = Vec::new();
-    let only = std::env::var("MACBOX_DIFF_ONLY").ok();
+    let only = std::env::var("PALMERA_DIFF_ONLY").ok();
     for (label, warp) in [("hardware", false), ("warp", true)] {
         let Ok(host) = Host::new(warp) else {
             eprintln!("no SM 6.6 {label} device; skipped");

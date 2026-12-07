@@ -1,5 +1,5 @@
 //! Textures shaders write that the title's own code then reads on the CPU
-//! (`MACBOX_TEXTURE_BACK`, off by default). The idea and its form are
+//! (`PALMERA_TEXTURE_BACK`, off by default). The idea and its form are
 //! Geckomacabre's (hyphennn 895c0b8f, pull request, merge f5c03f3b),
 //! with the check of 04df4350 that a landing's memory is still the
 //! texture's; the hooks are this line's own.
@@ -7,7 +7,7 @@
 //! On the console the CPU and the GPU share memory, so what a compute pass
 //! stores into a texture is in title memory for the CPU to read. Here it
 //! stays in the texture's host copy. The title's water is such a case
-//! (macOS port, found with `MACBOX_READ_WATCH=1`): its simulation writes
+//! (macOS port, found with `PALMERA_READ_WATCH=1`): its simulation writes
 //! a 256x256 height map (R32_FLOAT, `f41`) and displacement map
 //! (R32G32_FLOAT, `f16`), its min/max passes a 64x64 R32G32_FLOAT and a
 //! 128x128 R16G16_UINT (`f36`) texture, and its CPU code samples all four.
@@ -41,7 +41,7 @@
 //! (`crate::texture::title_written`), so our write there is not taken for
 //! the title's and uploads nothing.
 //!
-//! `MACBOX_TEXTURE_BACK=256x256f41,256x256f16,64x64f16,128x128f36`: the
+//! `PALMERA_TEXTURE_BACK=256x256f41,256x256f16,64x64f16,128x128f36`: the
 //! water's four kinds, as `<width>x<height>f<DXGI format>` separated by
 //! commas. `1` (or `on`) stands for the same four: the forks differ on it
 //! (hyphennn and upstream take it as these, DexNom as none). Unset,
@@ -88,7 +88,7 @@ pub(crate) type Kind = (u64, u32, u32);
 /// The water's four kinds (macOS port), and what `1` stands for.
 const WATER: &str = "256x256f41,256x256f16,64x64f16,128x128f36";
 
-/// The kinds value `value` of `MACBOX_TEXTURE_BACK` names (none: off), or
+/// The kinds value `value` of `PALMERA_TEXTURE_BACK` names (none: off), or
 /// the first entry not understood.
 fn parse(value: Option<&str>) -> Result<Vec<Kind>, String> {
     let value = value.map(str::trim).unwrap_or_default();
@@ -129,7 +129,7 @@ fn describe(&(w, h, f): &Kind) -> String {
 fn start_line(kinds: &[Kind]) -> String {
     let kinds: Vec<String> = kinds.iter().map(describe).collect();
     format!(
-        "MACBOX_TEXTURE_BACK: textures of these kinds that shaders write are copied back into \
+        "PALMERA_TEXTURE_BACK: textures of these kinds that shaders write are copied back into \
          title memory once their list has run: {}",
         kinds.join(", ")
     )
@@ -154,12 +154,12 @@ fn kinds() -> &'static [Kind] {
     }
     static KINDS: OnceLock<Vec<Kind>> = OnceLock::new();
     KINDS.get_or_init(|| {
-        let value = std::env::var("MACBOX_TEXTURE_BACK").ok();
+        let value = std::env::var("PALMERA_TEXTURE_BACK").ok();
         parse(value.as_deref()).unwrap_or_else(|entry| {
             tracing::warn!(
                 value = value.as_deref().unwrap_or_default(),
                 entry,
-                "MACBOX_TEXTURE_BACK takes kinds as <width>x<height>f<format> separated by commas \
+                "PALMERA_TEXTURE_BACK takes kinds as <width>x<height>f<format> separated by commas \
                  (the water's: {WATER}), or 1 for those: nothing is copied back"
             );
             Vec::new()
@@ -308,7 +308,7 @@ fn count(what: usize, n: u64) {
 fn frame_line(n: [u64; 8], frames: f64) -> String {
     let per = |i: usize| n[i] as f64 / frames.max(1.0);
     format!(
-        "texture copy-back (MACBOX_TEXTURE_BACK): {:.1} textures/frame landed in title memory, \
+        "texture copy-back (PALMERA_TEXTURE_BACK): {:.1} textures/frame landed in title memory, \
          {:.2} MB/frame in {:.1} ms/frame (part of the copying back); {:.1}/frame copied on the GPU; \
          per frame {:.1} left to a later copy in the same submission, {:.1} skipped as the title \
          freed, replaced or remapped the memory, {:.1} as it was not all committed, {:.1} not tiled",

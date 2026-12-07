@@ -11,7 +11,7 @@
 /tests/fixtures/*/target/
 
 # Local configuration (contains paths to YOUR files)
-/macbox.toml
+/palmera.toml
 
 # Places people tend to drop data into. Keep data outside the repo instead.
 /game/

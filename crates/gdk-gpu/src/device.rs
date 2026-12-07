@@ -237,7 +237,7 @@ extern "system" fn node_count(_: This) -> u32 {
 /// `CreateDerivedGraphicsPipelineStateX`, `0x1c8`
 /// `DeserializeGraphicsPipelineStateX`, `0x218`
 /// `DeserializeComputePipelineStateX`). Returns `E_NOTIMPL` by default;
-/// with `MACBOX_STUB_DEVICE_QUERY` set in diagnostics builds, writes null
+/// with `PALMERA_STUB_DEVICE_QUERY` set in diagnostics builds, writes null
 /// and returns `S_OK` for probing caller behavior.
 extern "system" fn query_feature_x(
     _this: This,
@@ -246,7 +246,7 @@ extern "system" fn query_feature_x(
     out: *mut usize,
 ) -> HRESULT {
     #[cfg(feature = "diagnostics")]
-    if *STUB_DEVICE_QUERY.get_or_init(|| std::env::var_os("MACBOX_STUB_DEVICE_QUERY").is_some()) {
+    if *STUB_DEVICE_QUERY.get_or_init(|| std::env::var_os("PALMERA_STUB_DEVICE_QUERY").is_some()) {
         if !out.is_null() {
             // SAFETY: the title passes a writable out pointer.
             unsafe { *out = 0 };
@@ -257,7 +257,7 @@ extern "system" fn query_feature_x(
     E_NOTIMPL
 }
 
-/// mac: [`query_feature_x`] by slot, counted (`MACBOX_SYNC_CENSUS`).
+/// mac: [`query_feature_x`] by slot, counted (`PALMERA_SYNC_CENSUS`).
 extern "system" fn derived_pipeline_x(this: This, a: usize, iid: *const Iid, out: *mut usize) -> HRESULT {
     crate::sync_census::note(crate::sync_census::Site::DeviceQuery, 0x1b8, 0, 0, 0);
     query_feature_x(this, a, iid, out)
@@ -275,7 +275,7 @@ extern "system" fn deserialize_compute_x(this: This, a: usize, iid: *const Iid, 
     query_feature_x(this, a, iid, out)
 }
 
-/// Whether `MACBOX_STUB_DEVICE_QUERY` is set (read once).
+/// Whether `PALMERA_STUB_DEVICE_QUERY` is set (read once).
 #[cfg(feature = "diagnostics")]
 static STUB_DEVICE_QUERY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 

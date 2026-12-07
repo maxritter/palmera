@@ -11,19 +11,28 @@ const MAX_ENCODED_RUN: usize = 512;
 
 const ALLOWED_EXTENSIONS: &[&str] = &[
     "rs", "toml", "md", "txt", "lock", "yml", "yaml", "json", "hlsl", "hlsli", "ps1", "cmd", "sh",
-    // Source patches applied to the Wine MacBox runs on (tools/macos/patches).
+    // Source patches applied to the Wine Palmera runs on (tools/macos/patches).
     "patch",
 ];
 const ALLOWED_NAMES: &[&str] = &[
     ".gitignore",
     ".gitattributes",
     ".editorconfig",
-    ".macbox-root",
+    ".palmera-root",
     "pre-commit",
     "LICENSE",
     "LICENSE-MIT",
     "LICENSE-APACHE",
 ];
+
+/// Clean-room authored project brand & README hero SVGs (checked by exact path and constraints).
+const BRAND_SVGS: &[&str] = &[
+    "docs/brand/palmera-mark.svg",
+    "docs/brand/palmera-mark-light.svg",
+    "docs/brand/palmera-hero-dark.svg",
+    "docs/brand/palmera-hero-light.svg",
+];
+const MAX_BRAND_SVG_SIZE: usize = 8 * 1024;
 
 /// Signatures of formats that must never be committed.
 const FORBIDDEN_MAGIC: &[(&[u8], &str)] = &[
@@ -61,10 +70,10 @@ const FORBIDDEN_TEXT: &[(&str, &str)] = &[
 pub fn run(root: &Path, staged: bool) -> Result<()> {
     let files = list_files(root, staged)?;
     let mut violations = Vec::new();
-    let restricted = std::env::var_os("MACBOX_POLICY_TERMS")
+    let restricted = std::env::var_os("PALMERA_POLICY_TERMS")
         .map(std::fs::read_to_string)
         .transpose()
-        .context("reading MACBOX_POLICY_TERMS")?
+        .context("reading PALMERA_POLICY_TERMS")?
         .unwrap_or_default();
     let terms: Vec<_> = restricted.lines().map(str::trim)
         .filter(|s| !s.is_empty()).map(str::to_lowercase).collect();
@@ -193,14 +202,21 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
     let mut problems = Vec::new();
     let name = path.rsplit('/').next().unwrap_or(path);
     let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase());
-    let allowed = ALLOWED_NAMES.contains(&name)
+    let is_brand_svg = BRAND_SVGS.contains(&path);
+    let allowed = is_brand_svg
+        || ALLOWED_NAMES.contains(&name)
         || ext
             .as_deref()
             .is_some_and(|e| ALLOWED_EXTENSIONS.contains(&e));
     if !allowed {
         problems.push("file type not on the allowlist".to_owned());
     }
-    if content.len() > MAX_FILE_SIZE {
+    if is_brand_svg && content.len() > MAX_BRAND_SVG_SIZE {
+        problems.push(format!(
+            "{} bytes exceeds the {MAX_BRAND_SVG_SIZE}-byte brand SVG limit",
+            content.len()
+        ));
+    } else if content.len() > MAX_FILE_SIZE {
         problems.push(format!(
             "{} bytes exceeds the {MAX_FILE_SIZE}-byte limit",
             content.len()
@@ -233,8 +249,28 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         }) {
             problems.push("hardcoded fingerprint-shaped string".to_owned());
         }
+        if is_brand_svg {
+            if !text.trim_start().starts_with("<svg") {
+                problems.push("brand SVG must start with <svg".to_owned());
+            }
+            if lower.contains("<image") {
+                problems.push("brand SVG must not embed raster <image> elements".to_owned());
+            }
+            let without_xmlns = lower.replace("http://www.w3.org/2000/svg", "");
+            if without_xmlns.contains("http://") || without_xmlns.contains("https://") {
+                problems.push("brand SVG must not reference external URLs".to_owned());
+            }
+        }
         let media_tags = ["<svg", "<img", "<video", "<audio", "<picture", "<iframe"];
-        if (ext.as_deref() == Some("md") && lower.contains("!["))
+        if path == "README.md" {
+            let blocked_tags = ["<svg", "<video", "<audio", "<iframe"];
+            if lower.contains("![")
+                || blocked_tags.iter().any(|tag| lower.contains(tag))
+                || !readme_media_tags_allowed(&lower)
+            {
+                problems.push("embedded media markup".to_owned());
+            }
+        } else if (ext.as_deref() == Some("md") && lower.contains("!["))
             || (matches!(ext.as_deref(), Some("md" | "txt" | "json" | "yaml" | "yml"))
                 && media_tags.iter().any(|tag| lower.contains(tag)))
         {
@@ -283,6 +319,39 @@ pub fn check(path: &str, content: &[u8]) -> Vec<String> {
         }
     }
     problems
+}
+
+/// In `README.md` only, permits `<img ...>` and `<source ...>` tags whose
+/// `src`/`srcset` attribute points exclusively to one of [`BRAND_SVGS`] or a
+/// `https://img.shields.io/` status badge.
+fn readme_media_tags_allowed(lower: &str) -> bool {
+    let extract_attr = |tag: &str, attr: &str| -> Option<String> {
+        let needle = format!("{attr}=\"");
+        let start = tag.find(&needle)? + needle.len();
+        let rest = &tag[start..];
+        let end = rest.find('"')?;
+        Some(rest[..end].to_owned())
+    };
+    for (tag_open, attr, allow_shields) in [("<img", "src", true), ("<source", "srcset", false)] {
+        let mut rest = lower;
+        while let Some(at) = rest.find(tag_open) {
+            let after = &rest[at..];
+            let Some(end) = after.find('>') else {
+                return false;
+            };
+            let tag = &after[..=end];
+            let Some(target) = extract_attr(tag, attr) else {
+                return false;
+            };
+            let allowed = BRAND_SVGS.contains(&target.as_str())
+                || (allow_shields && target.starts_with("https://img.shields.io/"));
+            if !allowed {
+                return false;
+            }
+            rest = &after[end + 1..];
+        }
+    }
+    true
 }
 
 /// Whether a patch has a section that carries a binary change as text,
@@ -493,5 +562,56 @@ mod tests {
         assert!(!check("notes.md", "hidden\u{200b}text".as_bytes()).is_empty());
         let decimals = vec!["42"; 600].join(",");
         assert!(!check("data.rs", decimals.as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn accepts_pinned_brand_svgs_and_readme_hero_while_rejecting_other_media() {
+        let svg = b"<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 120 120\"><path d=\"M10 10h100v100H10z\"/></svg>\n";
+        assert!(check("docs/brand/palmera-mark.svg", svg).is_empty());
+        assert!(check("docs/brand/palmera-mark-light.svg", svg).is_empty());
+        // Arbitrary SVGs remain rejected.
+        assert!(!check("docs/brand/other.svg", svg).is_empty());
+        // Brand SVGs still reject embedded raster images, external URLs, and oversize blobs.
+        assert!(
+            !check(
+                "docs/brand/palmera-mark.svg",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"><image href=\"x\"/></svg>"
+            )
+            .is_empty()
+        );
+        assert!(
+            !check(
+                "docs/brand/palmera-mark.svg",
+                b"<svg xmlns=\"http://www.w3.org/2000/svg\"><a href=\"https://example.invalid\"/></svg>"
+            )
+            .is_empty()
+        );
+        assert!(
+            !check(
+                "docs/brand/palmera-mark.svg",
+                format!("<svg>{}</svg>", " ".repeat(9000)).as_bytes()
+            )
+            .is_empty()
+        );
+        // README.md allows only pinned brand marks and img.shields.io badges.
+        let hero = concat!(
+            "<picture>\n",
+            "  <source media=\"(prefers-color-scheme: dark)\" srcset=\"docs/brand/palmera-mark.svg\">\n",
+            "  <img src=\"docs/brand/palmera-mark-light.svg\" alt=\"Palmera\" width=\"112\">\n",
+            "</picture>\n",
+            "<img src=\"https://img.shields.io/badge/license-GPL--3.0-1d7a6e?style=for-the-badge\" alt=\"GPL-3.0\">\n"
+        );
+        assert!(check("README.md", hero.as_bytes()).is_empty());
+        assert!(
+            !check("README.md", b"<img src=\"docs/shot.png\" alt=\"x\">\n").is_empty()
+        );
+        assert!(
+            !check("README.md", b"<img src=\"https://example.invalid/a.png\">\n").is_empty()
+        );
+        assert!(
+            !check("README.md", b"<svg viewBox=\"0 0 10 10\"/>\n").is_empty()
+        );
+        // Other Markdown files still forbid every media tag, including brand marks.
+        assert!(!check("docs/other.md", hero.as_bytes()).is_empty());
     }
 }

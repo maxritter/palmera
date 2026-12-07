@@ -184,7 +184,7 @@ struct QueueDesc {
 /// [`QueueDesc::options`]: the queue submits only at the title's Submit.
 const AUTO_SUBMIT_DISABLED: u64 = 1;
 
-/// mac: `MACBOX_DSTORAGE_OPTIONS=1` (off by default): a queue created
+/// mac: `PALMERA_DSTORAGE_OPTIONS=1` (off by default): a queue created
 /// with auto-submit disabled is not submitted half full, only at the
 /// title's Submit (and when it is full while the title waits to enqueue,
 /// which it could not get out of otherwise). Without it every queue
@@ -193,10 +193,10 @@ const AUTO_SUBMIT_DISABLED: u64 = 1;
 fn options_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("MACBOX_DSTORAGE_OPTIONS").is_some_and(|v| v == "1");
+        let on = std::env::var_os("PALMERA_DSTORAGE_OPTIONS").is_some_and(|v| v == "1");
         if on {
             tracing::info!(
-                "MACBOX_DSTORAGE_OPTIONS=1: DirectStorage queues created with auto-submit disabled wait for the title's Submit"
+                "PALMERA_DSTORAGE_OPTIONS=1: DirectStorage queues created with auto-submit disabled wait for the title's Submit"
             );
         }
         on
@@ -376,7 +376,7 @@ struct Lanes {
     pages: u64,
     since: Option<std::time::Instant>,
     /// mac: commands keep the sequence numbers of their enqueue order while
-    /// held ([`order_on`], `MACBOX_DSTORAGE_ORDER=1`; macOS Metal port
+    /// held ([`order_on`], `PALMERA_DSTORAGE_ORDER=1`; macOS Metal port
     /// f28024f6).
     ordered: bool,
     /// mac: Submits that released held commands after reads queued behind
@@ -389,17 +389,17 @@ struct Lanes {
 /// mac: whether DirectStorage commands keep the sequence numbers of their
 /// enqueue order while a queue that submitted itself holds them (from
 /// macOS Metal port f28024f6, their issue): only with
-/// `MACBOX_DSTORAGE_ORDER=1`. Without it a held read into physical pages,
+/// `PALMERA_DSTORAGE_ORDER=1`. Without it a held read into physical pages,
 /// and a status entry behind it, are numbered only at the title's Submit:
 /// after plain reads queued later, so held reads start after those, and a
 /// status entry waits for later reads and can report their failure.
 fn order_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("MACBOX_DSTORAGE_ORDER").is_some_and(|v| v != "0");
+        let on = std::env::var_os("PALMERA_DSTORAGE_ORDER").is_some_and(|v| v != "0");
         if on {
             tracing::info!(
-                "MACBOX_DSTORAGE_ORDER=1: held DirectStorage reads and status entries keep their enqueue order"
+                "PALMERA_DSTORAGE_ORDER=1: held DirectStorage reads and status entries keep their enqueue order"
             );
         }
         on
@@ -489,9 +489,9 @@ fn scheduler() -> Option<&'static Scheduler> {
         })
         .as_ref()?;
     STARTED.call_once(|| {
-        // `MACBOX_DSTORAGE_WORKERS`: more reads in flight for storage
+        // `PALMERA_DSTORAGE_WORKERS`: more reads in flight for storage
         // with a long wait per read (a network share), else one per core.
-        let workers = std::env::var("MACBOX_DSTORAGE_WORKERS")
+        let workers = std::env::var("PALMERA_DSTORAGE_WORKERS")
             .ok()
             .and_then(|v| v.trim().parse::<usize>().ok())
             .filter(|&n| (1..=256).contains(&n))
@@ -983,7 +983,7 @@ fn queue(this: QueueRef, command: Command) {
             && !lane.unsubmitted.is_empty()
         {
             // mac: full of requests that wait for a Submit the title cannot
-            // make while it waits here (`MACBOX_DSTORAGE_OPTIONS`), or a tiny
+            // make while it waits here (`PALMERA_DSTORAGE_OPTIONS`), or a tiny
             // queue filled before auto-submit triggered.
             if !lane.auto_submit {
                 static WARNED: AtomicBool = AtomicBool::new(false);
@@ -1039,7 +1039,7 @@ extern "system" fn submit(this: QueueRef) {
         let place = if ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
         tracing::info!(
             "dstorage: {submits} Submits released held commands after later reads: reads reordered {reads}, \
-             statuses matched {statuses} (MACBOX_DSTORAGE_ORDER={order}: {place})"
+             statuses matched {statuses} (PALMERA_DSTORAGE_ORDER={order}: {place})"
         );
     }
 }
@@ -1172,11 +1172,11 @@ fn bcpack_tables() -> Result<&'static Tables, HRESULT> {
     }
 }
 
-/// Load BCPack constant tables from `MACBOX_BCPACK_TABLES` if set, otherwise
+/// Load BCPack constant tables from `PALMERA_BCPACK_TABLES` if set, otherwise
 /// use the built-in format constant tables bundled in `gdk-formats`.
 #[cfg(not(test))]
 fn load_bcpack_tables() -> Result<Tables, String> {
-    if let Some(path) = std::env::var_os("MACBOX_BCPACK_TABLES").filter(|v| !v.is_empty()) {
+    if let Some(path) = std::env::var_os("PALMERA_BCPACK_TABLES").filter(|v| !v.is_empty()) {
         let bytes = std::fs::read(&path)
             .map_err(|e| format!("reading {}: {e}", std::path::Path::new(&path).display()))?;
         return Tables::parse(&bytes).map_err(|e| format!("parsing BCPack tables: {e}"));
@@ -2153,7 +2153,7 @@ mod tests {
         (started, results(), l.overtaken)
     }
 
-    /// mac: with `MACBOX_DSTORAGE_ORDER=1` (macOS Metal port
+    /// mac: with `PALMERA_DSTORAGE_ORDER=1` (macOS Metal port
     /// f28024f6), the held page read starts ahead of plain read C, queued
     /// after it, and each status entry reports its own segment: status 0
     /// `S_OK`, status 1 plain read B's failure.
@@ -2338,7 +2338,7 @@ mod tests {
         };
         let mut queue = std::ptr::null_mut();
         assert_eq!(create(factory(), &desc, std::ptr::null(), &mut queue), S_OK);
-        // Force `auto_submit = false` regardless of `MACBOX_DSTORAGE_OPTIONS` so
+        // Force `auto_submit = false` regardless of `PALMERA_DSTORAGE_OPTIONS` so
         // this regression always tests the full-queue forced-submit path.
         // SAFETY: `queue` was just created by `factory` as an `Instance<Queue>`.
         let id = unsafe { &*queue.cast::<Instance<Queue>>() }.state.id;

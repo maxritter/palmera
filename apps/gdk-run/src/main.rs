@@ -1,4 +1,4 @@
-//! `macbox`: the command-line front end.
+//! `palmera`: the command-line front end.
 //!
 //! Every command reads the user's own files and writes only to stdout or to
 //! the user's cache directory (outside the repository).
@@ -74,7 +74,7 @@ enum Command {
     /// translator and report what it cannot handle yet.
     Translate {
         paths: Vec<PathBuf>,
-        /// Check emitted DXIL with dxil.dll's validator (`MACBOX_DXIL`,
+        /// Check emitted DXIL with dxil.dll's validator (`PALMERA_DXIL`,
         /// else the newest Windows SDK's).
         #[arg(long)]
         validate: bool,
@@ -145,7 +145,7 @@ static ALLOC: gdk_gpu::CountingAlloc = gdk_gpu::CountingAlloc;
 
 fn main() -> Result<()> {
     gdk_core::logging::init("info");
-    // The audio recorder `run` starts for `MACBOX_AUDIO_CAPTURE`.
+    // The audio recorder `run` starts for `PALMERA_AUDIO_CAPTURE`.
     #[cfg(all(windows, feature = "diagnostics"))]
     if gdk_hle::modules::audio::capture::child() {
         return Ok(());
@@ -236,7 +236,7 @@ fn main() -> Result<()> {
 #[cfg(windows)]
 fn gpu_check() -> Result<()> {
     let support = gdk_gpu::host_mesh_support()
-        .ok_or_else(|| anyhow::anyhow!("could not initialise MacBox's D3D12 host"))?;
+        .ok_or_else(|| anyhow::anyhow!("could not initialise Palmera's D3D12 host"))?;
     let status = |feature| match feature {
         Some(true) => "supported",
         Some(false) => "unsupported",
@@ -254,7 +254,7 @@ fn gpu_check() -> Result<()> {
 #[cfg(not(windows))]
 fn gpu_check() -> Result<()> {
     anyhow::bail!(
-        "gpu-check requires the Windows build of MacBox. On macOS run tools/macos/run.sh gpu-check"
+        "gpu-check requires the Windows build of Palmera. On macOS run tools/macos/run.sh gpu-check"
     )
 }
 
@@ -282,7 +282,7 @@ fn show_config() -> Result<()> {
 }
 
 /// Reports each configured path the asset policy refuses, and fails if
-/// there is one, so that `macbox config` exits nonzero.
+/// there is one, so that `palmera config` exits nonzero.
 fn check_policy(cfg: &gdk_core::Config) -> Result<()> {
     let mut violations = 0;
     for p in cfg
@@ -312,7 +312,7 @@ pub(crate) fn default_paths(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
     let all: Vec<PathBuf> = cfg.game_dir.into_iter().chain(cfg.test_titles).collect();
     anyhow::ensure!(
         !all.is_empty(),
-        "no paths given and none configured (see macbox.example.toml)"
+        "no paths given and none configured (see palmera.example.toml)"
     );
     Ok(all)
 }
@@ -335,7 +335,7 @@ mod tests {
     }
 
     fn outside() -> PathBuf {
-        std::env::temp_dir().join("macbox-config-test")
+        std::env::temp_dir().join("palmera-config-test")
     }
 
     #[test]

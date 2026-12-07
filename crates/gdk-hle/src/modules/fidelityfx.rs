@@ -1,6 +1,6 @@
 //! `amd_fidelityfx_loader_xbox.dll`: AMD FidelityFX's API, served by the
 //! host's PC build of it on the host GPU when the user names a folder that
-//! holds one (`MACBOX_FIDELITYFX_DIR`). Without it, or if it offers no
+//! holds one (`PALMERA_FIDELITYFX_DIR`). Without it, or if it offers no
 //! upscaler for the host GPU, this module stays out of the registry and the
 //! title's own console DLLs run as before.
 //!
@@ -150,7 +150,7 @@ macro_rules! once {
 mod spatial;
 
 /// Serves the title's FidelityFX calls with the PC upscaler in `dir`
-/// (`MACBOX_FIDELITYFX_DIR`) if it offers one for the host GPU; else the
+/// (`PALMERA_FIDELITYFX_DIR`) if it offers one for the host GPU; else the
 /// title's own DLLs run. Call once, before the import registry is first
 /// used: it holds this module only when serving.
 pub fn use_host_dir(dir: Option<&Path>) {
@@ -160,7 +160,7 @@ pub fn use_host_dir(dir: Option<&Path>) {
     }
     let Some(dir) = dir else {
         tracing::info!(
-            "no FidelityFX folder (MACBOX_FIDELITYFX_DIR): a title's own FidelityFX DLLs run"
+            "no FidelityFX folder (PALMERA_FIDELITYFX_DIR): a title's own FidelityFX DLLs run"
         );
         return;
     };

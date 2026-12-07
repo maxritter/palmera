@@ -102,15 +102,15 @@ pub(crate) struct State {
     /// The run of indirect draws being recorded whose clamps go to the host
     /// list before (`crate::indirect::hoisting_at`).
     hoist: Option<Hoist>,
-    /// mac: table entries prepared in this list (`MACBOX_TABLE_MEMO`, from
+    /// mac: table entries prepared in this list (`PALMERA_TABLE_MEMO`, from
     /// macOS port; empty without it).
     memo: table_memo::Memo,
-    /// mac: draws by viewport and target size (`MACBOX_RENDER_SIZE_LOG=1`,
+    /// mac: draws by viewport and target size (`PALMERA_RENDER_SIZE_LOG=1`,
     /// `crate::render_size`; empty without it).
     render_size: crate::render_size::Tally,
 }
 
-/// mac: table entries a list prepared already (`MACBOX_TABLE_MEMO`).
+/// mac: table entries a list prepared already (`PALMERA_TABLE_MEMO`).
 pub(crate) mod table_memo;
 
 /// Where the clamps of a run of indirect draws go: `clamps`, the host list
@@ -194,7 +194,7 @@ static DROPPED: AtomicU64 = AtomicU64::new(0);
 /// mac: why each of [`DROPPED`] was not run.
 #[derive(Clone, Copy)]
 enum Cause {
-    /// Its pipeline is left out (`MACBOX_SKIP_PIPELINES`, diagnostics).
+    /// Its pipeline is left out (`PALMERA_SKIP_PIPELINES`, diagnostics).
     #[cfg_attr(not(feature = "diagnostics"), allow(dead_code))]
     Skipped,
     /// A dispatch of the BVH builder, which runs whole or not at all.
@@ -281,7 +281,7 @@ fn bind_cache_enabled_value(value: Option<&std::ffi::OsStr>) -> bool {
 
 fn bind_cache_enabled() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| bind_cache_enabled_value(std::env::var_os("MACBOX_BIND_CACHE").as_deref()))
+    *ON.get_or_init(|| bind_cache_enabled_value(std::env::var_os("PALMERA_BIND_CACHE").as_deref()))
 }
 
 /// The host address of a root view: its buffer's host copy, or for a
@@ -786,7 +786,7 @@ impl State {
             unsafe { l.SetPipelineState(&p.pso) };
             (self.host_pipeline, self.host_roots[1]) = (p.pso.as_raw() as usize, 0);
         }
-        // mac: `MACBOX_RENDER_SIZE_LOG=1` (`crate::render_size`).
+        // mac: `PALMERA_RENDER_SIZE_LOG=1` (`crate::render_size`).
         if crate::render_size::on() {
             self.note_render_size();
         }
@@ -794,7 +794,7 @@ impl State {
     }
 
     /// mac: counts the draw being prepared by its viewport and target size
-    /// (`MACBOX_RENDER_SIZE_LOG=1`, `crate::render_size`).
+    /// (`PALMERA_RENDER_SIZE_LOG=1`, `crate::render_size`).
     fn note_render_size(&mut self) {
         let viewport = self
             .fixed
@@ -932,7 +932,7 @@ impl State {
                         list.mark_widened_heap(&host.viewed);
                     }
                     // macOS port: the background uploader looks at
-                    // the heap once a frame (`MACBOX_HEAP_WORKER=1`).
+                    // the heap once a frame (`PALMERA_HEAP_WORKER=1`).
                     if crate::heap_worker::on() {
                         static KICKED_FRAME: AtomicU64 = AtomicU64::new(u64::MAX);
                         let frame = crate::queue::presented();
@@ -1043,7 +1043,7 @@ impl State {
                         None => self.user_value(compute, u.slot, u.root, u.dword),
                     };
                 }
-                // mac (prep115, `MACBOX_READ_MARKS=host`): the read marks
+                // mac (prep115, `PALMERA_READ_MARKS=host`): the read marks
                 // left to the host, from the user data the shader gets, and
                 // for those that read title memory what it is read through,
                 // for the submission.
@@ -1217,7 +1217,7 @@ impl State {
             }
             return index.map(|slot| (slot, 0));
         }
-        // mac: `MACBOX_WITHHELD_COPIES=all`: a program using title memory
+        // mac: `PALMERA_WITHHELD_COPIES=all`: a program using title memory
         // writes a host copy, never an alias or a view.
         if uav
             && list.writes_memory()
@@ -1249,7 +1249,7 @@ impl State {
             (address, len)
         };
         shadow.refresh(list, refresh_at, refresh_len);
-        // mac: `MACBOX_ALIAS_PHYSICAL=verify`: the view `=gpu` would bind.
+        // mac: `PALMERA_ALIAS_PHYSICAL=verify`: the view `=gpu` would bind.
         crate::alias_verify::check(
             if uav { crate::alias_verify::Bind::RootUav } else { crate::alias_verify::Bind::Root },
             &shadow,
@@ -1406,7 +1406,7 @@ impl State {
 
     /// Runs a dispatch with the console's dispatch flags (`DispatchX`). Of
     /// them the host follows [`THREAD_COUNTS`] where the pipeline has a form
-    /// for it (the BVH builder's under `MACBOX_BVH_BUILDER=1`,
+    /// for it (the BVH builder's under `PALMERA_BVH_BUILDER=1`,
     /// `crate::pipeline::counted`): the counts are then threads, run as the
     /// groups that hold them by that form, whose lanes past the counts start
     /// with EXEC off. A builder pipeline whose form is refused does not run
@@ -1575,7 +1575,7 @@ impl State {
         }
     }
 
-    /// mac (prep115, `MACBOX_READ_MARKS=host`): what the host read marks of
+    /// mac (prep115, `PALMERA_READ_MARKS=host`): what the host read marks of
     /// translation `t` are worked out from at the submission, for a draw or
     /// dispatch binding the user-data dwords `values`: its root views' title
     /// addresses, its view heap, and the title address of the first byte of
@@ -1632,7 +1632,7 @@ impl State {
         let (Some(host), Some(index)) = (heap.host(), heap.index(handle)) else {
             return;
         };
-        // mac: `MACBOX_TABLE_MEMO`: nothing to do if it stands as prepared.
+        // mac: `PALMERA_TABLE_MEMO`: nothing to do if it stands as prepared.
         let memo = self.memo.begin(list, Some((host, index)), handle, u.kind);
         if matches!(memo, table_memo::Entry::Skip) {
             return;
@@ -1847,13 +1847,13 @@ impl State {
         }
     }
 
-    /// In a listed frame, for a pipeline with a shader `MACBOX_TRACE_READS`
+    /// In a listed frame, for a pipeline with a shader `PALMERA_TRACE_READS`
     /// names: every view its shaders read through a table, one line each
     /// (a texture with its resource, as the target dumps name it). A
     /// buffer's first bytes follow as hex dwords, as title memory holds
     /// them now and as the host copy does once the list has run; a
     /// texture's values are logged when its submission has run
-    /// (`crate::capture`, with `MACBOX_DUMP_TARGETS`; nothing is saved).
+    /// (`crate::capture`, with `PALMERA_DUMP_TARGETS`; nothing is saved).
     #[cfg(feature = "diagnostics")]
     fn probe_reads(&self, list: &HostList, compute: bool) {
         /// Bytes of a buffer shown.
@@ -2246,7 +2246,7 @@ impl State {
         // ours comes between the draws. That list reads the arguments and
         // the count, so both are brought up to date with it (the count
         // with this list too, whose execution reads it).
-        // An indirect dispatch's too, with MACBOX_DISPATCH_CLAMPS: a run of
+        // An indirect dispatch's too, with PALMERA_DISPATCH_CLAMPS: a run of
         // them ends at a barrier, not at a dispatch.
         let hoists = if kind == DISPATCH {
             crate::indirect::hoisting_dispatches_at(list.ab()) && self.hoists_dispatches_into(list)
@@ -2271,7 +2271,7 @@ impl State {
                 clamps.note_op(|| format!("hoisted clamp of indirect kind {kind} max {max} at {arguments:#x}"));
                 Some(out)
             });
-        // mac: `MACBOX_DISPATCH_BATCH`: a dispatch of one record and no
+        // mac: `PALMERA_DISPATCH_BATCH`: a dispatch of one record and no
         // count, clamped in a batch of its run in this list
         // (`crate::indirect::dispatch_batch`).
         let batched = (hoisted.is_none()
@@ -2291,7 +2291,7 @@ impl State {
         if let Some((s, at)) = &counter {
             s.refresh(list, *at, 4);
         }
-        // mac: `MACBOX_ALIAS_PHYSICAL=verify`: the views `=gpu` would bind.
+        // mac: `PALMERA_ALIAS_PHYSICAL=verify`: the views `=gpu` would bind.
         crate::alias_verify::check(
             crate::alias_verify::Bind::Arguments,
             &args,
@@ -2476,7 +2476,7 @@ fn readable(list: &HostList, u: &UsedResource, view: &View, marked: bool) {
         }),
         _ => crate::descriptor::host::view_copy(view),
     };
-    // mac: `MACBOX_ALIAS_PHYSICAL=verify`: the view `=gpu` would bind.
+    // mac: `PALMERA_ALIAS_PHYSICAL=verify`: the view `=gpu` would bind.
     if crate::alias_physical::verifying() {
         let uav = u.kind == ResourceType::Uav;
         let layout = match *view {
@@ -2629,7 +2629,7 @@ fn has_root_views(t: &gdk_shader::emit::HostShader) -> bool {
 
 /// The console's own primitive topologies.
 /// `DispatchX`'s flag that the counts are threads, not groups: the console's
-/// dispatch initiator bit `USE_THREAD_DIMENSIONS` (DexNom/MacBox bc3cd4b0,
+/// dispatch initiator bit `USE_THREAD_DIMENSIONS` (DexNom/Palmera bc3cd4b0,
 /// macOS port, upstream/macOS Metal port ,
 /// where it was measured on the BVH builder's box unpackers).
 const THREAD_COUNTS: u32 = 0x20;
@@ -2666,7 +2666,7 @@ const QUAD_STRIP: u32 = 20;
 
 #[cfg(test)]
 mod tests {
-    // mac: `MACBOX_TABLE_MEMO` (macOS port).
+    // mac: `PALMERA_TABLE_MEMO` (macOS port).
     mod table_memo;
     mod tracked_rows;
 
@@ -3137,7 +3137,7 @@ void main() {
     }
 
     /// The order of a title copy and a dispatch before it, on the GPU
-    /// (`MACBOX_COPY_ORDER=split`, `crate::host::copy_order_parts`). Two
+    /// (`PALMERA_COPY_ORDER=split`, `crate::host::copy_order_parts`). Two
     /// host lists: the first reads 16 dwords of a buffer into one output,
     /// the second copies new values over them and reads them into another
     /// output. Run as one submission, both outputs hold the new values (a
@@ -3154,7 +3154,7 @@ void main() {
     }
 
     /// [`a_copy_keeps_its_order_with_an_earlier_lists_dispatch_when_the_piece_is_split`]
-    /// with the 16 dwords in aliased title memory (`MACBOX_ALIAS_BUFFERS`,
+    /// with the 16 dwords in aliased title memory (`PALMERA_ALIAS_BUFFERS`,
     /// `crate::alias`): the GPU reads the title's memory itself, so only when
     /// the copy is made decides what each dispatch reads. As one submission
     /// both read the new values, as with a host copy; split, the copy is made
@@ -3621,7 +3621,7 @@ void main() { dst.Store4(0, asuint(src[1])); }
     }
 
     /// mac: the same with three heap-writing draws of the heap before the
-    /// barrier (`MACBOX_CENSUS_FAST=1` puts its ranges in once).
+    /// barrier (`PALMERA_CENSUS_FAST=1` puts its ranges in once).
     #[test]
     fn a_heap_written_by_several_draws_before_its_barrier_widens_as_by_one() {
         late_widened_view(3);
@@ -4297,7 +4297,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     /// keep what the host texture held.
     #[test]
     fn a_write_into_one_page_uploads_its_rows_alone() {
-        // mac:'s path is behind `MACBOX_DIRTY_ROWS`.
+        // mac:'s path is behind `PALMERA_DIRTY_ROWS`.
         crate::texture::ROWS_IN_TEST.set(true);
         let Some(host) = crate::host::host() else {
             return; // no host GPU here

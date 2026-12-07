@@ -8,7 +8,7 @@
 //! with `=<value B>` that value, read by the switch's own rule. The side
 //! flips at the present (`crate::queue`), after the submission left to the
 //! host GPU is finished, every `<seconds>` of wall time, from the first
-//! frame that ran `MACBOX_AB_AFTER` draws on the host (default 500, the
+//! frame that ran `PALMERA_AB_AFTER` draws on the host (default 500, the
 //! world's first frame as the frame recorder and the captures count it).
 //! A frame's lines (`ab=` on "held work this frame" and "title memory this
 //! frame", and the frame line) name the side its work ran on.
@@ -34,23 +34,23 @@ use std::sync::{Mutex, OnceLock};
 /// The switches a toggle may name, and `none`, which flips sides and
 /// changes nothing (the A/A check).
 pub(crate) const SWITCHES: [&str; 18] = [
-    "MACBOX_SYNC_EPOCH",
-    "MACBOX_FLUSH_OVERLAPPING",
-    "MACBOX_COPY_BACK_SPLIT",
-    "MACBOX_COPY_BACK_SPANS",
-    "MACBOX_PARALLEL_COPIES",
-    "MACBOX_TEXTURE_ONCE_PER_FRAME",
-    "MACBOX_UNMAPPED_SPLIT",
-    "MACBOX_DIRTY_ROWS",
-    "MACBOX_SNAPSHOT_SPANS",
-    "MACBOX_QUICK_SYNC",
-    "MACBOX_HEAP_SYNC_FAST",
-    "MACBOX_PLACED_AT_ONCE",
-    "MACBOX_BATCH_CLAMPS",
-    "MACBOX_DISPATCH_CLAMPS",
-    "MACBOX_DISPATCH_BATCH",
-    "MACBOX_COPY_ORDER",
-    "MACBOX_WIDENED_IN_PLACE",
+    "PALMERA_SYNC_EPOCH",
+    "PALMERA_FLUSH_OVERLAPPING",
+    "PALMERA_COPY_BACK_SPLIT",
+    "PALMERA_COPY_BACK_SPANS",
+    "PALMERA_PARALLEL_COPIES",
+    "PALMERA_TEXTURE_ONCE_PER_FRAME",
+    "PALMERA_UNMAPPED_SPLIT",
+    "PALMERA_DIRTY_ROWS",
+    "PALMERA_SNAPSHOT_SPANS",
+    "PALMERA_QUICK_SYNC",
+    "PALMERA_HEAP_SYNC_FAST",
+    "PALMERA_PLACED_AT_ONCE",
+    "PALMERA_BATCH_CLAMPS",
+    "PALMERA_DISPATCH_CLAMPS",
+    "PALMERA_DISPATCH_BATCH",
+    "PALMERA_COPY_ORDER",
+    "PALMERA_WIDENED_IN_PLACE",
     NOTHING,
 ];
 
@@ -60,44 +60,44 @@ pub(crate) const NOTHING: &str = "none";
 /// Switches asked for often that a toggle cannot flip, and why.
 const REFUSED: [(&str, &str); 7] = [
     (
-        "MACBOX_ASYNC_",
+        "PALMERA_ASYNC_",
         "the async set (cached by several dependents, a thread started once)",
     ),
     (
-        "MACBOX_FLIGHTS",
+        "PALMERA_FLIGHTS",
         "the async set (cached by several dependents, a thread started once)",
     ),
     (
-        "MACBOX_SHADER_OPT",
+        "PALMERA_SHADER_OPT",
         "it changes shader translation (separate runs, in blocks)",
     ),
     (
-        "MACBOX_UAV_SIZE_LEVEL0",
+        "PALMERA_UAV_SIZE_LEVEL0",
         "it changes shader translation (separate runs, in blocks)",
     ),
     (
-        "MACBOX_HALVES_",
+        "PALMERA_HALVES_",
         "it changes shader translation (separate runs, in blocks)",
     ),
     (
-        "MACBOX_BVH_",
+        "PALMERA_BVH_",
         "it changes shader translation (separate runs, in blocks)",
     ),
     (
-        "MACBOX_SHADER_CLEAN",
+        "PALMERA_SHADER_CLEAN",
         "it changes shader translation (separate runs, in blocks)",
     ),
 ];
 
 /// The draws a frame runs on the host from which flipping starts when
-/// `MACBOX_AB_AFTER` does not say: the world's first frame
+/// `PALMERA_AB_AFTER` does not say: the world's first frame
 /// (`crate::capture`, `replay::plain::WORLD_DRAWS`).
 const WORLD_DRAWS: u64 = 500;
 
-/// What `MACBOX_AB` asks for.
+/// What `PALMERA_AB` asks for.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Spec {
-    /// The switch, with its `MACBOX_` prefix.
+    /// The switch, with its `PALMERA_` prefix.
     pub(crate) name: String,
     /// Side B's value (`=<value B>`), else the opposite of side A.
     pub(crate) value: Option<String>,
@@ -105,34 +105,34 @@ pub(crate) struct Spec {
     pub(crate) seconds: f64,
 }
 
-/// `MACBOX_AB`'s rule: `<SWITCH>[=<value B>]:<seconds>`; the `MACBOX_`
+/// `PALMERA_AB`'s rule: `<SWITCH>[=<value B>]:<seconds>`; the `PALMERA_`
 /// prefix may be left out, and the value may hold `:` (the seconds are
 /// after the last). The switch must be one of [`SWITCHES`].
 pub(crate) fn parse(text: &str) -> Result<Spec, String> {
     let text = text.trim();
     let (head, seconds) = text.rsplit_once(':').ok_or_else(|| {
-        format!("MACBOX_AB={text}: no seconds (MACBOX_AB=<SWITCH>[=<value B>]:<seconds>)")
+        format!("PALMERA_AB={text}: no seconds (PALMERA_AB=<SWITCH>[=<value B>]:<seconds>)")
     })?;
     let seconds: f64 = seconds
         .trim()
         .parse()
         .ok()
         .filter(|s: &f64| s.is_finite() && *s >= 0.5)
-        .ok_or_else(|| format!("MACBOX_AB={text}: the seconds must be a number of 0.5 or more"))?;
+        .ok_or_else(|| format!("PALMERA_AB={text}: the seconds must be a number of 0.5 or more"))?;
     let (name, value) = match head.split_once('=') {
         Some((name, value)) => (name.trim(), Some(value.trim().to_owned())),
         None => (head.trim(), None),
     };
     if name.is_empty() {
-        return Err(format!("MACBOX_AB={text}: no switch"));
+        return Err(format!("PALMERA_AB={text}: no switch"));
     }
-    let name = if name == NOTHING || name.starts_with("MACBOX_") {
+    let name = if name == NOTHING || name.starts_with("PALMERA_") {
         name.to_owned()
     } else {
-        format!("MACBOX_{name}")
+        format!("PALMERA_{name}")
     };
     if name == NOTHING && value.is_some() {
-        return Err(format!("MACBOX_AB={text}: `{NOTHING}` takes no value"));
+        return Err(format!("PALMERA_AB={text}: `{NOTHING}` takes no value"));
     }
     if !SWITCHES.contains(&name.as_str()) {
         let why = REFUSED
@@ -143,7 +143,7 @@ pub(crate) fn parse(text: &str) -> Result<Spec, String> {
                 |(_, why)| why,
             );
         return Err(format!(
-            "MACBOX_AB={text}: {name} cannot be flipped while running: {why}; nothing flips \
+            "PALMERA_AB={text}: {name} cannot be flipped while running: {why}; nothing flips \
              (accepted: {})",
             SWITCHES.join(", ")
         ));
@@ -155,7 +155,7 @@ pub(crate) fn parse(text: &str) -> Result<Spec, String> {
     })
 }
 
-/// `MACBOX_AB_AFTER`'s rule: a number of draws, else [`WORLD_DRAWS`].
+/// `PALMERA_AB_AFTER`'s rule: a number of draws, else [`WORLD_DRAWS`].
 fn after(value: Option<&str>) -> u64 {
     value
         .and_then(|v| v.trim().parse().ok())
@@ -227,7 +227,7 @@ fn toggle() -> Option<&'static Spec> {
     static TOGGLE: OnceLock<Option<Spec>> = OnceLock::new();
     TOGGLE
         .get_or_init(|| {
-            let text = std::env::var("MACBOX_AB")
+            let text = std::env::var("PALMERA_AB")
                 .ok()
                 .filter(|t| !t.trim().is_empty())?;
             match parse(&text) {
@@ -344,7 +344,7 @@ pub(crate) fn take_flip() -> bool {
     FLIPPED.load(Relaxed) && FLIPPED.swap(false, Relaxed)
 }
 
-/// mac (`MACBOX_LANDER=2`, the present sent ahead): whether `MACBOX_AB`
+/// mac (`PALMERA_LANDER=2`, the present sent ahead): whether `PALMERA_AB`
 /// toggles (its clock is the frame's: the present settles for it).
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn on() -> bool {
@@ -376,17 +376,17 @@ pub(crate) fn present(
     let mut guard = RUN.lock().unwrap_or_else(|e| e.into_inner());
     if guard.is_none() {
         if let Some(why) = blocked(&spec.name, spec.value.as_deref()) {
-            tracing::error!("MACBOX_AB: {why}; nothing flips");
+            tracing::error!("PALMERA_AB: {why}; nothing flips");
             REFUSED_NOW.store(true, Relaxed);
             return;
         }
-        let after = after(std::env::var("MACBOX_AB_AFTER").ok().as_deref());
+        let after = after(std::env::var("PALMERA_AB_AFTER").ok().as_deref());
         let set = std::env::var(&spec.name).ok();
         tracing::info!(
             switch = spec.name,
             seconds = spec.seconds,
             after,
-            "MACBOX_AB: {} flips every {} s from the first frame of {after} draws or more: side A as the environment \
+            "PALMERA_AB: {} flips every {} s from the first frame of {after} draws or more: side A as the environment \
              sets it ({}), side B {}",
             spec.name,
             spec.seconds,
@@ -400,7 +400,7 @@ pub(crate) fn present(
             && spec.value.as_deref().map(str::trim) == set.as_deref().map(str::trim)
         {
             tracing::warn!(
-                "MACBOX_AB: side B's value is the one the environment sets: both sides are the same (an A/A run)"
+                "PALMERA_AB: side B's value is the one the environment sets: both sides are the same (an A/A run)"
             );
         }
         *guard = Some(Run {
@@ -420,7 +420,7 @@ pub(crate) fn present(
         tracing::info!(
             frame,
             draws,
-            "MACBOX_AB: started, side A for {} s",
+            "PALMERA_AB: started, side A for {} s",
             spec.seconds
         );
     }
@@ -432,7 +432,7 @@ pub(crate) fn present(
             frame,
             side,
             switch = spec.name,
-            "MACBOX_AB: the frames after this one run on side {side}"
+            "PALMERA_AB: the frames after this one run on side {side}"
         );
     }
 }
@@ -452,21 +452,21 @@ mod tests {
     #[test]
     fn a_toggle_names_a_switch_and_its_seconds() {
         assert_eq!(
-            parse("MACBOX_FLUSH_OVERLAPPING:10"),
-            Ok(spec("MACBOX_FLUSH_OVERLAPPING", None, 10.0))
+            parse("PALMERA_FLUSH_OVERLAPPING:10"),
+            Ok(spec("PALMERA_FLUSH_OVERLAPPING", None, 10.0))
         );
         assert_eq!(
             parse(" FLUSH_OVERLAPPING : 7.5 "),
-            Ok(spec("MACBOX_FLUSH_OVERLAPPING", None, 7.5)),
+            Ok(spec("PALMERA_FLUSH_OVERLAPPING", None, 7.5)),
             "prefix left out"
         );
         assert_eq!(
-            parse("MACBOX_PLACED_AT_ONCE=1:10"),
-            Ok(spec("MACBOX_PLACED_AT_ONCE", Some("1"), 10.0))
+            parse("PALMERA_PLACED_AT_ONCE=1:10"),
+            Ok(spec("PALMERA_PLACED_AT_ONCE", Some("1"), 10.0))
         );
         assert_eq!(
-            parse("MACBOX_COPY_ORDER=split:4096:12"),
-            Ok(spec("MACBOX_COPY_ORDER", Some("split:4096"), 12.0)),
+            parse("PALMERA_COPY_ORDER=split:4096:12"),
+            Ok(spec("PALMERA_COPY_ORDER", Some("split:4096"), 12.0)),
             "a value with a colon: the seconds are after the last"
         );
         assert_eq!(parse("none:10"), Ok(spec(NOTHING, None, 10.0)));
@@ -475,9 +475,9 @@ mod tests {
     #[test]
     fn a_toggle_without_seconds_or_switch_is_refused() {
         for bad in [
-            "MACBOX_FLUSH_OVERLAPPING",
-            "MACBOX_FLUSH_OVERLAPPING:",
-            "MACBOX_FLUSH_OVERLAPPING:x",
+            "PALMERA_FLUSH_OVERLAPPING",
+            "PALMERA_FLUSH_OVERLAPPING:",
+            "PALMERA_FLUSH_OVERLAPPING:x",
             ":10",
             "=1:10",
         ] {
@@ -485,7 +485,7 @@ mod tests {
         }
         for seconds in ["0", "0.2", "-3", "inf", "NaN"] {
             assert!(
-                parse(&format!("MACBOX_DIRTY_ROWS:{seconds}")).is_err(),
+                parse(&format!("PALMERA_DIRTY_ROWS:{seconds}")).is_err(),
                 "{seconds}"
             );
         }
@@ -497,19 +497,19 @@ mod tests {
         for name in SWITCHES {
             assert!(parse(&format!("{name}:10")).is_ok(), "{name}");
         }
-        let async_set = parse("MACBOX_ASYNC_SUBMIT:10").unwrap_err();
+        let async_set = parse("PALMERA_ASYNC_SUBMIT:10").unwrap_err();
         assert!(
             async_set.contains("async set") && async_set.contains("nothing flips"),
             "{async_set}"
         );
         let shaders = parse("SHADER_OPT=0:10").unwrap_err();
         assert!(shaders.contains("shader translation"), "{shaders}");
-        let other = parse("MACBOX_CENSUS_FAST:10").unwrap_err();
+        let other = parse("PALMERA_CENSUS_FAST:10").unwrap_err();
         assert!(
-            other.contains("cannot be flipped") && other.contains("MACBOX_SYNC_EPOCH"),
+            other.contains("cannot be flipped") && other.contains("PALMERA_SYNC_EPOCH"),
             "{other}"
         );
-        assert!(parse("MACBOX_GPU_SPLIT_UAV_SRV_PRELUDE:10").is_err());
+        assert!(parse("PALMERA_GPU_SPLIT_UAV_SRV_PRELUDE:10").is_err());
     }
 
     #[test]
@@ -554,19 +554,19 @@ mod tests {
     #[test]
     fn side_b_is_the_opposite_or_the_value_given_and_only_for_the_named_switch() {
         use super::{at_in, pick};
-        let opposite = spec("MACBOX_BATCH_CLAMPS", None, 10.0);
-        let given = spec("MACBOX_BATCH_CLAMPS", Some("hoist"), 10.0);
-        assert_eq!(at_in(Some(&opposite), "MACBOX_BATCH_CLAMPS"), Some(None));
+        let opposite = spec("PALMERA_BATCH_CLAMPS", None, 10.0);
+        let given = spec("PALMERA_BATCH_CLAMPS", Some("hoist"), 10.0);
+        assert_eq!(at_in(Some(&opposite), "PALMERA_BATCH_CLAMPS"), Some(None));
         assert_eq!(
-            at_in(Some(&given), "MACBOX_BATCH_CLAMPS"),
+            at_in(Some(&given), "PALMERA_BATCH_CLAMPS"),
             Some(Some("hoist"))
         );
         assert_eq!(
-            at_in(Some(&given), "MACBOX_DISPATCH_CLAMPS"),
+            at_in(Some(&given), "PALMERA_DISPATCH_CLAMPS"),
             None,
             "another switch keeps side A"
         );
-        assert_eq!(at_in(None, "MACBOX_BATCH_CLAMPS"), None);
+        assert_eq!(at_in(None, "PALMERA_BATCH_CLAMPS"), None);
         let rule = |v: &str| match v {
             "1" => [true, true],
             "hoist" => [true, false],
@@ -604,21 +604,21 @@ mod tests {
 
     #[test]
     fn without_a_toggle_every_switch_reads_side_a() {
-        // The tests never set MACBOX_AB.
-        if std::env::var_os("MACBOX_AB").is_some() {
+        // The tests never set PALMERA_AB.
+        if std::env::var_os("PALMERA_AB").is_some() {
             return;
         }
         assert!(!super::side());
         assert_eq!(
-            super::at("MACBOX_DIRTY_ROWS", true),
+            super::at("PALMERA_DIRTY_ROWS", true),
             None,
             "no toggle: no side B even if asked"
         );
-        assert!(!super::names("MACBOX_DIRTY_ROWS"));
-        assert!(super::flag("MACBOX_DIRTY_ROWS", true, |_| false));
-        assert!(!super::flag_at("MACBOX_DIRTY_ROWS", true, false, |_| true));
+        assert!(!super::names("PALMERA_DIRTY_ROWS"));
+        assert!(super::flag("PALMERA_DIRTY_ROWS", true, |_| false));
+        assert!(!super::flag_at("PALMERA_DIRTY_ROWS", true, false, |_| true));
         assert_eq!(
-            super::value_at("MACBOX_COPY_ORDER", true, Some(7), |_| None, |_| Some(1)),
+            super::value_at("PALMERA_COPY_ORDER", true, Some(7), |_| None, |_| Some(1)),
             Some(7)
         );
         assert_eq!(super::label(), None);

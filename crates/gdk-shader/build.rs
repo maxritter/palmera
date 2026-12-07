@@ -1,4 +1,4 @@
-//! `MACBOX_SHADER_SOURCE_HASH`: what the translator is built from (this
+//! `PALMERA_SHADER_SOURCE_HASH`: what the translator is built from (this
 //! crate's sources, manifest and build script, the workspace's lock file
 //! and the compiler's version), for caches of translations
 //! (`gdk_shader::SOURCE_HASH`).
@@ -34,7 +34,7 @@ fn main() {
         println!("cargo:rerun-if-changed={watched}");
     }
     println!(
-        "cargo:rustc-env=MACBOX_SHADER_SOURCE_HASH={:016x}",
+        "cargo:rustc-env=PALMERA_SHADER_SOURCE_HASH={:016x}",
         h.finish()
     );
 }

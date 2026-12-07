@@ -27,7 +27,7 @@ pub use native::{
 /// build script, the workspace's lock file and the compiler's version. Caches
 /// of translations key on it, so a changed translator never serves an old
 /// translation.
-pub const SOURCE_HASH: &str = env!("MACBOX_SHADER_SOURCE_HASH");
+pub const SOURCE_HASH: &str = env!("PALMERA_SHADER_SOURCE_HASH");
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ShaderError {

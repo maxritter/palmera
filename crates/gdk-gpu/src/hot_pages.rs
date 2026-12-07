@@ -1,4 +1,4 @@
-//! mac: `MACBOX_HOT_PAGES=1` (off by default): what leaving the pages
+//! mac: `PALMERA_HOT_PAGES=1` (off by default): what leaving the pages
 //! the title writes at every take unguarded would save and cost. Each take
 //! of a tracked page ([`crate::watch`]) finds it changed since the last
 //! take or not; a page found changed at `k` takes in a row is "hot" (for
@@ -13,7 +13,7 @@
 //! Known flaw: the unchanged takes count only the first take after a
 //! streak ends (that take ends the page's streak), not every later take a
 //! page left open would be copied at. In the test scene it predicted
-//! about 11 MB of copies added a frame; `MACBOX_HOT_OPEN=4` added 80 to
+//! about 11 MB of copies added a frame; `PALMERA_HOT_OPEN=4` added 80 to
 //! 125 MB, its pages taken about 55 times a frame.
 #![cfg_attr(not(windows), allow(dead_code))]
 
@@ -23,10 +23,10 @@ use std::sync::{Mutex, OnceLock};
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_HOT_PAGES");
+        let on = crate::switch::on("PALMERA_HOT_PAGES");
         if on {
             tracing::info!(
-                "MACBOX_HOT_PAGES=1: what leaving pages changed at every take unguarded would save and cost is counted (hot pages lines)"
+                "PALMERA_HOT_PAGES=1: what leaving pages changed at every take unguarded would save and cost is counted (hot pages lines)"
             );
         }
         on

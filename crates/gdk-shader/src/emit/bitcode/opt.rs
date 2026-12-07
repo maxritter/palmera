@@ -28,7 +28,7 @@
 //!   cannot tell which).
 //!
 //! Which passes run is `emit::Options::shader_clean`
-//! (`MACBOX_SHADER_CLEAN=1`, `MACBOX_SHADER_CLEAN_PASSES`), part of the
+//! (`PALMERA_SHADER_CLEAN=1`, `PALMERA_SHADER_CLEAN_PASSES`), part of the
 //! translation and so of the shader cache's key; off by default, and then
 //! [`Module::optimise`] is never called.
 //!

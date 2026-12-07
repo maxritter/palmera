@@ -1,5 +1,5 @@
 //! mac: where the process's threads spend their time
-//! (`MACBOX_PROFILE=<file>`), from inside the process.
+//! (`PALMERA_PROFILE=<file>`), from inside the process.
 //!
 //! Under Rosetta every Windows instruction runs as translated code: a Mac
 //! sampler (Instruments, `sample`) sees the ARM addresses of the
@@ -8,42 +8,42 @@
 //!
 //! Ported from upstream's sampler of the submitting thread (upstream
 //! ffedb7da, `crates/gdk-gpu/src/profile.rs` there) and extended:
-//! every thread of the process by default (`MACBOX_PROFILE_THREADS` picks
+//! every thread of the process by default (`PALMERA_PROFILE_THREADS` picks
 //! some by name or kind), the instruction pointer and a few return
 //! addresses, sums by module, function, 4 KiB page and 64-byte bucket, the
 //! samples taken while one sampled thread ran alone, and the presents.
 //!
-//! Every `MACBOX_PROFILE_MS` milliseconds (1) a round looks at each
+//! Every `PALMERA_PROFILE_MS` milliseconds (1) a round looks at each
 //! watched thread (`sampler`): it suspends the thread, reads its registers
-//! and copies up to `MACBOX_PROFILE_STACK_KB` (16) of its stack, and
+//! and copies up to `PALMERA_PROFILE_STACK_KB` (16) of its stack, and
 //! resumes it. Between the suspension and the resumption nothing of ours
 //! allocates, takes a lock or calls the loader, any of which the stopped
 //! thread may hold. The copy is walked afterwards by each image's unwind
 //! data, every read checked to stay inside the copy (`walk`, from
 //! hyphennn f85101b). A thread found waiting in its last four samples is
-//! looked at only every `MACBOX_PROFILE_IDLE` rounds (16); each sample
+//! looked at only every `PALMERA_PROFILE_IDLE` rounds (16); each sample
 //! stands for the time since that thread's previous one.
 //!
-//! The report (`report`) is written every `MACBOX_PROFILE_WRITE` seconds
+//! The report (`report`) is written every `PALMERA_PROFILE_WRITE` seconds
 //! (10), through a temporary file, so a run that is killed keeps what it
-//! had, and at exit. `MACBOX_PROFILE_AFTER` and `MACBOX_PROFILE_FOR`
-//! (seconds) set the window. Off unless `MACBOX_PROFILE` names a file:
+//! had, and at exit. `PALMERA_PROFILE_AFTER` and `PALMERA_PROFILE_FOR`
+//! (seconds) set the window. Off unless `PALMERA_PROFILE` names a file:
 //! then nothing here runs, and nothing else changes.
 //!
 //! Under Wine on Rosetta a suspension that meets a thread's exception (a
 //! fault or trap dispatched to the vectored handlers, such as the change
-//! tracking's guard faults under `MACBOX_FAULT_TRACKING=1`) ends that
+//! tracking's guard faults under `PALMERA_FAULT_TRACKING=1`) ends that
 //! thread: Wine logs `nested exception on signal stack` at `_sigtramp` and
 //! lets the thread go (measured: about 0.35 us of exposure per exception
 //! per look; Wine's own write-watch faults, system calls and waits are
 //! safe). So the runtime's handlers mark the thread taking an exception
 //! ([`excepted`]), and a thread marked within the last
-//! `MACBOX_PROFILE_QUIET_MS` (20) is not looked at: its time is counted
+//! `PALMERA_PROFILE_QUIET_MS` (20) is not looked at: its time is counted
 //! as "not looked at". What is left is an exception that starts just as a
 //! look does (measured: a look at a thread that starts exceptions at a
 //! rate r loses it with a chance of about r * 10 us). So each thread's
 //! looks are spaced by its measured rate of starts, to keep the expected
-//! loss under `MACBOX_PROFILE_RISK` (0.02) threads a minute for each
+//! loss under `PALMERA_PROFILE_RISK` (0.02) threads a minute for each
 //! such thread; the report gives what was risked. A thread lost that way
 //! ends without the normal thread exit: the sampler sees that, stops and
 //! says so in the report.
@@ -90,9 +90,9 @@ pub(crate) struct Config {
 pub(crate) const MAX_DEPTH: usize = 32;
 
 impl Config {
-    /// From `get` (the environment); `None` unless `MACBOX_PROFILE` names a file.
+    /// From `get` (the environment); `None` unless `PALMERA_PROFILE` names a file.
     pub(crate) fn from(get: impl Fn(&str) -> Option<String>) -> Option<Config> {
-        let file = get("MACBOX_PROFILE")?.trim().to_string();
+        let file = get("PALMERA_PROFILE")?.trim().to_string();
         if file.is_empty() || file == "0" {
             return None;
         }
@@ -104,16 +104,16 @@ impl Config {
         };
         Some(Config {
             file,
-            period_ms: number("MACBOX_PROFILE_MS", 1.0, 0.1, 1000.0),
-            after_s: number("MACBOX_PROFILE_AFTER", 0.0, 0.0, 1e6),
-            for_s: number("MACBOX_PROFILE_FOR", 0.0, 0.0, 1e6),
-            write_s: number("MACBOX_PROFILE_WRITE", 10.0, 1.0, 3600.0),
-            threads: Filter::parse(&get("MACBOX_PROFILE_THREADS").unwrap_or_default()),
-            depth: number("MACBOX_PROFILE_DEPTH", 8.0, 1.0, MAX_DEPTH as f64) as usize,
-            stack: number("MACBOX_PROFILE_STACK_KB", 16.0, 0.0, 256.0) as usize * 1024,
-            idle_every: number("MACBOX_PROFILE_IDLE", 16.0, 1.0, 1000.0) as u32,
-            quiet_ms: number("MACBOX_PROFILE_QUIET_MS", 20.0, 0.0, 10_000.0),
-            risk: number("MACBOX_PROFILE_RISK", 0.02, 0.0, 100.0),
+            period_ms: number("PALMERA_PROFILE_MS", 1.0, 0.1, 1000.0),
+            after_s: number("PALMERA_PROFILE_AFTER", 0.0, 0.0, 1e6),
+            for_s: number("PALMERA_PROFILE_FOR", 0.0, 0.0, 1e6),
+            write_s: number("PALMERA_PROFILE_WRITE", 10.0, 1.0, 3600.0),
+            threads: Filter::parse(&get("PALMERA_PROFILE_THREADS").unwrap_or_default()),
+            depth: number("PALMERA_PROFILE_DEPTH", 8.0, 1.0, MAX_DEPTH as f64) as usize,
+            stack: number("PALMERA_PROFILE_STACK_KB", 16.0, 0.0, 256.0) as usize * 1024,
+            idle_every: number("PALMERA_PROFILE_IDLE", 16.0, 1.0, 1000.0) as u32,
+            quiet_ms: number("PALMERA_PROFILE_QUIET_MS", 20.0, 0.0, 10_000.0),
+            risk: number("PALMERA_PROFILE_RISK", 0.02, 0.0, 100.0),
         })
     }
 
@@ -145,7 +145,7 @@ impl Config {
     }
 }
 
-/// Which threads are watched (`MACBOX_PROFILE_THREADS`): a comma list of
+/// Which threads are watched (`PALMERA_PROFILE_THREADS`): a comma list of
 /// words, any of which picks a thread. `title`, `runtime` and `system`:
 /// threads that started in the title's images, in gdk-run.exe, or
 /// elsewhere; `unnamed`: threads without a name; a number: that thread id;
@@ -288,7 +288,7 @@ fn marked(at: usize, round: u64, quiet: u64) -> bool {
     last != 0 && round.saturating_sub(last) <= quiet
 }
 
-/// Starts the sampler if `MACBOX_PROFILE` asks for one, with the title's
+/// Starts the sampler if `PALMERA_PROFILE` asks for one, with the title's
 /// images (`(file, base, size)`) named in its report; the line to print, or
 /// `None` when it is off.
 pub fn start<'a>(title: impl IntoIterator<Item = (&'a str, usize, usize)>) -> Option<String> {
@@ -327,9 +327,9 @@ mod tests {
     #[test]
     fn off_unless_a_file_is_named() {
         assert_eq!(config(&[]), None);
-        assert_eq!(config(&[("MACBOX_PROFILE", "")]), None);
-        assert_eq!(config(&[("MACBOX_PROFILE", " 0 ")]), None);
-        let c = config(&[("MACBOX_PROFILE", "Z:\\tmp\\p.txt")]).unwrap();
+        assert_eq!(config(&[("PALMERA_PROFILE", "")]), None);
+        assert_eq!(config(&[("PALMERA_PROFILE", " 0 ")]), None);
+        let c = config(&[("PALMERA_PROFILE", "Z:\\tmp\\p.txt")]).unwrap();
         assert_eq!(
             c,
             Config {
@@ -356,14 +356,14 @@ mod tests {
     #[test]
     fn numbers_are_read_and_kept_in_range() {
         let c = config(&[
-            ("MACBOX_PROFILE", "p.txt"),
-            ("MACBOX_PROFILE_MS", "0.5"),
-            ("MACBOX_PROFILE_AFTER", "110"),
-            ("MACBOX_PROFILE_FOR", "60"),
-            ("MACBOX_PROFILE_WRITE", "0"),
-            ("MACBOX_PROFILE_DEPTH", "500"),
-            ("MACBOX_PROFILE_STACK_KB", "4"),
-            ("MACBOX_PROFILE_IDLE", "x"),
+            ("PALMERA_PROFILE", "p.txt"),
+            ("PALMERA_PROFILE_MS", "0.5"),
+            ("PALMERA_PROFILE_AFTER", "110"),
+            ("PALMERA_PROFILE_FOR", "60"),
+            ("PALMERA_PROFILE_WRITE", "0"),
+            ("PALMERA_PROFILE_DEPTH", "500"),
+            ("PALMERA_PROFILE_STACK_KB", "4"),
+            ("PALMERA_PROFILE_IDLE", "x"),
         ])
         .unwrap();
         assert_eq!(c.period_ms, 0.5);
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(c.depth, MAX_DEPTH);
         assert_eq!(c.stack, 4096);
         assert_eq!(c.idle_every, 16);
-        let c = config(&[("MACBOX_PROFILE", "p.txt"), ("MACBOX_PROFILE_MS", "inf")]).unwrap();
+        let c = config(&[("PALMERA_PROFILE", "p.txt"), ("PALMERA_PROFILE_MS", "inf")]).unwrap();
         assert_eq!(c.period_ms, 1.0);
     }
 
@@ -412,10 +412,10 @@ mod tests {
         let f = Filter::parse("title, heap-sync,4242,unnamed");
         assert_eq!(f.text(), "title, heap-sync,4242,unnamed");
         assert!(f.picks(7, "x", Started::Title));
-        assert!(f.picks(7, "macbox-HEAP-SYNC-2", Started::Runtime));
+        assert!(f.picks(7, "palmera-HEAP-SYNC-2", Started::Runtime));
         assert!(f.picks(4242, "dstorage 1", Started::Runtime));
         assert!(f.picks(8, " ", Started::System));
-        assert!(!f.picks(8, "macbox-window", Started::Runtime));
+        assert!(!f.picks(8, "palmera-window", Started::Runtime));
         let f = Filter::parse("runtime");
         assert!(f.picks(1, "a", Started::Runtime));
         assert!(!f.picks(1, "a", Started::System));

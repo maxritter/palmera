@@ -10,7 +10,7 @@
 //!
 //! macOS port (upstream, , open when taken). On
 //! the Mac line behind [`Mac::cross_page_reads`]
-//! (`emit::Options::cross_page_reads`, `MACBOX_CROSS_PAGE_READS=1`), off
+//! (`emit::Options::cross_page_reads`, `PALMERA_CROSS_PAGE_READS=1`), off
 //! by default: off, [`Lower::memory`] makes its one lookup as before and
 //! no load gains the tail loads. The line lacks upstream's wrap fix (a run
 //! that starts before its copy, `raw_run`); this one does not need it.

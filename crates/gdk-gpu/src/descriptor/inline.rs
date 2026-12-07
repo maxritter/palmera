@@ -1,5 +1,5 @@
 //! mac: views named whole in their records, after upstream's fork
-//! (`MACBOX_VIEW_INLINE`, 578d459c there; `crate::mac_switches::view_inline`,
+//! (`PALMERA_VIEW_INLINE`, 578d459c there; `crate::mac_switches::view_inline`,
 //! off by default).
 //!
 //! A record is the tag and two words, `i` and `generation`. Without the

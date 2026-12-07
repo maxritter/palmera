@@ -1,9 +1,9 @@
 //! Texture refreshes and the eviction pass the way staged-copy (upstream's
-//! Mac line on VItoriaBr) makes them cheaper (`MACBOX_NMT_TEX`, off by
+//! Mac line on VItoriaBr) makes them cheaper (`PALMERA_NMT_TEX`, off by
 //! default; `internal notes`), and a line beside the `serial path`
 //! one that splits their time.
 //!
-//! `MACBOX_NMT_TEX`, a comma list of these words (any of them counts too):
+//! `PALMERA_NMT_TEX`, a comma list of these words (any of them counts too):
 //!
 //! - unset, `0` or `off`: as before, no line.
 //! - `count`: as before, and the line every five seconds: the texture
@@ -11,19 +11,19 @@
 //!   comparing with kept bytes and detiling; the upload list's gathering and
 //!   recording on the submitting thread; the eviction pass's parts. The
 //!   baseline to compare the others with.
-//! - `compare` (from staged-copy macbox-texture-checks.patch and
-//!   macbox-partial-texture-inputs.patch): a tracked texture's subresource
+//! - `compare` (from staged-copy palmera-texture-checks.patch and
+//!   palmera-partial-texture-inputs.patch): a tracked texture's subresource
 //!   that shares its pages with other data is told changed by comparing its
 //!   bytes with the bytes kept from its last detile, not by hashing them
 //!   (BLAKE3 under Rosetta: about 0.45 GB/s; a compare runs at memory
 //!   speed). At most [`KEPT_BUDGET`] kept in all, [`KEPT_MOST`] per
 //!   subresource; past that, hashed as before.
-//! - `micro` (from staged-copy macbox-texture-microtiles.patch): whole
+//! - `micro` (from staged-copy palmera-texture-microtiles.patch): whole
 //!   256-byte micro tiles are detiled one at a time
 //!   (`gdk_formats::texture::set_microtiles`).
 //! - `evict` (from staged-copy's base, VItoriaBr 51448180 `host.rs` `sweep`,
 //!   once a second): the eviction pass gives up textures and copies at most
-//!   every [`evict_ms`] (`MACBOX_NMT_EVICT_MS`, default 1000), and every
+//!   every [`evict_ms`] (`PALMERA_NMT_EVICT_MS`, default 1000), and every
 //!   frame while the last full pass found the card or the computer short of
 //!   memory. The use stamps it takes from the heaps' read marks are still
 //!   taken every frame (the upload list brings up only textures read
@@ -46,7 +46,7 @@ const MICRO: u8 = 4;
 const EVICT: u8 = 8;
 const ALL: u8 = COUNT | COMPARE | MICRO | EVICT;
 
-/// `MACBOX_NMT_TEX`'s rule: the parts it switches on. Words it does not
+/// `PALMERA_NMT_TEX`'s rule: the parts it switches on. Words it does not
 /// know are left out.
 fn rule(value: Option<&str>) -> u8 {
     let mut mode = 0;
@@ -85,7 +85,7 @@ fn mode() -> u8 {
     }
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let var = std::env::var("MACBOX_NMT_TEX").ok();
+        let var = std::env::var("PALMERA_NMT_TEX").ok();
         let mode = rule(var.as_deref());
         #[cfg(windows)]
         {
@@ -96,7 +96,7 @@ fn mode() -> u8 {
             tracing::info!(
                 mode = %name(mode),
                 evict_ms = (mode & EVICT != 0).then(evict_ms),
-                "MACBOX_NMT_TEX: textures refreshed and the eviction pass paced via staged copy tracking (count: counted \
+                "PALMERA_NMT_TEX: textures refreshed and the eviction pass paced via staged copy tracking (count: counted \
                  only; compare: kept bytes compared instead of hashes; micro: whole micro tiles detiled; evict: \
                  textures and copies given up at most every evict_ms, use stamps every frame)"
             );
@@ -127,10 +127,10 @@ pub(crate) fn evict() -> bool {
 }
 
 /// The longest the paced pass waits between two full passes, in ms
-/// (`MACBOX_NMT_EVICT_MS`, 0 to 60,000; 1,000 as staged-copy's sweep).
+/// (`PALMERA_NMT_EVICT_MS`, 0 to 60,000; 1,000 as staged-copy's sweep).
 pub(crate) fn evict_ms() -> u64 {
     static MS: OnceLock<u64> = OnceLock::new();
-    *MS.get_or_init(|| evict_ms_from(std::env::var("MACBOX_NMT_EVICT_MS").ok().as_deref()))
+    *MS.get_or_init(|| evict_ms_from(std::env::var("PALMERA_NMT_EVICT_MS").ok().as_deref()))
 }
 
 fn evict_ms_from(value: Option<&str>) -> u64 {
@@ -258,8 +258,8 @@ impl Drop for Kept {
     }
 }
 
-/// From staged-copy macbox-texture-checks.patch (`refresh_contents`) and
-/// macbox-partial-texture-inputs.patch (`check_partial`): whether `bytes`,
+/// From staged-copy palmera-texture-checks.patch (`refresh_contents`) and
+/// palmera-partial-texture-inputs.patch (`check_partial`): whether `bytes`,
 /// a subresource's bytes just read, differ from those last detiled, told
 /// by `kept`. `trusted`: `kept` holds the bytes last detiled (its state
 /// says so; a failed detile or a whole-page bypass since makes it not).
@@ -314,7 +314,7 @@ fn line(mode: u8, texture_ms: f64, texture_mb: f64, n: &[u64; N], kept: usize, m
     let ms = |c: C| f(c) / 1e6;
     let mb = |c: C| f(c) / 1e6;
     let mut out = format!(
-        "textures (MACBOX_NMT_TEX={}): refreshes {texture_ms:.1} ms of thread time for {texture_mb:.1} MB read a \
+        "textures (PALMERA_NMT_TEX={}): refreshes {texture_ms:.1} ms of thread time for {texture_mb:.1} MB read a \
          frame ({:.2} ms/MB); of it, by the clock on the threads that refresh: read \
          {:.1} ms ({:.1} MB), hashed {:.1} ms ({:.1} MB), compared with kept bytes {:.1} ms ({:.1} MB: {:.0} equal, \
          {:.0} changed, {:.0} without room, hashed), untracked read and compared {:.1} ms ({:.1} MB), detiled {:.1} ms \
@@ -474,7 +474,7 @@ pub(crate) mod tests {
         n[C::EvictFull as usize] = 1;
         n[C::EvictStamped as usize] = 4;
         let l = line(COUNT | COMPARE, 52.0, 54.0, &n, 3_000_000, 10, 5.0);
-        assert!(l.starts_with("textures (MACBOX_NMT_TEX=compare): refreshes 52.0 ms of thread time for 54.0 MB"), "{l}");
+        assert!(l.starts_with("textures (PALMERA_NMT_TEX=compare): refreshes 52.0 ms of thread time for 54.0 MB"), "{l}");
         assert!(l.contains("read 10.0 ms (50.0 MB), hashed 20.0 ms"), "{l}");
         assert!(l.contains("5 equal"), "{l}");
         assert!(l.contains("2 subresources by whole micro tiles"), "{l}");

@@ -1,11 +1,11 @@
 #!/bin/sh
-# Builds the bridge to Metal for MACBOX_GPU=metal (crates/gdk-gpu/src/metal):
+# Builds the bridge to Metal for PALMERA_GPU=metal (crates/gdk-gpu/src/metal):
 #   tools/macos/metal-bridge.sh OUTPUT_DIR WINDOWS_CC
-# It writes OUTPUT_DIR/x86_64-unix/macbox_metal.so, an x86_64 macOS library
-# that calls Metal, and OUTPUT_DIR/x86_64-windows/macbox_metal.dll, a PE stub
+# It writes OUTPUT_DIR/x86_64-unix/palmera_metal.so, an x86_64 macOS library
+# that calls Metal, and OUTPUT_DIR/x86_64-windows/palmera_metal.dll, a PE stub
 # marked as a Wine builtin DLL. Wine loads the stub with the library as its
-# unix side when OUTPUT_DIR is on WINEDLLPATH. MacBox loads the stub by its
-# full path (MACBOX_METAL_DLL) or from beside gdk-run.exe; Wine then loads
+# unix side when OUTPUT_DIR is on WINEDLLPATH. Palmera loads the stub by its
+# full path (PALMERA_METAL_DLL) or from beside gdk-run.exe; Wine then loads
 # the WINEDLLPATH copy and binds the library to it.
 #
 # WINDOWS_CC is the llvm-mingw clang for x86_64-w64-mingw32. The sources are
@@ -18,16 +18,16 @@ out="$1"
 cc="$2"
 [ -n "$out" ] && [ -n "$cc" ] || { echo "usage: $0 OUTPUT_DIR WINDOWS_CC" >&2; exit 2; }
 mkdir -p "$out/x86_64-unix" "$out/x86_64-windows"
-so="$out/x86_64-unix/macbox_metal.so"
-dll="$out/x86_64-windows/macbox_metal.dll"
+so="$out/x86_64-unix/palmera_metal.so"
+dll="$out/x86_64-windows/palmera_metal.dll"
 so_tmp="$so.tmp.$$"
 dll_tmp="$dll.tmp.$$"
 trap 'rm -f "$so_tmp" "$dll_tmp"' EXIT
 
 /usr/bin/clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -g -fobjc-arc -fvisibility=hidden \
-    -Wall -Wno-unused-function -dynamiclib -install_name @rpath/macbox_metal.so -o "$so_tmp" \
+    -Wall -Wno-unused-function -dynamiclib -install_name @rpath/palmera_metal.so -o "$so_tmp" \
     -x objective-c - -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework GameController -framework CoreGraphics <<'OBJC'
-// The unix side of MacBox's Metal backend. Wine calls these entries from
+// The unix side of Palmera's Metal backend. Wine calls these entries from
 // gdk-run.exe through ntdll's __wine_unix_call with one argument pointer, on
 // the calling thread's unix stack (1 MiB). Every argument struct holds only
 // 64-bit words and byte arrays, so Win64 and SysV lay it out alike; the Rust
@@ -40,9 +40,9 @@ trap 'rm -f "$so_tmp" "$dll_tmp"' EXIT
 #import <Metal/Metal.h>
 #import <MetalFX/MetalFX.h>
 #if __has_include(<MetalFX/MTLFXFrameInterpolator.h>)
-#define MACBOX_HAVE_MFX_FG 1
+#define PALMERA_HAVE_MFX_FG 1
 #else
-#define MACBOX_HAVE_MFX_FG 0
+#define PALMERA_HAVE_MFX_FG 0
 #endif
 #import <QuartzCore/QuartzCore.h>
 #import <QuartzCore/CAMetalLayer.h>
@@ -232,7 +232,7 @@ static NSString *archive_shard_path(int kind, int idx)
 static void archive_warn(_Atomic u64 *count, const char *what, NSString *path, const char *why)
 {
     if (atomic_fetch_add(count, 1) < 8)
-        fprintf(stderr, "macbox_metal: binary archive %s failed for %s (%s)\n",
+        fprintf(stderr, "palmera_metal: binary archive %s failed for %s (%s)\n",
                 what, path.lastPathComponent.UTF8String ?: "?", why ?: "?");
 }
 
@@ -306,7 +306,7 @@ static u64 archive_idle_unload_ns(void)
     static int env_checked = 0;
     static long env_sec = -1;
     if (!env_checked) {
-        const char *e = getenv("MACBOX_METAL_ARCHIVE_IDLE_S");
+        const char *e = getenv("PALMERA_METAL_ARCHIVE_IDLE_S");
         if (e && e[0]) {
             char *end = NULL;
             long v = strtol(e, &end, 10);
@@ -352,7 +352,7 @@ static BOOL external_cache_path(NSString *path)
         stringWithFileSystemRepresentation:resolved length:strlen(resolved)];
     free(resolved);
     while (ancestor.length) {
-        NSString *marker = [ancestor stringByAppendingPathComponent:@".macbox-root"];
+        NSString *marker = [ancestor stringByAppendingPathComponent:@".palmera-root"];
         if (lstat(marker.fileSystemRepresentation, &st) == 0 || (errno != ENOENT && errno != ENOTDIR)) return NO;
         if ([ancestor isEqualToString:@"/"]) break;
         ancestor = ancestor.stringByDeletingLastPathComponent;
@@ -384,14 +384,14 @@ static void init_cache(const char *raw)
     archive_root = root;
     NSError *err = nil;
     if (!external_cache_path(ir_cache_dir) || ![[NSFileManager defaultManager] createDirectoryAtPath:ir_cache_dir withIntermediateDirectories:YES attributes:nil error:&err]) {
-        fprintf(stderr, "macbox_metal: cache %s unusable (%s); pipelines are not cached\n",
+        fprintf(stderr, "palmera_metal: cache %s unusable (%s); pipelines are not cached\n",
                 root.UTF8String ?: "?", err ? err.localizedDescription.UTF8String ?: "?" : "inside the source tree");
         ir_cache_dir = nil;
         archive_root = nil;
         return;
     }
     dispatch_queue_attr_t qa = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0);
-    archive_save_queue = dispatch_queue_create("macbox.metal.archive_save", qa);
+    archive_save_queue = dispatch_queue_create("palmera.metal.archive_save", qa);
     struct shard_job { int kind, idx; u64 sz; __strong NSString *path; __strong id<MTLBinaryArchive> arc; };
     const size_t max_jobs = (size_t)ARCHIVE_KINDS * (size_t)(ARCHIVE_MAX_SHARDS + 1);
     struct shard_job *jobs = calloc(max_jobs, sizeof(*jobs));
@@ -419,7 +419,7 @@ static void init_cache(const char *raw)
                 if (a) {
                     jobs[j].arc = a;
                 } else {
-                    fprintf(stderr, "macbox_metal: binary archive %s reload failed (%s), skipping\n",
+                    fprintf(stderr, "palmera_metal: binary archive %s reload failed (%s), skipping\n",
                             jobs[j].path.lastPathComponent.UTF8String ?: "?", jerr.localizedDescription.UTF8String ?: "?");
                 }
             }
@@ -433,7 +433,7 @@ static void init_cache(const char *raw)
         if (a) {
             jobs[0].arc = a;
         } else {
-            fprintf(stderr, "macbox_metal: binary archive %s reload failed (%s), skipping\n",
+            fprintf(stderr, "palmera_metal: binary archive %s reload failed (%s), skipping\n",
                     jobs[0].path.lastPathComponent.UTF8String ?: "?", jerr.localizedDescription.UTF8String ?: "?");
         }
     }
@@ -844,8 +844,8 @@ static u64 now_ns(void)
     return mach_absolute_time() * base.numer / base.denom;
 }
 
-// Opt-in GPU stream profiler (`MACBOX_METAL_STATS=1`: counts/frame;
-// `MACBOX_METAL_STATS=2`: counts/frame + Apple Silicon hardware GPU pass timestamps).
+// Opt-in GPU stream profiler (`PALMERA_METAL_STATS=1`: counts/frame;
+// `PALMERA_METAL_STATS=2`: counts/frame + Apple Silicon hardware GPU pass timestamps).
 static int metal_stats = -1;
 struct stream_stats {
     u64 frames, cbs, words, tlab_bytes;
@@ -902,7 +902,7 @@ static void note_gpu_gap(id<MTLCommandBuffer> done, const char *what, u64 serial
     double gap = stats_note_gpu_span(done.GPUStartTime, done.GPUEndTime);
     if (gap > 0.1 && gap < 1.0)
         fprintf(stderr,
-                "macbox_metal: GPU idle %.0f ms before %s %llu: committed %.0f ms after the commit before, "
+                "palmera_metal: GPU idle %.0f ms before %s %llu: committed %.0f ms after the commit before, "
                 "started %.0f ms after its own commit, ran %.1f ms\n",
                 gap * 1e3, what, serial, (committed - prev_committed) * 1e3, (done.GPUStartTime - committed) * 1e3,
                 (done.GPUEndTime - done.GPUStartTime) * 1e3);
@@ -972,7 +972,7 @@ static MTLTimestamp gprof_cal_gpu;
 static int stats_enabled(void)
 {
     if (metal_stats < 0) {
-        const char *v = getenv("MACBOX_METAL_STATS");
+        const char *v = getenv("PALMERA_METAL_STATS");
         metal_stats = (v && v[0]) ? atoi(v) : 0;
     }
     return metal_stats;
@@ -1056,7 +1056,7 @@ static void stats_maybe_report_locked(void)
     double hud_min = gstats.hud_samples ? gstats.hud_min_fps : -1.0;
     double hud_avg = gstats.hud_samples ? (gstats.hud_fps_sum / (double)gstats.hud_samples) : -1.0;
     fprintf(stderr,
-            "macbox_metal: stats/frame (n=%llu %.1fs): cbs=%.1f enc(c=%.1f r=%.1f b=%.1f) "
+            "palmera_metal: stats/frame (n=%llu %.1fs): cbs=%.1f enc(c=%.1f r=%.1f b=%.1f) "
             "disp=%.1f draw=%.1f mesh=%.1f ind(c=%.1f/%.1f/u1=%.1f r=%.1f/%.1f) "
             "bar(c=%.1f+%.1f/n=%.1f/s=%.1f r=%.1f) sdepth=%.1f clruav=%.1f rpipe=%.1f rpar=%.1f rmerge=%.1f res_commit=%.2f(%.2fms) "
             "enc_cpu=%.2fms gpu_gap=%.2fms(>.2:%.1f >2:%.1f max:%.2fms) "
@@ -1088,7 +1088,7 @@ static void stats_maybe_report_locked(void)
             open_archive_shards_count(), atomic_load(&archive_unloads), atomic_load(&archive_reloads),
             atomic_load(&archive_add_failures), atomic_load(&archive_save_failures), atomic_load(&archive_rename_failures));
     if (ind_cuts || ind_m2d) {
-        fprintf(stderr, "macbox_metal: indirect clamp diagnostics: budget_cuts=%llu mesh_2d=%llu\n", ind_cuts, ind_m2d);
+        fprintf(stderr, "palmera_metal: indirect clamp diagnostics: budget_cuts=%llu mesh_2d=%llu\n", ind_cuts, ind_m2d);
     }
     if (st >= 2 && gprof_ts_set && device) {
         MTLTimestamp c1 = 0, g1 = 0;
@@ -1112,7 +1112,7 @@ static void stats_maybe_report_locked(void)
             double bo = raw[GPROF_BLIT_OTHER] * to_ms;
             double enc_sum = ct + cc + cm + ca + rd + rc + bs + bo;
             fprintf(stderr,
-                    "macbox_metal: gpu_ms/frame (n=%llu): cb=%.2f mfx=%.2f | comp(title=%.2f clamp=%.2f mix=%.2f aux=%.2f) "
+                    "palmera_metal: gpu_ms/frame (n=%llu): cb=%.2f mfx=%.2f | comp(title=%.2f clamp=%.2f mix=%.2f aux=%.2f) "
                     "| rend(vtx=%.2f frag=%.2f depth=%.2f color=%.2f) | blit(sdepth=%.2f other=%.2f) | enc_sum=%.2f\n",
                     gstats.frames, cb_ms, mfx_ms, ct, cc, cm, ca, rv, rf, rd, rc, bs, bo, enc_sum);
             struct gprof_chot csnap[512];
@@ -1140,7 +1140,7 @@ static void stats_maybe_report_locked(void)
                 for (u64 j = i + 1; j < rn; j++) if (rsnap[j].ticks > rsnap[best].ticks) best = j;
                 if (best != i) { struct gprof_rhot tmp = rsnap[i]; rsnap[i] = rsnap[best]; rsnap[best] = tmp; }
             }
-            fprintf(stderr, "macbox_metal: gpu_hot/frame: comp=[");
+            fprintf(stderr, "palmera_metal: gpu_hot/frame: comp=[");
             for (u64 i = 0; i < cn && i < top_c; i++) {
                 if (i) fprintf(stderr, " ");
                 if (csnap[i].cpipe == ~0ull) {
@@ -1194,18 +1194,18 @@ static int mem_pressure_level(void)
 }
 
 // Unified-memory tier (0 = low <=24 GiB, 1 = mid 25..48 GiB, 2 = high >48 GiB).
-// Honors `MACBOX_MEM_TIER=low|mid|high` and legacy `MACBOX_METAL_LOW_RAM=1|0`.
+// Honors `PALMERA_MEM_TIER=low|mid|high` and legacy `PALMERA_METAL_LOW_RAM=1|0`.
 static int mem_tier(void)
 {
     static int cached = -1;
     if (cached < 0) {
-        const char *mt = getenv("MACBOX_MEM_TIER");
+        const char *mt = getenv("PALMERA_MEM_TIER");
         if (mt && mt[0]) {
             if (strcasecmp(mt, "low") == 0 || strcmp(mt, "0") == 0) { cached = 0; return cached; }
             if (strcasecmp(mt, "mid") == 0 || strcasecmp(mt, "medium") == 0 || strcmp(mt, "1") == 0) { cached = 1; return cached; }
             if (strcasecmp(mt, "high") == 0 || strcmp(mt, "2") == 0) { cached = 2; return cached; }
         }
-        const char *e = getenv("MACBOX_METAL_LOW_RAM");
+        const char *e = getenv("PALMERA_METAL_LOW_RAM");
         if (e && e[0]) {
             if (strcmp(e, "1") == 0 || strcasecmp(e, "on") == 0 || strcasecmp(e, "true") == 0) {
                 cached = 0;
@@ -1234,7 +1234,7 @@ static int mem_tier(void)
     return cached;
 }
 
-// Compact RAM profile for 16–24 GiB Macs, `MACBOX_MEM_TIER=low`, or active
+// Compact RAM profile for 16–24 GiB Macs, `PALMERA_MEM_TIER=low`, or active
 // macOS WARN/CRITICAL memory pressure: tighter idle archive/IR/ring unload
 // timers, smaller heap slabs, and zero empty-heap retention.
 static int low_ram_mode(void)
@@ -1243,11 +1243,11 @@ static int low_ram_mode(void)
 }
 
 // Scoped per-process App Nap suppression (never touches global NSAppSleepDisabled).
-// Default ON once a presentation window attaches (disable with MACBOX_NO_APPNAP=0);
-// also activates in init() when MACBOX_NO_APPNAP=1 is set explicitly.
+// Default ON once a presentation window attaches (disable with PALMERA_NO_APPNAP=0);
+// also activates in init() when PALMERA_NO_APPNAP=1 is set explicitly.
 static void app_nap_suppress(int from_init)
 {
-    const char *e = getenv("MACBOX_NO_APPNAP");
+    const char *e = getenv("PALMERA_NO_APPNAP");
     if (e && (strcmp(e, "0") == 0 || strcasecmp(e, "off") == 0 || strcasecmp(e, "false") == 0))
         return;
     if (from_init && (!e || !e[0])) return;
@@ -1255,9 +1255,9 @@ static void app_nap_suppress(int from_init)
     dispatch_once(&once, ^{
         NSActivityOptions opts = NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical;
         app_nap_activity = [[NSProcessInfo processInfo] beginActivityWithOptions:opts
-                                                                          reason:@"MacBox Metal GPU rendering"];
+                                                                          reason:@"Palmera Metal GPU rendering"];
         if (app_nap_activity) {
-            fprintf(stderr, "macbox_metal: App Nap suppressed for this process "
+            fprintf(stderr, "palmera_metal: App Nap suppressed for this process "
                     "(NSActivityUserInitiatedAllowingIdleSystemSleep | NSActivityLatencyCritical)\n");
         }
     });
@@ -1274,7 +1274,7 @@ static void os_health_init(void)
     u64 ws = device ? (u64)device.recommendedMaxWorkingSetSize : 0;
     if (ws > 0 && host_wire_limit_bytes > 0 && host_wire_limit_bytes < ws) {
         fprintf(stderr,
-                "macbox_metal: WARNING: vm.global_user_wire_limit is %.1f GiB "
+                "palmera_metal: WARNING: vm.global_user_wire_limit is %.1f GiB "
                 "(RAM %.1f GiB, Metal working set %.1f GiB) — GPU evictions "
                 "may cause submission stalls\n",
                 host_wire_limit_bytes / 1073741824.0,
@@ -1303,7 +1303,7 @@ static void os_health_init(void)
                     archive_trim_pressure_async(level);
                 }
                 if (level != prev && (level >= 1 || prev >= 1)) {
-                    fprintf(stderr, "macbox_metal: memory pressure %s (device=%.2f GiB / ws=%.1f GiB)\n",
+                    fprintf(stderr, "palmera_metal: memory pressure %s (device=%.2f GiB / ws=%.1f GiB)\n",
                             level == 2 ? "CRITICAL" : (level == 1 ? "WARN" : "NORMAL"),
                             device ? device.currentAllocatedSize / 1073741824.0 : 0.0,
                             device ? device.recommendedMaxWorkingSetSize / 1073741824.0 : 0.0);
@@ -1329,7 +1329,7 @@ static void say_memory(const char *when)
     os_unfair_lock_unlock(&residency_lock);
     u64 refused = atomic_load(&wrap_refused_total);
     fprintf(stderr,
-            "macbox_metal: memory at %s: device %.1f GiB allocated of %.1f GiB working set"
+            "palmera_metal: memory at %s: device %.1f GiB allocated of %.1f GiB working set"
             " (wire_limit %.1f GiB); residency set %.1f GiB in %llu allocations; refused_wraps=%llu\n",
             when, device.currentAllocatedSize / 1073741824.0, device.recommendedMaxWorkingSetSize / 1073741824.0,
             host_wire_limit_bytes / 1073741824.0, resident / 1073741824.0, count, refused);
@@ -1520,7 +1520,7 @@ static void maintain_residency_on_present(u64 frame)
 
 // Queue-attached 3-tier MTLResidencySet default (avoids per-CB attachment
 // overhead now that dynamic wraps commit into the small `residency_recent`
-// tier; set MACBOX_METAL_PER_CB_RESIDENCY=1 to restore per-CB mode).
+// tier; set PALMERA_METAL_PER_CB_RESIDENCY=1 to restore per-CB mode).
 static int per_cb_residency = 0;
 static inline void attach_residency(id<MTLCommandBuffer> cb)
 {
@@ -1559,22 +1559,22 @@ static NTSTATUS init(void *p)
             }
             (void)rf_ok;
             MTLResidencySetDescriptor *rd = [MTLResidencySetDescriptor new];
-            rd.label = @"macbox";
+            rd.label = @"palmera";
             rd.initialCapacity = 512;
             NSError *e = nil;
-            const char *pcbr = getenv("MACBOX_METAL_PER_CB_RESIDENCY");
+            const char *pcbr = getenv("PALMERA_METAL_PER_CB_RESIDENCY");
             if (pcbr && pcbr[0] == '1' && pcbr[1] == '\0') per_cb_residency = 1;
             residency = [device newResidencySetWithDescriptor:rd error:&e];
             MTLResidencySetDescriptor *rdw = [MTLResidencySetDescriptor new];
-            rdw.label = @"macbox_wraps";
+            rdw.label = @"palmera_wraps";
             rdw.initialCapacity = 2048;
             residency_wraps = [device newResidencySetWithDescriptor:rdw error:&e];
             MTLResidencySetDescriptor *rdr = [MTLResidencySetDescriptor new];
-            rdr.label = @"macbox_recent";
+            rdr.label = @"palmera_recent";
             rdr.initialCapacity = 256;
             residency_recent = [device newResidencySetWithDescriptor:rdr error:&e];
             MTLResidencySetDescriptor *rdf = [MTLResidencySetDescriptor new];
-            rdf.label = @"macbox_fg";
+            rdf.label = @"palmera_fg";
             rdf.initialCapacity = 16;
             residency_fg = [device newResidencySetWithDescriptor:rdf error:&e];
             if (residency && residency_wraps && residency_recent) {
@@ -1638,7 +1638,7 @@ static int mfx_fg_enabled;
 static _Atomic int display_max_fps = 60;
 
 // kDisplayModeNativeFlag from IOKit/graphics/IOGraphicsTypes.h.
-static const uint32_t MACBOX_DISPLAY_MODE_NATIVE_FLAG = 0x02000000u;
+static const uint32_t PALMERA_DISPLAY_MODE_NATIVE_FLAG = 0x02000000u;
 
 // Physical pixels per logical point for `screen`, capped at `backing`.
 // On scaled HiDPI displays (e.g. a 3440x1440 panel at "Looks like 2752x1152"
@@ -1670,7 +1670,7 @@ static CGFloat native_screen_scale(NSScreen *screen, CGFloat backing)
         CFIndex count = CFArrayGetCount(modes);
         for (CFIndex i = 0; i < count; i++) {
             CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
-            if ((CGDisplayModeGetIOFlags(mode) & MACBOX_DISPLAY_MODE_NATIVE_FLAG) == 0)
+            if ((CGDisplayModeGetIOFlags(mode) & PALMERA_DISPLAY_MODE_NATIVE_FLAG) == 0)
                 continue;
             size_t pw = CGDisplayModeGetPixelWidth(mode);
             size_t ph = CGDisplayModeGetPixelHeight(mode);
@@ -1705,14 +1705,14 @@ static CGFloat native_screen_scale(NSScreen *screen, CGFloat backing)
 // The pixel scale of the screen the layer's window is on, on the main thread.
 // winemac leaves the Metal layer at scale 1, so by default we match the
 // display's physical pixels (1:1 with the panel, capped below macOS's virtual
-// HiDPI backing store on scaled displays). MACBOX_METAL_RETINA=0 keeps the
-// layer's own scale (1x logical points); MACBOX_METAL_RETINA=backing uses the
+// HiDPI backing store on scaled displays). PALMERA_METAL_RETINA=0 keeps the
+// layer's own scale (1x logical points); PALMERA_METAL_RETINA=backing uses the
 // un-capped window backingScaleFactor.
 static CGFloat window_scale(void)
 {
     static int mode = -1; // 0 = keep (1x), 1 = native 1:1 (default), 2 = raw backing
     if (mode < 0) {
-        const char *v = getenv("MACBOX_METAL_RETINA");
+        const char *v = getenv("PALMERA_METAL_RETINA");
         if (v && !strcmp(v, "0")) mode = 0;
         else if (v && !strcmp(v, "backing")) mode = 2;
         else mode = 1;
@@ -1743,7 +1743,7 @@ static CGSize fit_layer(void)
             layer.maximumDrawableCount = 3;
         static int vsync_cfg = -1;
         if (vsync_cfg < 0) {
-            const char *vs = getenv("MACBOX_METAL_VSYNC");
+            const char *vs = getenv("PALMERA_METAL_VSYNC");
             vsync_cfg = (vs && (strcmp(vs, "0") == 0 || strcasecmp(vs, "off") == 0 || strcasecmp(vs, "false") == 0)) ? 0 : 1;
         }
         if (layer.displaySyncEnabled != (vsync_cfg != 0))
@@ -1759,7 +1759,7 @@ static CGSize fit_layer(void)
     return size;
 }
 
-// Native AppKit relative mouse-look capture (`MACBOX_MOUSE_PAD`, on unless 0):
+// Native AppKit relative mouse-look capture (`PALMERA_MOUSE_PAD`, on unless 0):
 // clicking inside the game window hides the cursor and disassociates cursor
 // position so `event.deltaX/deltaY` deliver true sub-pixel relative motion
 // without screen-edge clamping; Esc, F8, or losing window focus releases it.
@@ -1773,7 +1773,7 @@ static int mouse_pad_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *v = getenv("MACBOX_MOUSE_PAD");
+        const char *v = getenv("PALMERA_MOUSE_PAD");
         on = !(v && (!strcmp(v, "0") || !strcmp(v, "off") || !strcmp(v, "false")));
     }
     return on;
@@ -1970,7 +1970,7 @@ static NTSTATUS make_layer(void *p)
 
 // The present pass: a full-screen triangle that samples the plane at the
 // nearest texel centre for each drawable pixel (composite.rs's rule), plus
-// an optional live FPS HUD pill (disable with MACBOX_METAL_FPS_OVERLAY=0).
+// an optional live FPS HUD pill (disable with PALMERA_METAL_FPS_OVERLAY=0).
 static id<MTLRenderPipelineState> present_pipeline, overlay_pipeline, fps_hud_pipeline;
 struct fps_hud_uniform {
     float rect[4];
@@ -2084,7 +2084,7 @@ static int fps_overlay_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("MACBOX_METAL_FPS_OVERLAY");
+        const char *e = getenv("PALMERA_METAL_FPS_OVERLAY");
         on = (!e || strcmp(e, "0") != 0) ? 1 : 0;
     }
     return on;
@@ -2094,7 +2094,7 @@ static int present_stretch_enabled(void)
 {
     static int on = -1;
     if (on < 0) {
-        const char *e = getenv("MACBOX_METAL_STRETCH");
+        const char *e = getenv("PALMERA_METAL_STRETCH");
         on = (e && strcmp(e, "1") == 0) ? 1 : 0;
     }
     return on;
@@ -2173,7 +2173,7 @@ static void fill_fps_hud(struct fps_hud_uniform *hud, float target_w, float targ
                     if (disp_fps < 10.0) {
                         gstats.hud_dips10++;
                         if (disp_fps < 5.0) gstats.hud_dips5++;
-                        fprintf(stderr, "macbox_metal: hud_dip fps=%.1f ms=%.1f (dt=%.0fms frames=%llu)\n",
+                        fprintf(stderr, "palmera_metal: hud_dip fps=%.1f ms=%.1f (dt=%.0fms frames=%llu)\n",
                                 disp_fps, disp_ms, dt * 1e3, total_frames);
                     }
                 }
@@ -2270,7 +2270,7 @@ static id<MTLRenderPipelineState> make_present_pipeline(void)
     NSError *e = nil;
     id<MTLLibrary> library = [device newLibraryWithSource:PRESENT_SOURCE options:nil error:&e];
     if (!library) {
-        fprintf(stderr, "macbox_metal: present shader failed: %s\n", e.localizedDescription.UTF8String ?: "?");
+        fprintf(stderr, "palmera_metal: present shader failed: %s\n", e.localizedDescription.UTF8String ?: "?");
         return nil;
     }
     MTLRenderPipelineDescriptor *d = [MTLRenderPipelineDescriptor new];
@@ -2294,8 +2294,8 @@ static id<MTLRenderPipelineState> make_present_pipeline(void)
 }
 
 // MetalFX Frame Interpolation (`MTLFXFrameInterpolator`, macOS 26+).
-// Live presentation FG (`MACBOX_METALFX_FG=1`) consumes depth and motion-vector
-// snapshots captured by `K_TEMPORAL_UPSCALE` (or, when `MACBOX_METALFX_FG_FALLBACK=1`
+// Live presentation FG (`PALMERA_METALFX_FG=1`) consumes depth and motion-vector
+// snapshots captured by `K_TEMPORAL_UPSCALE` (or, when `PALMERA_METALFX_FG_FALLBACK=1`
 // is set, from the frame's render passes), sanitizes sentinel MVs and border-exit
 // occlusions in a single compute pass, generates an intermediate frame with
 // `MTLFXFrameInterpolator`, composites the crisp UI overlay onto both frames
@@ -2308,7 +2308,7 @@ static int fg_fallback_enabled;
 static int fg_fallback_reverse_z = -1;
 static char fg_color_writes_key, fg_depth_compare_key;
 
-#if MACBOX_HAVE_MFX_FG
+#if PALMERA_HAVE_MFX_FG
 struct mfx_fg_entry {
     int used;
     int failed;
@@ -2466,7 +2466,7 @@ static int mfx_is_depth_format(MTLPixelFormat f)
 
 static void mfx_fg_init(void)
 {
-#if MACBOX_HAVE_MFX_FG
+#if PALMERA_HAVE_MFX_FG
     if (@available(macOS 26.0, *)) {
         if ([MTLFXFrameInterpolatorDescriptor class]) {
             mfx_fg_ok = [MTLFXFrameInterpolatorDescriptor supportsDevice:device] ? 1 : 0;
@@ -2474,16 +2474,16 @@ static void mfx_fg_init(void)
         }
     }
 #endif
-    const char *fg = getenv("MACBOX_METALFX_FG");
+    const char *fg = getenv("PALMERA_METALFX_FG");
     if (fg && fg[0] && strcmp(fg, "0") != 0 && strcasecmp(fg, "false") != 0 && strcasecmp(fg, "off") != 0) {
         if (mfx_fg_ok) {
             mfx_fg_enabled = 1;
-            const char *fallback = getenv("MACBOX_METALFX_FG_FALLBACK");
+            const char *fallback = getenv("PALMERA_METALFX_FG_FALLBACK");
             fg_fallback_enabled = fallback && strcmp(fallback, "1") == 0;
-            const char *reverse_z = getenv("MACBOX_METALFX_FG_REVERSE_Z");
+            const char *reverse_z = getenv("PALMERA_METALFX_FG_REVERSE_Z");
             if (reverse_z && (strcmp(reverse_z, "0") == 0 || strcmp(reverse_z, "1") == 0))
                 fg_fallback_reverse_z = reverse_z[0] - '0';
-            const char *mvs = getenv("MACBOX_METALFX_FG_MV_SCALE");
+            const char *mvs = getenv("PALMERA_METALFX_FG_MV_SCALE");
             if (mvs && mvs[0]) {
                 float sx = 0.0f, sy = 0.0f;
                 char extra;
@@ -2493,10 +2493,10 @@ static void mfx_fg_init(void)
                     fg_mv_sy = sy;
                 }
             }
-            fprintf(stderr, "macbox_metal: MetalFX Frame Interpolation enabled (fg=1, fallback=%d, metal4fx=%d, mv_scale=%s)\n",
+            fprintf(stderr, "palmera_metal: MetalFX Frame Interpolation enabled (fg=1, fallback=%d, metal4fx=%d, mv_scale=%s)\n",
                     fg_fallback_enabled, mfx_fg_mtl4_ok, fg_mv_scale_custom ? mvs : "temporal-input-px");
         } else {
-            fprintf(stderr, "macbox_metal: MACBOX_METALFX_FG=1 requested but MTLFXFrameInterpolator is unavailable on this OS/GPU; falling back\n");
+            fprintf(stderr, "palmera_metal: PALMERA_METALFX_FG=1 requested but MTLFXFrameInterpolator is unavailable on this OS/GPU; falling back\n");
         }
     }
 }
@@ -2702,7 +2702,7 @@ static id<MTLComputePipelineState> mfx_fg_snap_pipeline(int depth_is_r32f)
     }
     if (!fg_snap_pso[0] || !fg_snap_pso[1]) {
         fg_snap_pso_failed = 1;
-        fprintf(stderr, "macbox_metal: fg_snap pipeline failed: %s\n",
+        fprintf(stderr, "palmera_metal: fg_snap pipeline failed: %s\n",
                 err.localizedDescription.UTF8String ?: "?");
     }
     return fg_snap_pso[idx];
@@ -2790,7 +2790,7 @@ static int fg_capture_fallback(id<MTLTexture> color)
     return 1;
 }
 
-#if MACBOX_HAVE_MFX_FG
+#if PALMERA_HAVE_MFX_FG
 API_AVAILABLE(macos(26.0))
 static id<MTLFXFrameInterpolator> mfx_get_frame_interpolator(
     MTLPixelFormat color_fmt, MTLPixelFormat depth_fmt, MTLPixelFormat motion_fmt,
@@ -2844,7 +2844,7 @@ static id<MTLFXFrameInterpolator> mfx_get_frame_interpolator(
     if (!fg) {
         static _Atomic u64 fg_fail;
         if (atomic_fetch_add(&fg_fail, 1) < 4)
-            fprintf(stderr, "macbox_metal: MTLFXFrameInterpolator creation failed (%lux%lu c=%lu d=%lu mv=%lu ui=%lu -> %lux%lu o=%lu)\n",
+            fprintf(stderr, "palmera_metal: MTLFXFrameInterpolator creation failed (%lux%lu c=%lu d=%lu mv=%lu ui=%lu -> %lux%lu o=%lu)\n",
                     (unsigned long)in_w, (unsigned long)in_h, (unsigned long)color_fmt,
                     (unsigned long)depth_fmt, (unsigned long)motion_fmt, (unsigned long)ui_fmt,
                     (unsigned long)out_w, (unsigned long)out_h, (unsigned long)output_fmt);
@@ -3001,7 +3001,7 @@ static NTSTATUS present(void *p)
                 fg_history_h = snap_h;
                 fg_history_from_fallback = fg_snap_from_fallback;
                 fg_history_depth_rev = fg_snap_depth_rev;
-#if MACBOX_HAVE_MFX_FG
+#if PALMERA_HAVE_MFX_FG
                 if (@available(macOS 26.0, *)) {
                     NSUInteger in_w = snap_w, in_h = snap_h;
                     NSUInteger out_w = src.width, out_h = src.height;
@@ -3100,13 +3100,13 @@ static NTSTATUS present(void *p)
                                 float mv_sx = fg_mv_scale_custom ? fg_mv_sx : fg_snap_mv_sx;
                                 float mv_sy = fg_mv_scale_custom ? fg_mv_sy : fg_snap_mv_sy;
 
-                                // Default `MACBOX_METAL_FG_OVERLAP=0` (opt-in `=1`): on Apple Silicon
+                                // Default `PALMERA_METAL_FG_OVERLAP=0` (opt-in `=1`): on Apple Silicon
                                 // unified memory, overlapping ANE interpolation + 2x present passes
                                 // against Frame N+1's bandwidth-bound compute/render thrashes SLC
                                 // bandwidth (+4.2 ms cb); keeping them serialized hits full 50 FPS.
                                 static int fg_overlap_env = -1;
                                 if (fg_overlap_env < 0) {
-                                    const char *ov = getenv("MACBOX_METAL_FG_OVERLAP");
+                                    const char *ov = getenv("PALMERA_METAL_FG_OVERLAP");
                                     fg_overlap_env = (ov && strcmp(ov, "1") == 0);
                                 }
                                 int fg_overlap = (fg_overlap_env && fg_fence != nil && a->overlay == 0);
@@ -3167,7 +3167,7 @@ static NTSTATUS present(void *p)
                                 u64 fg_seq = ++fg_interp_count;
                                 if (fg_seq == 1) {
                                     fprintf(stderr,
-                                            "macbox_metal: MetalFX Frame Generation active (world=%lux%lu fmt=%lu, mv/depth=%lux%lu, mv_scale=%.2f,%.2f, drawable=%lux%lu, overlap=%d)\n",
+                                            "palmera_metal: MetalFX Frame Generation active (world=%lux%lu fmt=%lu, mv/depth=%lux%lu, mv_scale=%.2f,%.2f, drawable=%lux%lu, overlap=%d)\n",
                                             (unsigned long)out_w, (unsigned long)out_h, (unsigned long)src.pixelFormat,
                                             (unsigned long)in_w, (unsigned long)in_h, mv_sx, mv_sy,
                                             (unsigned long)drawable_interp.texture.width, (unsigned long)drawable_interp.texture.height,
@@ -3222,7 +3222,7 @@ static NTSTATUS present(void *p)
                                         if (error_word) atomic_fetch_add(error_word, 1);
                                         static _Atomic u64 fgsaid;
                                         if (atomic_fetch_add(&fgsaid, 1) < 4)
-                                            fprintf(stderr, "macbox_metal: fg interp command buffer failed: code %ld, %s\n",
+                                            fprintf(stderr, "palmera_metal: fg interp command buffer failed: code %ld, %s\n",
                                                     (long)done.error.code, done.error.localizedDescription.UTF8String ?: "?");
                                     } else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
                                                && done.GPUEndTime > done.GPUStartTime && (done.GPUEndTime - done.GPUStartTime) < 60.0) {
@@ -3347,7 +3347,7 @@ static NTSTATUS present(void *p)
             if (done.status == MTLCommandBufferStatusError) {
                 static _Atomic u64 psaid;
                 if (atomic_fetch_add(&psaid, 1) < 4)
-                    fprintf(stderr, "macbox_metal: present command buffer failed: code %ld, %s\n",
+                    fprintf(stderr, "palmera_metal: present command buffer failed: code %ld, %s\n",
                             (long)done.error.code, done.error.localizedDescription.UTF8String ?: "?");
             }
         }];
@@ -3434,7 +3434,7 @@ static NTSTATUS wrap(void *p)
                                      deallocator:nil];
             static _Atomic u64 retry_said;
             if (atomic_fetch_add(&retry_said, 1) < 16) {
-                fprintf(stderr, "macbox_metal: wrap retry %d of %d (%d read-only subregions lifted again): %s\n",
+                fprintf(stderr, "palmera_metal: wrap retry %d of %d (%d read-only subregions lifted again): %s\n",
                         k, WRAP_RETRIES, lifted, b ? "made" : "still refused");
             }
             if (!b && lifted == 0) break;
@@ -3585,7 +3585,7 @@ static NTSTATUS release_handle(void *p)
 }
 
 // The converter's C API (Apple's Metal shader converter), loaded at run time
-// from MACBOX_MSC_LIB. The shader's DXIL container carries its root
+// from PALMERA_MSC_LIB. The shader's DXIL container carries its root
 // signature, which the converter honours.
 typedef struct IRCompiler IRCompiler;
 typedef struct IRObject IRObject;
@@ -3635,10 +3635,10 @@ static int load_converter(char *err, size_t errlen)
     pthread_mutex_lock(&converter_lock);
     int ok = ir.CompilerCreate != NULL;
     if (!ok) {
-        const char *path = getenv("MACBOX_MSC_LIB");
+        const char *path = getenv("PALMERA_MSC_LIB");
         void *h = path ? dlopen(path, RTLD_NOW | RTLD_LOCAL) : NULL;
         ok = h != NULL;
-        if (!h) snprintf(err, errlen, "dlopen %s: %s", path ? path : "(MACBOX_MSC_LIB unset)", dlerror());
+        if (!h) snprintf(err, errlen, "dlopen %s: %s", path ? path : "(PALMERA_MSC_LIB unset)", dlerror());
 #define SYM(field, name) if (ok && !(*(void **)&ir.field = dlsym(h, name))) { snprintf(err, errlen, "missing %s", name); ok = 0; }
         SYM(CompilerDestroy, "IRCompilerDestroy")
         SYM(ObjectCreateFromDXIL, "IRObjectCreateFromDXIL") SYM(CompileAndLink, "IRCompilerAllocCompileAndLink")
@@ -3677,7 +3677,7 @@ static int fast_ir_mode(void)
 {
     static int mode = -1;
     if (mode < 0) {
-        const char *v = getenv("MACBOX_METAL_FAST_IR");
+        const char *v = getenv("PALMERA_METAL_FAST_IR");
         if (v && (!strcmp(v, "nan") || !strcmp(v, "safe"))) {
             mode = 3;
         } else {
@@ -4082,7 +4082,7 @@ static dispatch_semaphore_t compiler_xpc_sem(void)
     static dispatch_semaphore_t sem;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        const char *v = getenv("MACBOX_METAL_COMPILER_JOBS");
+        const char *v = getenv("PALMERA_METAL_COMPILER_JOBS");
         long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
         long def_jobs = (ncpu > 4) ? (ncpu - 2) : 4;
         if (def_jobs > 12) def_jobs = 12;
@@ -4105,7 +4105,7 @@ static id compile_with_retry(const char *kind_name, NSError **out_error, id (^bu
     if (!obj && is_transient_compiler_error(err)) {
         pthread_mutex_lock(&compiler_retry_lock);
         for (int retry = 0; !obj && retry < 2 && is_transient_compiler_error(err); retry++) {
-            fprintf(stderr, "macbox_metal: compiler service interrupted; retrying %s pipeline (%d/2)\n", kind_name, retry + 1);
+            fprintf(stderr, "palmera_metal: compiler service interrupted; retrying %s pipeline (%d/2)\n", kind_name, retry + 1);
             usleep((useconds_t)(100000u << retry));
             err = nil;
             dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
@@ -4652,7 +4652,7 @@ static id<MTLComputePipelineState> sync_depth_pipeline(u64 mode)
         for (int i = 0; i < 7; i++) {
             id<MTLFunction> f = [l newFunctionWithName:names[i]];
             made[i] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
-            if (!made[i]) fprintf(stderr, "macbox_metal: sync_depth[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
+            if (!made[i]) fprintf(stderr, "palmera_metal: sync_depth[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
         }
     });
     return mode < 7 ? made[mode] : nil;
@@ -4845,7 +4845,7 @@ static id<MTLComputePipelineState> spatial_upscale_pipeline(int dst_rgb9e5)
         for (int i = 0; i < 2; i++) {
             id<MTLFunction> f = [lib newFunctionWithName:names[i]];
             if (f) pipelines[i] = [device newComputePipelineStateWithFunction:f error:&error];
-            if (!pipelines[i]) fprintf(stderr, "macbox_metal: spatial upscaler (%s): %s\n",
+            if (!pipelines[i]) fprintf(stderr, "palmera_metal: spatial upscaler (%s): %s\n",
                 names[i].UTF8String, error.localizedDescription.UTF8String ?: "?");
         }
     });
@@ -4919,7 +4919,7 @@ static id<MTLComputePipelineState> mfx_finish_pipeline(int idx)
         for (int i = 0; i < 3; i++) {
             id<MTLFunction> f = [lib newFunctionWithName:names[i]];
             if (f) pipelines[i] = [device newComputePipelineStateWithFunction:f error:&error];
-            if (!pipelines[i]) fprintf(stderr, "macbox_metal: mfx finish (%s): %s\n",
+            if (!pipelines[i]) fprintf(stderr, "palmera_metal: mfx finish (%s): %s\n",
                 names[i].UTF8String, error.localizedDescription.UTF8String ?: "?");
         }
     });
@@ -4963,9 +4963,9 @@ static int mfx_temporal_allowed(void)
         int ok = csops(getpid(), 0, &flags, sizeof(flags)) == 0 && (flags & 0x1u) != 0;
         int expect = -1;
         if (atomic_compare_exchange_strong(&known, &expect, ok) && !ok)
-            fprintf(stderr, "macbox_metal: MetalFX temporal upscaling is off and spatial is used: this process has no valid code signature, "
+            fprintf(stderr, "palmera_metal: MetalFX temporal upscaling is off and spatial is used: this process has no valid code signature, "
                             "so the Neural Engine refuses the temporal scaler and the GPU would time out. The title still jitters its frames for temporal, "
-                            "so the image shimmers. Run ./setup.sh to sign Wine's loader, or set MACBOX_FIDELITYFX_METALFX=spatial for a steady image.\n");
+                            "so the image shimmers. Run ./setup.sh to sign Wine's loader, or set PALMERA_FIDELITYFX_METALFX=spatial for a steady image.\n");
         v = ok;
     }
     return v;
@@ -5054,7 +5054,7 @@ static id<MTLComputePipelineState> clear_uav_pipeline(u64 mode)
         for (int i = 0; i < 19; i++) {
             id<MTLFunction> f = [l newFunctionWithName:names[i]];
             made[i] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
-            if (!made[i]) fprintf(stderr, "macbox_metal: clear_uav[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
+            if (!made[i]) fprintf(stderr, "palmera_metal: clear_uav[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
         }
     });
     return mode < 19 ? made[mode] : nil;
@@ -5217,7 +5217,7 @@ static id<MTLComputePipelineState> expand_rects_pipeline(int rewrite)
         for (int i = 0; i < 2; i++) {
             id<MTLFunction> f = [l newFunctionWithName:names[i]];
             made[i] = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
-            if (!made[i]) fprintf(stderr, "macbox_metal: expand_rects[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
+            if (!made[i]) fprintf(stderr, "palmera_metal: expand_rects[%d] failed: %s\n", i, e.localizedDescription.UTF8String ?: "?");
         }
     });
     return made[rewrite ? 1 : 0];
@@ -5232,7 +5232,7 @@ static id<MTLComputePipelineState> clamp_batch_pipeline(void)
         id<MTLLibrary> l = [device newLibraryWithSource:[NSString stringWithUTF8String:CLAMP_SOURCE] options:nil error:&e];
         id<MTLFunction> f = [l newFunctionWithName:@"clamp_batch"];
         made = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
-        if (!made) fprintf(stderr, "macbox_metal: indirect clamp did not build: %s\n", e.localizedDescription.UTF8String ?: "?");
+        if (!made) fprintf(stderr, "palmera_metal: indirect clamp did not build: %s\n", e.localizedDescription.UTF8String ?: "?");
     });
     return made;
 }
@@ -5345,7 +5345,7 @@ static void report_error(id<MTLCommandBuffer> done, u64 serial)
         return;
     }
     say_memory("a GPU error");
-    fprintf(stderr, "macbox_metal: command buffer %llu failed: code %ld, %s\n", serial, (long)e.code,
+    fprintf(stderr, "palmera_metal: command buffer %llu failed: code %ld, %s\n", serial, (long)e.code,
             e.localizedDescription.UTF8String ?: "?");
 }
 
@@ -5511,7 +5511,7 @@ static NTSTATUS submit(void *p)
         uint8_t cur_vb_set[32] = {0};
         int cur_has_raster = 0, cur_has_blend = 0, cur_has_sref = 0;
         int compute_dirty = 0, pending_c_bar = 0, render_dirty = 0, rect_expanded_next = 0;
-        // Compute encoder dispatch mode (`MACBOX_METAL_SERIAL_COMPUTE`):
+        // Compute encoder dispatch mode (`PALMERA_METAL_SERIAL_COMPUTE`):
         // - default (`pipeline`): `MTLDispatchTypeConcurrent` with an automatic
         //   memory barrier on every compute pipeline switch (both direct and
         //   indirect).
@@ -5523,7 +5523,7 @@ static NTSTATUS submit(void *p)
         // - `0`: full `MTLDispatchTypeConcurrent` (only explicit barriers sync).
         static int serial_compute = -1;
         if (serial_compute < 0) {
-            const char *v = getenv("MACBOX_METAL_SERIAL_COMPUTE");
+            const char *v = getenv("PALMERA_METAL_SERIAL_COMPUTE");
             if (!v || !v[0] || strcmp(v, "direct") == 0) serial_compute = 3;
             else if (strcmp(v, "0") == 0) serial_compute = 0;
             else if (strcmp(v, "pipeline") == 0) serial_compute = 2;
@@ -5546,17 +5546,17 @@ static NTSTATUS submit(void *p)
         int depth_scratch_dirty = 0, cb_encoded = 0, sub_cb_committed = 0;
         static int tbdr_pipeline = -1;
         if (tbdr_pipeline < 0) {
-            const char *v = getenv("MACBOX_METAL_TBDR_PIPELINE");
+            const char *v = getenv("PALMERA_METAL_TBDR_PIPELINE");
             tbdr_pipeline = (!v || strcmp(v, "0") != 0);
         }
         static int parallel_render = -1;
         if (parallel_render < 0) {
-            const char *v = getenv("MACBOX_METAL_PARALLEL_RENDER");
+            const char *v = getenv("PALMERA_METAL_PARALLEL_RENDER");
             parallel_render = (!v || strcmp(v, "0") != 0);
         }
         static int merge_passes = -1;
         if (merge_passes < 0) {
-            const char *v = getenv("MACBOX_METAL_MERGE_PASSES");
+            const char *v = getenv("PALMERA_METAL_MERGE_PASSES");
             merge_passes = (!v || strcmp(v, "0") != 0);
         }
         u64 cur_pass_o[52];
@@ -5566,7 +5566,7 @@ static NTSTATUS submit(void *p)
         // avoids GPU clamp_batch + MTLFence compute encoder splits (`=1` default, `=2` fence split on dirty, `=0` off).
         static int direct_ind_c = -1;
         if (direct_ind_c < 0) {
-            const char *v = getenv("MACBOX_METAL_DIRECT_INDIRECT_COMPUTE");
+            const char *v = getenv("PALMERA_METAL_DIRECT_INDIRECT_COMPUTE");
             direct_ind_c = (v && v[0]) ? atoi(v) : 1;
         }
         int compute_wrote_since_enc = 0;
@@ -7317,22 +7317,22 @@ static NTSTATUS submit(void *p)
                 static int env_init = 0;
                 // Default jitter sign `-1` matches FidelityFX FSR -> MetalFX sign
                 // convention (fixes subpixel shimmer and blocky DoF); set
-                // `MACBOX_METALFX_JITTER_SIGN=1` (or `++`) to restore `+1, +1`.
+                // `PALMERA_METALFX_JITTER_SIGN=1` (or `++`) to restore `+1, +1`.
                 static float env_j_sign_x = -1.0f, env_j_sign_y = -1.0f;
                 static float env_mv_sign_x = 1.0f, env_mv_sign_y = 1.0f;
                 static float env_sharp = -1.0f;
                 if (!env_init) {
                     env_init = 1;
-                    const char *s = getenv("MACBOX_METALFX_SHARPNESS");
+                    const char *s = getenv("PALMERA_METALFX_SHARPNESS");
                     if (s && s[0]) env_sharp = strtof(s, NULL);
-                    const char *js = getenv("MACBOX_METALFX_JITTER_SIGN");
+                    const char *js = getenv("PALMERA_METALFX_JITTER_SIGN");
                     if (js && js[0]) {
                         if (strcmp(js, "1") == 0 || strcmp(js, "+1") == 0 || strcmp(js, "++") == 0) { env_j_sign_x = 1.0f; env_j_sign_y = 1.0f; }
                         else if (strcmp(js, "-1") == 0 || strcmp(js, "--") == 0) { env_j_sign_x = -1.0f; env_j_sign_y = -1.0f; }
                         else if (strcmp(js, "+-") == 0) { env_j_sign_x = 1.0f; env_j_sign_y = -1.0f; }
                         else if (strcmp(js, "-+") == 0) { env_j_sign_x = -1.0f; env_j_sign_y = 1.0f; }
                     }
-                    const char *ms = getenv("MACBOX_METALFX_MV_SIGN");
+                    const char *ms = getenv("PALMERA_METALFX_MV_SIGN");
                     if (ms && ms[0]) {
                         if (strcmp(ms, "-1") == 0 || strcmp(ms, "--") == 0) { env_mv_sign_x = -1.0f; env_mv_sign_y = -1.0f; }
                         else if (strcmp(ms, "+-") == 0) { env_mv_sign_x = 1.0f; env_mv_sign_y = -1.0f; }
@@ -7360,7 +7360,7 @@ static NTSTATUS submit(void *p)
                     // R16Float exposure texture (title's or constant 1.0) unless opted in.
                     static int env_auto_exp = -1;
                     if (env_auto_exp < 0) {
-                        const char *ae = getenv("MACBOX_METALFX_AUTO_EXP");
+                        const char *ae = getenv("PALMERA_METALFX_AUTO_EXP");
                         env_auto_exp = (ae && strcmp(ae, "1") == 0) ? 1 : 0;
                     }
                     int auto_exp = env_auto_exp && (((uflags & 0x20ull) != 0) || !exp_tex);
@@ -7418,12 +7418,12 @@ static NTSTATUS submit(void *p)
                         if (mfx_temporal) {
                             mfx_temporal_k = want;
                             just_created = 1;
-                            fprintf(stderr, "macbox_metal: MetalFX temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu auto_exp=%d dyn=%d)\n",
+                            fprintf(stderr, "palmera_metal: MetalFX temporal scaler created %lux%lu -> %lux%lu (cfmt=%lu dfmt=%lu mfmt=%lu rfmt=%lu auto_exp=%d dyn=%d)\n",
                                     (unsigned long)want.in_w, (unsigned long)want.in_h, (unsigned long)want.out_w, (unsigned long)want.out_h,
                                     (unsigned long)want.color_fmt, (unsigned long)want.depth_fmt, (unsigned long)want.motion_fmt,
                                     (unsigned long)want.reactive_fmt, auto_exp, dyn_res);
                         } else {
-                            fprintf(stderr, "macbox_metal: MetalFX temporal scaler unsupported for cfmt=%lu dfmt=%lu mfmt=%lu %lux%lu->%lux%lu; falling back\n",
+                            fprintf(stderr, "palmera_metal: MetalFX temporal scaler unsupported for cfmt=%lu dfmt=%lu mfmt=%lu %lux%lu->%lux%lu; falling back\n",
                                     (unsigned long)want.color_fmt, (unsigned long)want.depth_fmt, (unsigned long)want.motion_fmt,
                                     (unsigned long)want.in_w, (unsigned long)want.in_h, (unsigned long)want.out_w, (unsigned long)want.out_h);
                         }
@@ -7495,7 +7495,7 @@ static NTSTATUS submit(void *p)
                                     static _Atomic u64 mfx_err_said;
                                     if (atomic_fetch_add(&mfx_err_said, 1) < 8) {
                                         say_memory("a MetalFX temporal GPU error");
-                                        fprintf(stderr, "macbox_metal: MetalFX temporal command buffer failed: code %ld, %s\n",
+                                        fprintf(stderr, "palmera_metal: MetalFX temporal command buffer failed: code %ld, %s\n",
                                                 (long)done.error.code, done.error.localizedDescription.UTF8String ?: "?");
                                     }
                                 } else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
@@ -7535,7 +7535,7 @@ static NTSTATUS submit(void *p)
                 }
                 // Snapshot active-rect depth (as R32Float) and sanitized motion vectors
                 // in a single compute pass for live MetalFX Frame Interpolation
-                // (`MACBOX_METALFX_FG=1`) before later passes can reuse or clear those
+                // (`PALMERA_METALFX_FG=1`) before later passes can reuse or clear those
                 // transient textures. Keep snapshot textures at fixed `depth_tex`
                 // dimensions and resample active DRS `sw x sh` inside the shader so DRS
                 // changes never trigger texture reallocation, residency commits, or
@@ -7650,7 +7650,7 @@ static NTSTATUS submit(void *p)
                                     static _Atomic u64 mfx_sp_err_said;
                                     if (atomic_fetch_add(&mfx_sp_err_said, 1) < 8) {
                                         say_memory("a MetalFX spatial GPU error");
-                                        fprintf(stderr, "macbox_metal: MetalFX spatial command buffer failed: code %ld, %s\n",
+                                        fprintf(stderr, "palmera_metal: MetalFX spatial command buffer failed: code %ld, %s\n",
                                                 (long)done.error.code, done.error.localizedDescription.UTF8String ?: "?");
                                     }
                                 } else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
@@ -7713,7 +7713,7 @@ static NTSTATUS submit(void *p)
                 id<MTLTexture> out_t = o[6] ? OBJ(o[6]) : nil;
                 if (!color_t || !out_t) { ok = 0; break; }
                 int encoded = 0;
-#if MACBOX_HAVE_MFX_FG
+#if PALMERA_HAVE_MFX_FG
                 if (@available(macOS 26.0, *)) {
                     u64 fg_flags = o[0];
                     int reset_hist = (fg_flags & 1u) != 0;
@@ -7827,7 +7827,7 @@ static NTSTATUS submit(void *p)
                                     static _Atomic u64 fg_err_said;
                                     if (atomic_fetch_add(&fg_err_said, 1) < 8) {
                                         say_memory("a MetalFX frame interpolator GPU error");
-                                        fprintf(stderr, "macbox_metal: MetalFX frame interpolator failed: code %ld, %s\n",
+                                        fprintf(stderr, "palmera_metal: MetalFX frame interpolator failed: code %ld, %s\n",
                                                 (long)done.error.code, done.error.localizedDescription.UTF8String ?: "?");
                                     }
                                 } else if (gpu_word && done.status == MTLCommandBufferStatusCompleted
@@ -8231,7 +8231,7 @@ static NTSTATUS submit(void *p)
                     atomic_fetch_add(&gstats_ind_budget_cuts, cuts);
                     static _Atomic u64 cut_warn;
                     if (atomic_fetch_add(&cut_warn, 1) < 4) {
-                        fprintf(stderr, "macbox_metal: indirect clamp budget cut %u record(s) in serial %llu (used=%u)\n",
+                        fprintf(stderr, "palmera_metal: indirect clamp budget cut %u record(s) in serial %llu (used=%u)\n",
                                 cuts, serial, hdr[0]);
                     }
                 }
@@ -8239,7 +8239,7 @@ static NTSTATUS submit(void *p)
                     atomic_fetch_add(&gstats_ind_mesh_2d, m2d);
                     static _Atomic u64 m2d_warn;
                     if (atomic_fetch_add(&m2d_warn, 1) < 4) {
-                        fprintf(stderr, "macbox_metal: indirect mesh dispatch had non-1 y/z in %u record(s) (clamped 1D)\n", m2d);
+                        fprintf(stderr, "palmera_metal: indirect mesh dispatch had non-1 y/z in %u record(s) (clamped 1D)\n", m2d);
                     }
                 }
             }
@@ -8363,7 +8363,7 @@ static NTSTATUS submit(void *p)
             u64 sub_tot = sub_done_ns - sub_enter_ns;
             if (sub_tot >= 50000000ull) {
                 fprintf(stderr,
-                        "macbox_metal: slow_submit serial=%llu total=%.1fms (lock=%.1fms enc=%.1fms res=%.1fms commit=%.1fms words=%llu)\n",
+                        "palmera_metal: slow_submit serial=%llu total=%.1fms (lock=%.1fms enc=%.1fms res=%.1fms commit=%.1fms words=%llu)\n",
                         serial, sub_tot * 1e-6, (sub_locked_ns - sub_enter_ns) * 1e-6,
                         (sub_pre_commit_ns - sub_locked_ns) * 1e-6, st_rcom_ns * 1e-6,
                         (sub_done_ns - sub_pre_commit_ns) * 1e-6, a->words);
@@ -8921,7 +8921,7 @@ codesign -s - -f "$so_tmp" 2>/dev/null
 
 "$cc" -O2 -shared -o "$dll_tmp" -x c - <<'C'
 /* The PE side of the Metal bridge: nothing but a module for Wine to bind
-   macbox_metal.so to. MacBox finds the library's calls through ntdll. */
+   palmera_metal.so to. Palmera finds the library's calls through ntdll. */
 #include <windows.h>
 BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason, LPVOID reserved)
 {

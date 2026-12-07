@@ -27,7 +27,7 @@ pub enum Mode {
 /// Read the opt-in reporting mode once.
 pub fn mode() -> Mode {
     static MODE: OnceLock<Mode> = OnceLock::new();
-    *MODE.get_or_init(|| mode_of(std::env::var("MACBOX_HEAP_REPORTS").ok().as_deref()))
+    *MODE.get_or_init(|| mode_of(std::env::var("PALMERA_HEAP_REPORTS").ok().as_deref()))
 }
 
 /// The switch's rule: unset, empty or `0` off; `check`; anything else on.
@@ -45,11 +45,11 @@ pub fn wanted() -> bool {
 }
 
 /// Frames between the fallback's askings of the write watch
-/// (`MACBOX_HEAP_REPORTS_EVERY=<frames>`, 8 if not given, 30 on Metal, 1 at least).
+/// (`PALMERA_HEAP_REPORTS_EVERY=<frames>`, 8 if not given, 30 on Metal, 1 at least).
 fn every() -> u64 {
     static N: OnceLock<u64> = OnceLock::new();
     *N.get_or_init(|| {
-        let var = std::env::var("MACBOX_HEAP_REPORTS_EVERY").ok();
+        let var = std::env::var("PALMERA_HEAP_REPORTS_EVERY").ok();
         #[cfg(windows)]
         if var.is_none() && crate::metal::on() {
             return 30;
@@ -63,11 +63,11 @@ fn every_of(value: Option<&str>) -> u64 {
 }
 
 /// Whether the title's `memcpy` and `memmove` report too
-/// (`MACBOX_HEAP_REPORTS_COPIES=0`: not, to see in the `check` form what
+/// (`PALMERA_HEAP_REPORTS_COPIES=0`: not, to see in the `check` form what
 /// they are needed for).
 fn copies() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MACBOX_HEAP_REPORTS_COPIES").as_deref() != Ok("0"))
+    *ON.get_or_init(|| std::env::var("PALMERA_HEAP_REPORTS_COPIES").as_deref() != Ok("0"))
 }
 
 /// What a descriptor-report producer reads (
@@ -213,20 +213,20 @@ fn adopt_as(start: u64, count: u32, mode: Mode, all_patched: bool) -> bool {
             start = format_args!("{start:#x}"),
             count,
             every = every(),
-            "MACBOX_HEAP_REPORTS=1: the title's view heap's slots are told by its {patched} patched record stores \
+            "PALMERA_HEAP_REPORTS=1: the title's view heap's slots are told by its {patched} patched record stores \
              and its memcpy/memmove; heap syncs look at the told slots, and at the written pages every `every` \
              frames (the frame line's \"heap reports\")"
         ),
         (Mode::Use, _) => tracing::warn!(
             start = format_args!("{start:#x}"),
             count,
-            "MACBOX_HEAP_REPORTS=1: only {patched} of the title's {sites} record stores are patched, so the \
+            "PALMERA_HEAP_REPORTS=1: only {patched} of the title's {sites} record stores are patched, so the \
              reports are compared, not used: heap syncs look at the written pages as before"
         ),
         _ => tracing::info!(
             start = format_args!("{start:#x}"),
             count,
-            "MACBOX_HEAP_REPORTS=check: heap syncs look at the written pages as before, and what they find is \
+            "PALMERA_HEAP_REPORTS=check: heap syncs look at the written pages as before, and what they find is \
              compared with what the title's {patched} patched record stores (of {sites}) and its memcpy/memmove \
              told (the frame line's \"heap reports\")"
         ),
@@ -596,9 +596,9 @@ pub(crate) fn log(frames: f64) {
         c[COPIES],
     );
     match told {
-        None => tracing::info!("heap reports (MACBOX_HEAP_REPORTS): no placed view heap is marked yet; {since}"),
+        None => tracing::info!("heap reports (PALMERA_HEAP_REPORTS): no placed view heap is marked yet; {since}"),
         Some(Told::Use) => tracing::info!(
-            "heap reports (MACBOX_HEAP_REPORTS=1, the reports decide): {:.0} slots/frame told ({:.0} by patched \
+            "heap reports (PALMERA_HEAP_REPORTS=1, the reports decide): {:.0} slots/frame told ({:.0} by patched \
              stores, {:.0} by copies) in {:.1} takings/frame, {:.0} of them changed and made, {:.0} put back by \
              rounds cut short; the fallback, every {} frames: {found}; {since}",
             c[TOLD_BY_STORE] + c[TOLD_BY_COPY],
@@ -610,7 +610,7 @@ pub(crate) fn log(frames: f64) {
             every(),
         ),
         Some(_) => tracing::info!(
-            "heap reports (MACBOX_HEAP_REPORTS={}, the look at written pages decides, as before): {found}; \
+            "heap reports (PALMERA_HEAP_REPORTS={}, the look at written pages decides, as before): {found}; \
              {:.0} slots/frame told on pages the watch did not give; {since}",
             if mode == Mode::Check { "check" } else { "1, but not every store is patched" },
             c[TOLD_ELSEWHERE],

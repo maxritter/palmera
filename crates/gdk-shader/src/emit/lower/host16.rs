@@ -1,4 +1,4 @@
-//! Mac (`Mac::f16_host`, `emit::Options::f16_host`, `MACBOX_F16_HOST=1`;
+//! Mac (`Mac::f16_host`, `emit::Options::f16_host`, `PALMERA_F16_HOST=1`;
 //! from staged-copy, credit upstream): 16-bit float results through the
 //! host's own conversion.
 //!
@@ -49,7 +49,7 @@ use crate::emit::bitcode::{Bin, V};
 
 /// In this crate's tests, `name=1` in the environment turns a Mac switch on
 /// for every translation, so that the whole suite runs with it
-/// (`MACBOX_F16_HOST=1 cargo test -p gdk-shader`). Outside tests,
+/// (`PALMERA_F16_HOST=1 cargo test -p gdk-shader`). Outside tests,
 /// never: the GPU crate reads the switches and sets `emit::Options`.
 #[cfg(test)]
 pub(super) fn forced(name: &str) -> bool {
@@ -65,7 +65,7 @@ impl Lower<'_> {
     /// Whether f16 results go through the host's conversion
     /// ([`super::Mac::f16_host`]; the module notes).
     pub(super) fn f16_host(&self) -> bool {
-        self.x.mac.f16_host || forced("MACBOX_F16_HOST")
+        self.x.mac.f16_host || forced("PALMERA_F16_HOST")
     }
 
     /// [`Lower::narrow16`] through the host's conversion: `f` as an f16 in

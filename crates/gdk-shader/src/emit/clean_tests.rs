@@ -59,7 +59,7 @@ fn a_program_gets_the_clean_up_of_its_scope() {
     }
     assert_eq!(Shader::new(false).clean, base);
     // The suite's switch, when it is set.
-    if std::env::var("MACBOX_SHADER_CLEAN_TESTS").is_ok_and(|v| v.trim() == "1") {
+    if std::env::var("PALMERA_SHADER_CLEAN_TESTS").is_ok_and(|v| v.trim() == "1") {
         assert_eq!(base, clean::ALL);
     }
 }

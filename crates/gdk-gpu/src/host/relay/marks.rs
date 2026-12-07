@@ -1,4 +1,4 @@
-//! mac (`MACBOX_LANDER=2`): the shared written-pages marks
+//! mac (`PALMERA_LANDER=2`): the shared written-pages marks
 //! at flights' looks.
 //!
 //! Shaders of every submission set bits in one bitmap per kind
@@ -11,7 +11,7 @@
 //! not finished; the later flight's look and landing without them). Now
 //! such a look leaves the shared marks set for the later flight's look.
 //!
-//! With `MACBOX_RELAY_MARKS=1` (off by default; `=2` to `=4`: that many
+//! With `PALMERA_RELAY_MARKS=1` (off by default; `=2` to `=4`: that many
 //! slots, `=1`: 4) a submission that may mark takes a marks slot in turn
 //! and is given without waiting for an earlier one's look. The bitmaps
 //! stay where the lists bind them (a root UAV recorded with each draw on
@@ -69,7 +69,7 @@ static TAILS: AtomicU64 = AtomicU64::new(0);
 /// The most slots.
 const MOST: usize = 4;
 
-/// The marks slots taken in turn, 0 when off: `MACBOX_RELAY_MARKS` `1`
+/// The marks slots taken in turn, 0 when off: `PALMERA_RELAY_MARKS` `1`
 /// (4), `2` to `4` (that many); only with the relay on.
 pub(crate) fn slots() -> usize {
     if !super::on() {
@@ -80,7 +80,7 @@ pub(crate) fn slots() -> usize {
         return (n as usize - 1).min(MOST);
     }
     static SLOTS: OnceLock<usize> = OnceLock::new();
-    *SLOTS.get_or_init(|| match std::env::var("MACBOX_RELAY_MARKS").as_deref().map(str::trim) {
+    *SLOTS.get_or_init(|| match std::env::var("PALMERA_RELAY_MARKS").as_deref().map(str::trim) {
         Ok("1") => MOST,
         Ok(n) => n.parse::<usize>().ok().filter(|n| (2..=MOST).contains(n)).unwrap_or(0),
         _ => 0,
@@ -120,7 +120,7 @@ fn made() -> Option<&'static Made> {
     MADE.get_or_init(|| {
         let made = make();
         if made.is_none() {
-            tracing::warn!("MACBOX_RELAY_MARKS: no marks slots could be made; submissions that may mark wait as before");
+            tracing::warn!("PALMERA_RELAY_MARKS: no marks slots could be made; submissions that may mark wait as before");
         }
         made
     })
@@ -224,7 +224,7 @@ pub(crate) fn take() -> Option<usize> {
         COUNTS[EARLY].fetch_add(early as u64, Relaxed);
         EARLY_ALL.fetch_add(early as u64, Relaxed);
         static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| tracing::warn!(slot, "MACBOX_RELAY_MARKS: a marks slot taken again before its flight was looked at"));
+        ONCE.call_once(|| tracing::warn!(slot, "PALMERA_RELAY_MARKS: a marks slot taken again before its flight was looked at"));
     }
     Some(slot)
 }
@@ -274,7 +274,7 @@ impl Taking {
             COUNTS[STRAY].fetch_add(pages as u64, Relaxed);
             STRAY_ALL.fetch_add(pages as u64, Relaxed);
             static ONCE: std::sync::Once = std::sync::Once::new();
-            ONCE.call_once(|| tracing::warn!(pages, "MACBOX_LANDER=2: marks found at the look of a flight that planned none"));
+            ONCE.call_once(|| tracing::warn!(pages, "PALMERA_LANDER=2: marks found at the look of a flight that planned none"));
         }
     }
 }
@@ -311,7 +311,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     if slots > 0 {
         let made = if matches!(MADE.get(), Some(None)) { ", not made: waited as before" } else { "" };
         part += &format!(
-            "; marks per flight (MACBOX_RELAY_MARKS, {slots} slots{made}): {:.1} submissions that may mark, {:.1} \
+            "; marks per flight (PALMERA_RELAY_MARKS, {slots} slots{made}): {:.1} submissions that may mark, {:.1} \
              given while an earlier one that may mark was not looked at (another slot's), {:.1} waited for the look of \
              the slot's last flight ({:.2} ms); a slot taken before its flight was looked at {:.1} (must be 0; since \
              the start {})",

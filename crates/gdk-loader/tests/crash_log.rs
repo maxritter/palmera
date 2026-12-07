@@ -9,7 +9,7 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
     EXCEPTION_POINTERS, RaiseException,
 };
 
-const TEST_LOG: &str = "MACBOX_TEST_CRASH_LOG";
+const TEST_LOG: &str = "PALMERA_TEST_CRASH_LOG";
 
 #[test]
 fn first_chance_breakpoint_logging() {
@@ -27,7 +27,7 @@ fn first_chance_breakpoint_logging() {
             }
         }
 
-        // SAFETY: register after MacBox's vectored handler. This synthetic
+        // SAFETY: register after Palmera's vectored handler. This synthetic
         // breakpoint is continuable and the handler needs no extra data.
         unsafe {
             assert!(!AddVectoredExceptionHandler(0, Some(handle_breakpoint)).is_null());
@@ -43,9 +43,9 @@ fn first_chance_breakpoint_logging() {
         child
             .args(["--exact", "first_chance_breakpoint_logging", "--nocapture"])
             .env(TEST_LOG, &log)
-            .env_remove("MACBOX_CRASH_BREAKPOINTS");
+            .env_remove("PALMERA_CRASH_BREAKPOINTS");
         if opt_in {
-            child.env("MACBOX_CRASH_BREAKPOINTS", "1");
+            child.env("PALMERA_CRASH_BREAKPOINTS", "1");
         }
         let output = child.output().unwrap();
         let stderr = String::from_utf8_lossy(&output.stderr);

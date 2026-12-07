@@ -43,9 +43,9 @@ const STAGING: u64 = 256 << 20;
 
 /// The name of the pipeline of the host layer's argument clamp
 /// (`crate::indirect`, as `crate::compute::pipeline` names it).
-const CLAMP: &str = "macbox: clamp";
+const CLAMP: &str = "palmera: clamp";
 /// And of its batches of clamps, which `--skip-clamps` leaves in.
-const CLAMP_BATCH: &str = "macbox: clamps";
+const CLAMP_BATCH: &str = "palmera: clamps";
 
 /// How the frame's submissions are sent.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -59,7 +59,7 @@ pub enum Waits {
     /// All in one `ExecuteCommandLists`.
     OneSubmit,
     /// Each list a submission of its own, waited for (as the runtime's
-    /// `MACBOX_GPU_TIMING` sends them): which lists are the heavy ones.
+    /// `PALMERA_GPU_TIMING` sends them): which lists are the heavy ones.
     Lists,
 }
 
@@ -424,7 +424,7 @@ impl Report {
 }
 
 /// mac: a recorded pipeline's parts with no depth write, when
-/// `MACBOX_NO_DEPTH_WRITE` names its pixel shader
+/// `PALMERA_NO_DEPTH_WRITE` names its pixel shader
 /// (`crate::pipeline::no_depth_write`); `None` to make it as recorded.
 fn no_depth_write(name: &str, parts: &[wire::Part]) -> Option<Vec<wire::Part>> {
     if !crate::pipeline::no_depth_write::replay_listed(name) {
@@ -435,7 +435,7 @@ fn no_depth_write(name: &str, parts: &[wire::Part]) -> Option<Vec<wire::Part>> {
         if let wire::Part::Plain { kind, data } = part
             && let Some(old) = crate::pipeline::no_depth_write::zero_write_mask(*kind, &mut data.0)
         {
-            tracing::info!(pipeline = name, old_write_mask = old, "MACBOX_NO_DEPTH_WRITE: replayed pipeline gets no depth write");
+            tracing::info!(pipeline = name, old_write_mask = old, "PALMERA_NO_DEPTH_WRITE: replayed pipeline gets no depth write");
         }
     }
     Some(parts)
@@ -501,7 +501,7 @@ fn shader_files(frame: &Frame, p: &wire::Pipeline, blob: u32) -> Vec<String> {
     }
 }
 
-/// Loads a capture and runs it: the whole of `macbox replay`. The reports,
+/// Loads a capture and runs it: the whole of `palmera replay`. The reports,
 /// with what each is of.
 pub fn replay(folder: &Path, options: &Options) -> Result<Vec<(String, Report)>> {
     let mut player = Player::load(folder, options)?;
@@ -1301,7 +1301,7 @@ impl Player {
                         };
                         let root = |id: u32| roots.get(&id).cloned();
                         let taken = std::cell::Cell::new(false);
-                        // mac: `MACBOX_NO_DEPTH_WRITE` as in a run
+                        // mac: `PALMERA_NO_DEPTH_WRITE` as in a run
                         // (`crate::pipeline::no_depth_write`).
                         let parts = no_depth_write(&p.name, &p.parts);
                         let parts = parts.as_deref().unwrap_or(&p.parts);
@@ -2803,10 +2803,10 @@ impl Player {
                 kept.next >> 10
             ));
             // This line's batches of clamps are another pipeline's work
-            // (`crate::indirect`, "macbox: clamps").
+            // (`crate::indirect`, "palmera: clamps").
             if self.frame.pipelines.iter().any(|p| p.name == CLAMP_BATCH) {
                 report.notes.push(format!(
-                    "batches of clamps (\"{CLAMP_BATCH}\", MACBOX_BATCH_CLAMPS=1) stay, and their calls read what they write: record with MACBOX_BATCH_CLAMPS=0 to leave out every clamp"
+                    "batches of clamps (\"{CLAMP_BATCH}\", PALMERA_BATCH_CLAMPS=1) stay, and their calls read what they write: record with PALMERA_BATCH_CLAMPS=0 to leave out every clamp"
                 ));
             }
         }
@@ -4457,7 +4457,7 @@ pub struct Retranslated {
 }
 
 /// Translates the shaders of the capture's pipelines again, with this build
-/// and the switches of this run (`MACBOX_*`), into `into`: files a replay
+/// and the switches of this run (`PALMERA_*`), into `into`: files a replay
 /// takes with `--shaders` ([`shader_files`]). The title's containers are
 /// those the recorder kept beside the capture (`containers`).
 pub fn retranslate(folder: &Path, into: &Path) -> Result<Retranslated> {

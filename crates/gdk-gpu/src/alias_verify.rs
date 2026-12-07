@@ -1,4 +1,4 @@
-//! mac: stage 2's verify mode (`MACBOX_ALIAS_PHYSICAL=verify`, and
+//! mac: stage 2's verify mode (`PALMERA_ALIAS_PHYSICAL=verify`, and
 //! `=verify-tiles` for I4's order; `internal notes`).
 //!
 //! Everything is drawn from host copies, as with the switch off (the heaps
@@ -248,7 +248,7 @@ const VIA_PIECE: usize = 18;
 static LANDED_IN: Mutex<BTreeMap<(u64, u64), u64>> = Mutex::new(BTreeMap::new());
 
 /// A submission's shaders wrote `[address, address + len)` of aliased
-/// memory `shadow` (one of `MACBOX_ALIAS_BUFFERS`' regions), and the write
+/// memory `shadow` (one of `PALMERA_ALIAS_BUFFERS`' regions), and the write
 /// is withheld (`crate::memory::withholding`): it is in title memory
 /// already, and stays. `programs`: the title-memory programs of the lists
 /// that declared it. Counted by region; the first 20 logged in full.
@@ -354,11 +354,11 @@ static SEEN: LazyLock<Mutex<Seen>> = LazyLock::new(|| Mutex::new((u64::MAX, Hash
 /// The frame, and the bindings checked in it.
 type Seen = (u64, HashSet<(usize, u64, u64, u8)>);
 
-/// Checks a frame at most (`MACBOX_ALIAS_VERIFY_CHECKS`, default 20,000).
+/// Checks a frame at most (`PALMERA_ALIAS_VERIFY_CHECKS`, default 20,000).
 fn budget() -> usize {
     static BUDGET: OnceLock<usize> = OnceLock::new();
     *BUDGET.get_or_init(|| {
-        std::env::var("MACBOX_ALIAS_VERIFY_CHECKS")
+        std::env::var("PALMERA_ALIAS_VERIFY_CHECKS")
             .ok()
             .and_then(|v| v.trim().parse().ok())
             .unwrap_or(20_000)

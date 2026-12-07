@@ -1,5 +1,5 @@
 //! mac: the lander, R1 of `internal notes` section 8
-//! (`MACBOX_LANDER=1`, or `=verify`; off by default, and nothing changes
+//! (`PALMERA_LANDER=1`, or `=verify`; off by default, and nothing changes
 //! without it). After hyphennn 368967f8f (`relay_worker`, `relay_land`,
 //! `relay_wait`, `blocked_by` in `host.rs`): a thread of its own lands a
 //! submission the GPU has run, in the order its finish always had, while
@@ -61,10 +61,10 @@ pub(crate) enum Mode {
     /// On, and each landing's written pages compared with title memory at
     /// the next hand-over ([`verify_at_give`]).
     Verify,
-    /// mac (`MACBOX_LANDER=2`, `super::relay`): several submissions in
+    /// mac (`PALMERA_LANDER=2`, `super::relay`): several submissions in
     /// the air, landed in send order.
     Relay,
-    /// mac (`MACBOX_LANDER=verify2`, `super::relay::verifying`): the plain
+    /// mac (`PALMERA_LANDER=verify2`, `super::relay::verifying`): the plain
     /// finish (the lander off), with the relay's bookkeeping beside it.
     VerifyRelay,
 }
@@ -74,8 +74,8 @@ pub(crate) enum Mode {
 #[cfg(test)]
 pub(crate) static FORCED: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 
-/// `MACBOX_LANDER`: `1` or `verify`; only with `MACBOX_ASYNC_SUBMIT=1`
-/// and not with `MACBOX_FLIGHTS` (which finishes beside the next one its
+/// `PALMERA_LANDER`: `1` or `verify`; only with `PALMERA_ASYNC_SUBMIT=1`
+/// and not with `PALMERA_FLIGHTS` (which finishes beside the next one its
 /// own way).
 pub(crate) fn mode() -> Mode {
     #[cfg(test)]
@@ -92,7 +92,7 @@ pub(crate) fn mode() -> Mode {
     }
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let asked = match std::env::var("MACBOX_LANDER").as_deref() {
+        let asked = match std::env::var("PALMERA_LANDER").as_deref() {
             Ok("1") => Mode::On,
             Ok("verify") => Mode::Verify,
             Ok("2") => Mode::Relay,
@@ -103,18 +103,18 @@ pub(crate) fn mode() -> Mode {
             return Mode::Off;
         }
         if !super::unwaited::on() || super::unwaited::flights::on() {
-            tracing::warn!("MACBOX_LANDER: needs MACBOX_ASYNC_SUBMIT=1 and no MACBOX_FLIGHTS; off");
+            tracing::warn!("PALMERA_LANDER: needs PALMERA_ASYNC_SUBMIT=1 and no PALMERA_FLIGHTS; off");
             return Mode::Off;
         }
         // mac (R2): the relay frees lock words and changes tiles only with
         // nothing in the air, which these switches do after every submission.
         if matches!(asked, Mode::Relay | Mode::VerifyRelay) && (super::free_locks::on() || crate::alias_physical::on()) {
-            tracing::warn!("MACBOX_LANDER=2|verify2: not with MACBOX_FREE_LOCKS or MACBOX_ALIAS_PHYSICAL=gpu; off");
+            tracing::warn!("PALMERA_LANDER=2|verify2: not with PALMERA_FREE_LOCKS or PALMERA_ALIAS_PHYSICAL=gpu; off");
             return Mode::Off;
         }
         if asked == Mode::VerifyRelay {
             tracing::info!(
-                "MACBOX_LANDER=verify2: the plain finish, with the relay's bookkeeping beside it (what each \
+                "PALMERA_LANDER=verify2: the plain finish, with the relay's bookkeeping beside it (what each \
                  submission may write as the relay plans it, against what it wrote; title writes under where the \
                  relay would still be landing)"
             );
@@ -122,14 +122,14 @@ pub(crate) fn mode() -> Mode {
         }
         if asked == Mode::Relay {
             tracing::info!(
-                "MACBOX_LANDER=2: several submissions on the host GPU at once, landed in send order by a thread \
+                "PALMERA_LANDER=2: several submissions on the host GPU at once, landed in send order by a thread \
                  of their own; the title is told after each landing"
             );
             return asked;
         }
         tracing::info!(
             verify = asked == Mode::Verify,
-            "MACBOX_LANDER: what a submission's shaders wrote is copied back by a thread of its own \
+            "PALMERA_LANDER: what a submission's shaders wrote is copied back by a thread of its own \
              while the next is prepared; the title is told after it"
         );
         asked
@@ -477,7 +477,7 @@ fn lander_thread() -> bool {
     static MADE: OnceLock<bool> = OnceLock::new();
     *MADE.get_or_init(|| {
         std::thread::Builder::new()
-            .name("macbox lander".into())
+            .name("palmera lander".into())
             .spawn(|| {
                 IS_LANDER.with(|l| l.set(true));
                 loop {
@@ -493,7 +493,7 @@ fn lander_thread() -> bool {
                     land(work);
                 }
             })
-            .inspect_err(|e| tracing::warn!(error = %e, "MACBOX_LANDER: no thread to land on; landed inline"))
+            .inspect_err(|e| tracing::warn!(error = %e, "PALMERA_LANDER: no thread to land on; landed inline"))
             .is_ok()
     })
 }
@@ -876,7 +876,7 @@ pub(crate) fn verify_at_give() {
         tracing::warn!(
             differing,
             compared = found.compared,
-            "MACBOX_LANDER=verify: pages a landing wrote differ from their copy"
+            "PALMERA_LANDER=verify: pages a landing wrote differ from their copy"
         );
     }
 }
@@ -981,7 +981,7 @@ fn compare(check: &Checked, details: bool) -> Found {
                          from its own start)"
                     };
                     tracing::info!(
-                        "MACBOX_LANDER=verify: a page {what}: copy {start:#x}+{len:#x} (views marked {}), bytes \
+                        "PALMERA_LANDER=verify: a page {what}: copy {start:#x}+{len:#x} (views marked {}), bytes \
                          [{a:#x}, {b:#x}) of page {:#x}{}; {}; {} bytes differ, the first at +{:#x}: copy {} title {}; \
                          untracked bytes {untracked}; guards: read-only {protected}, a write under way {busy}, left \
                          open {open}, {holders} trackers, {aliases} other addresses; {}; at the landing's end {at_end}; \
@@ -1117,7 +1117,7 @@ fn line(frames: f64) -> String {
     };
     let verify = if relay { verify + &super::relay::line_part(frames) } else { verify };
     format!(
-        "lander (MACBOX_LANDER) per frame: {:.1} landings, landing {:.1} ms on its thread, the look {:.1} ms \
+        "lander (PALMERA_LANDER) per frame: {:.1} landings, landing {:.1} ms on its thread, the look {:.1} ms \
          on the finishing thread, {:.1} refreshes cut around a landing, {:.1} landed inline, {:.1} pages landed \
          outside the write set (title memory by page table, must be 0); waits for a landing {:.1} in {:.1} ms: \
          {waits}{verify}",

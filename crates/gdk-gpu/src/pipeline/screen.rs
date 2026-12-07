@@ -1,5 +1,5 @@
 //! Separate workers and a shared wait budget for full-screen pipelines.
-//! Based on upstream 18e57db. Set `MACBOX_SCREEN_PASS_WAIT` to the number of
+//! Based on upstream 18e57db. Set `PALMERA_SCREEN_PASS_WAIT` to the number of
 //! seconds to wait (default 15, at most 25), or `0` to disable the workers.
 //! The budget resets on presentation.
 
@@ -13,10 +13,10 @@ const DEFAULT: Duration = Duration::from_secs(15);
 const LONGEST: Duration = Duration::from_secs(25);
 
 /// How long the title may wait for screen passes between two presents;
-/// `None` when `MACBOX_SCREEN_PASS_WAIT=0` turns them off.
+/// `None` when `PALMERA_SCREEN_PASS_WAIT=0` turns them off.
 pub(super) fn budget() -> Option<Duration> {
     static BUDGET: OnceLock<Option<Duration>> = OnceLock::new();
-    *BUDGET.get_or_init(|| parse(std::env::var("MACBOX_SCREEN_PASS_WAIT").ok().as_deref()))
+    *BUDGET.get_or_init(|| parse(std::env::var("PALMERA_SCREEN_PASS_WAIT").ok().as_deref()))
 }
 
 /// The budget a value of the variable stands for (whole seconds; anything
@@ -116,7 +116,7 @@ pub(super) fn ran_out() {
             being_made = waits.open,
             queued_so_far = waits.total,
             "the wait for screen-pass pipelines ran out: their draws are dropped, and they wait as \
-             the others do until all are made (MACBOX_SCREEN_PASS_WAIT)"
+             the others do until all are made (PALMERA_SCREEN_PASS_WAIT)"
         );
     }
 }

@@ -1,10 +1,10 @@
 //! mac: multi-page parallel heap sync with staged CPU descriptors
-//! (`MACBOX_HEAP_SYNC_FAST=1`, `crate::mac_switches::heap_sync_fast`).
+//! (`PALMERA_HEAP_SYNC_FAST=1`, `crate::mac_switches::heap_sync_fast`).
 //!
 //! Kept in its own file so upstream changes to `descriptor/host.rs` and
 //! `descriptor/host/quick.rs` apply cleanly.
 //!
-//! What changes when `MACBOX_HEAP_SYNC_FAST=1` is on:
+//! What changes when `PALMERA_HEAP_SYNC_FAST=1` is on:
 //! 1. Dirty 64 KiB heap pages of a submission are scanned together instead of
 //!    one page at a time, skipping empty slots (`tag != VIEW_TAG` with
 //!    `made == 0`) and already-verified slots (`block_forgot == views_forgot`
@@ -123,14 +123,14 @@ fn lock_staged(staged: &Mutex<Option<StagedState>>) -> MutexGuard<'_, Option<Sta
     }
 }
 
-/// Whether [`log`] shows its line: with `MACBOX_HEAP_SYNC_FAST=1`, or while
-/// `MACBOX_AB` flips it.
+/// Whether [`log`] shows its line: with `PALMERA_HEAP_SYNC_FAST=1`, or while
+/// `PALMERA_AB` flips it.
 fn shown() -> bool {
-    crate::mac_switches::heap_sync_fast() || crate::ab::names("MACBOX_HEAP_SYNC_FAST")
+    crate::mac_switches::heap_sync_fast() || crate::ab::names("PALMERA_HEAP_SYNC_FAST")
 }
 
 /// mac: the time of one heap sync (`crate::descriptor::sync`), whichever
-/// path it takes, so that both sides of `MACBOX_AB=MACBOX_HEAP_SYNC_FAST`
+/// path it takes, so that both sides of `PALMERA_AB=PALMERA_HEAP_SYNC_FAST`
 /// show it ([`log`]); `ahead`: a round while the GPU runs.
 pub(crate) struct Timed {
     began: std::time::Instant,
@@ -152,7 +152,7 @@ impl Drop for Timed {
 }
 
 /// With the frame line (`frames` since the last one), while
-/// `MACBOX_HEAP_SYNC_FAST=1` is on or `MACBOX_AB` flips it: the heap
+/// `PALMERA_HEAP_SYNC_FAST=1` is on or `PALMERA_AB` flips it: the heap
 /// syncs' time on either path, and the fast passes' slots, staged views and
 /// waits. Log only.
 pub(crate) fn log(frames: f64) {
@@ -162,7 +162,7 @@ pub(crate) fn log(frames: f64) {
     }
     let on = crate::mac_switches::heap_sync_fast();
     tracing::info!(
-        "heap sync fast (MACBOX_HEAP_SYNC_FAST={}): heap syncs {:.2} ms/frame before submissions and {:.2} ms \
+        "heap sync fast (PALMERA_HEAP_SYNC_FAST={}): heap syncs {:.2} ms/frame before submissions and {:.2} ms \
          ahead; fast passes {:.1}/frame in {:.2} ms: {:.0} slots/frame looked at, {:.0} synced, {:.0} skipped as \
          verified, {:.0} skipped as empty; staged views {:.0} found ({:.0} of them looked up again), {:.0} missed, \
          {:.0} found but released since; waits for a heap's staged views {:.1} ({:.2} ms)",
@@ -624,7 +624,7 @@ fn write_descriptor(
 
 impl HostHeap {
     /// Scans `pages` (`(first_slot, last_slot)` ranges) and updates all stale
-    /// slots in one combined pass (`MACBOX_HEAP_SYNC_FAST=1`).
+    /// slots in one combined pass (`PALMERA_HEAP_SYNC_FAST=1`).
     pub(crate) fn sync_pages_fast(&self, pages: &[(u32, u32)], start: u64, step: u64) {
         self.sync_pages_fast_with(pages, start, step, crate::descriptor::pool::get());
     }
@@ -708,7 +708,7 @@ impl HostHeap {
     ) -> Vec<u32> {
         let mut stale = Vec::new();
         let (mut looked, mut verified_skips, mut empty_skips) = (0u64, 0u64, 0u64);
-        // mac (`MACBOX_PREP_NULLS`, `crate::prep_cut`): slots whose record
+        // mac (`PALMERA_PREP_NULLS`, `crate::prep_cut`): slots whose record
         // is no view any more keep the view they have, unless it marks
         // shader writes; with `verify` their read marks are cleared, so that
         // a shader reading one through the heap is seen.
@@ -1553,7 +1553,7 @@ mod tests {
         Some((def, fast))
     }
 
-    /// Differential test on real D3D12 + Wine heaps: `MACBOX_HEAP_SYNC_FAST=1`
+    /// Differential test on real D3D12 + Wine heaps: `PALMERA_HEAP_SYNC_FAST=1`
     /// leaves every slot as the default path does ([`same_heaps`]) across
     /// buffer SRVs, CBVs, buffer UAVs, placed buffer SRVs (including
     /// off-element own copies), refused views, cleared slots, resource

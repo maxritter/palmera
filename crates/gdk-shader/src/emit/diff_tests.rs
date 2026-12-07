@@ -2,9 +2,9 @@
 //! translated, against the same HLSL compiled for PC, both drawn (or
 //! dispatched) on the host GPU with the same inputs.
 //!
-//! Needs `MACBOX_CONSOLE_DXC` (the console SDK's `dxc.exe`) and a PC
-//! `dxc.exe` (`MACBOX_PC_DXC`, else the newest Windows SDK's); skipped
-//! without them. Set `MACBOX_WARP=1` to draw on WARP.
+//! Needs `PALMERA_CONSOLE_DXC` (the console SDK's `dxc.exe`) and a PC
+//! `dxc.exe` (`PALMERA_PC_DXC`, else the newest Windows SDK's); skipped
+//! without them. Set `PALMERA_WARP=1` to draw on WARP.
 
 use std::path::{Path, PathBuf};
 
@@ -483,7 +483,7 @@ const CS_CASES: &[(&str, &str)] = &[
     // A loop whose count comes from a view that reads zeros (as a null or
     // not yet mirrored one does) runs four billion times on the console;
     // the translation leaves it after `LOOP_LIMIT` iterations. Run on WARP
-    // only (`MACBOX_WARP=1`), ours only: without the limit it would hang
+    // only (`PALMERA_WARP=1`), ours only: without the limit it would hang
     // the GPU.
     (
         "terminates on zero data",
@@ -749,8 +749,8 @@ const MS_CASES: &[(&str, u32, &str)] = &[
 ];
 
 fn tools() -> Option<(PathBuf, PathBuf)> {
-    let console = PathBuf::from(std::env::var_os("MACBOX_CONSOLE_DXC")?);
-    let pc = match std::env::var_os("MACBOX_PC_DXC") {
+    let console = PathBuf::from(std::env::var_os("PALMERA_CONSOLE_DXC")?);
+    let pc = match std::env::var_os("PALMERA_PC_DXC") {
         Some(p) => PathBuf::from(p),
         None => super::validator::Validator::default_path()?.with_file_name("dxc.exe"),
     };
@@ -776,7 +776,7 @@ fn compile(dxc: &Path, dir: &Path, src: &str, entry: &str, profile: &str) -> Vec
         // `CONSOLE` marks the console compile (cases spell console-only
         // intrinsics there).
         .args(
-            std::env::var_os("MACBOX_CONSOLE_DXC")
+            std::env::var_os("PALMERA_CONSOLE_DXC")
                 .is_some_and(|c| Path::new(&c) == dxc)
                 .then_some("-DCONSOLE"),
         )
@@ -828,7 +828,7 @@ fn translated_shaders_draw_as_pc_ones() {
             return;
         }
     };
-    let dir = std::env::temp_dir().join(format!("macbox-diff-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("palmera-diff-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let k = [0.75f32, -1.5, 2.0, 0.125].map(f32::to_bits);
     let texels: Vec<[f32; 4]> = (0..16)
@@ -878,7 +878,7 @@ fn translated_shaders_draw_as_pc_ones() {
         mesh_groups: 0,
     };
     let mut failures = Vec::new();
-    let only = std::env::var("MACBOX_DIFF_ONLY").ok();
+    let only = std::env::var("PALMERA_DIFF_ONLY").ok();
     for (name, src) in CASES
         .iter()
         .filter(|c| only.as_ref().is_none_or(|o| o == c.0))
@@ -893,7 +893,7 @@ fn translated_shaders_draw_as_pc_ones() {
                 continue;
             }
         };
-        if let Ok(out) = std::env::var("MACBOX_EMIT_DUMP") {
+        if let Ok(out) = std::env::var("PALMERA_EMIT_DUMP") {
             let stem = name.replace([' ', ','], "_");
             std::fs::write(
                 format!("{out}/{stem}.ps.cdxil"),
@@ -985,7 +985,7 @@ fn translated_mesh_shaders_draw_as_pc_ones() {
             return;
         }
     };
-    let dir = std::env::temp_dir().join(format!("macbox-diff-ms-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("palmera-diff-ms-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let k = [0.75f32, -1.5, 2.0, 0.125].map(f32::to_bits);
     let draw = |roots, mesh_groups| Draw {
@@ -998,7 +998,7 @@ fn translated_mesh_shaders_draw_as_pc_ones() {
         mesh_groups,
     };
     let mut failures = Vec::new();
-    let only = std::env::var("MACBOX_DIFF_ONLY").ok();
+    let only = std::env::var("PALMERA_DIFF_ONLY").ok();
     for &(name, groups, src) in MS_CASES
         .iter()
         .filter(|c| only.as_ref().is_none_or(|o| o == c.0))
@@ -1012,7 +1012,7 @@ fn translated_mesh_shaders_draw_as_pc_ones() {
             }
         };
         let ps_c = translate(&compile(&console, &dir, src, "mps", "ps_6_5")).unwrap();
-        if let Ok(out) = std::env::var("MACBOX_EMIT_DUMP") {
+        if let Ok(out) = std::env::var("PALMERA_EMIT_DUMP") {
             let stem = name.replace([' ', ','], "_");
             std::fs::write(format!("{out}/{stem}.ms.cdxil"), &console_ms).unwrap();
             std::fs::write(format!("{out}/{stem}.ms.dxil"), &ms_c.dxil).unwrap();
@@ -1103,7 +1103,7 @@ fn float_semantics_are_the_consoles() {
             return;
         }
     };
-    let dir = std::env::temp_dir().join(format!("macbox-float-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("palmera-float-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let src = r#"[RootSignature(RS)] [numthreads(4, 1, 1)]
         void cs(uint i : SV_GroupIndex) {
@@ -1192,7 +1192,7 @@ fn cube_gradients_pick_the_level() {
         eprintln!("no console or PC compiler; skipped");
         return;
     };
-    let dir = std::env::temp_dir().join(format!("macbox-cube-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("palmera-cube-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let src = r#"[RootSignature(RS)] [numthreads(32, 1, 1)]
         void cs(uint i : SV_GroupIndex) {
@@ -1344,7 +1344,7 @@ fn translated_compute_matches_pc() {
             return;
         }
     };
-    let dir = std::env::temp_dir().join(format!("macbox-diff-cs-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("palmera-diff-cs-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let k = [0.75f32, -1.5, 2.0, 0.125].map(f32::to_bits);
     let texels: Vec<[f32; 4]> = (0..16)
@@ -1441,15 +1441,15 @@ fn translated_compute_matches_pc() {
         groups: [2, 2, 1],
     };
     let mut failures = Vec::new();
-    let only = std::env::var("MACBOX_DIFF_ONLY").ok();
-    let warp = std::env::var("MACBOX_WARP").is_ok_and(|v| v == "1");
+    let only = std::env::var("PALMERA_DIFF_ONLY").ok();
+    let warp = std::env::var("PALMERA_WARP").is_ok_and(|v| v == "1");
     for (name, src) in CS_CASES
         .iter()
         .filter(|c| only.as_ref().is_none_or(|o| o == c.0))
         .filter(|c| warp || !c.0.starts_with("terminates"))
     {
         let console_cs = compile(&console, &dir, src, "cs", "cs_6_5");
-        if let Ok(out) = std::env::var("MACBOX_EMIT_DUMP") {
+        if let Ok(out) = std::env::var("PALMERA_EMIT_DUMP") {
             let stem = name.replace([' ', ','], "_");
             std::fs::write(format!("{out}/{stem}.cs.cdxil"), &console_cs).unwrap();
         }
@@ -1460,7 +1460,7 @@ fn translated_compute_matches_pc() {
                 continue;
             }
         };
-        if let Ok(out) = std::env::var("MACBOX_EMIT_DUMP") {
+        if let Ok(out) = std::env::var("PALMERA_EMIT_DUMP") {
             let stem = name.replace([' ', ','], "_");
             std::fs::write(format!("{out}/{stem}.cs.dxil"), &cs_c.dxil).unwrap();
         }
@@ -1473,7 +1473,7 @@ fn translated_compute_matches_pc() {
         let (root_t, pso_t) = match host.compute_pipeline(&cs_c) {
             Ok(p) => p,
             // WARP runs no fixed wave size of 64.
-            Err(e) if std::env::var("MACBOX_WARP").is_ok_and(|v| v == "1") => {
+            Err(e) if std::env::var("PALMERA_WARP").is_ok_and(|v| v == "1") => {
                 eprintln!("{name}: skipped on WARP ({e})");
                 continue;
             }

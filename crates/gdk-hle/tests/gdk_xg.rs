@@ -6,9 +6,9 @@
 //!
 //! `xg_xs.dll` is the user's own copy, from the Microsoft GDK
 //! (`GXDK/bin/Scarlett`); it is only loaded, never copied. Run with
-//! `MACBOX_GDK_BIN=<that folder> tools/macos/test-wine.sh -p gdk-hle
-//! --test gdk_xg -- --ignored --nocapture`. `MACBOX_XG_HARDWARE` picks the
-//! console (5 Series X, the default; 4 Series S); `MACBOX_XG_REPORT=<file>`
+//! `PALMERA_GDK_BIN=<that folder> tools/macos/test-wine.sh -p gdk-hle
+//! --test gdk_xg -- --ignored --nocapture`. `PALMERA_XG_HARDWARE` picks the
+//! console (5 Series X, the default; 4 Series S); `PALMERA_XG_REPORT=<file>`
 //! writes every difference there, one per line.
 #![cfg(windows)]
 
@@ -41,10 +41,10 @@ struct Library {
 }
 
 fn sdk() -> Library {
-    let folder = std::env::var_os("MACBOX_GDK_BIN").expect("MACBOX_GDK_BIN");
+    let folder = std::env::var_os("PALMERA_GDK_BIN").expect("PALMERA_GDK_BIN");
     let path = std::path::Path::new(&folder).join("xg_xs.dll");
     let name: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
-    let hardware = std::env::var("MACBOX_XG_HARDWARE").map_or(5, |v| v.parse().unwrap());
+    let hardware = std::env::var("PALMERA_XG_HARDWARE").map_or(5, |v| v.parse().unwrap());
     // SAFETY: plain Win32 calls with NUL-terminated names; the exports have
     // the signatures above (the SDK's xg_xs.h).
     unsafe {
@@ -316,7 +316,7 @@ struct Findings {
 impl Findings {
     fn add(&mut self, d: &ResourceDesc, kind: impl Into<String>, case: String) {
         let kind = kind.into();
-        if let Some(path) = std::env::var_os("MACBOX_XG_REPORT") {
+        if let Some(path) = std::env::var_os("PALMERA_XG_REPORT") {
             use std::io::Write as _;
             let mut file = std::fs::OpenOptions::new()
                 .create(true)
@@ -390,7 +390,7 @@ fn compare_copy(
 }
 
 #[test]
-#[ignore = "needs xg_xs.dll from your own Microsoft GDK (MACBOX_GDK_BIN)"]
+#[ignore = "needs xg_xs.dll from your own Microsoft GDK (PALMERA_GDK_BIN)"]
 fn our_layouts_match_the_sdk_library() {
     let (sdk_lib, our_lib) = (sdk(), ours());
     let mut f = Findings::default();

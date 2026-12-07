@@ -26,7 +26,7 @@ pub(crate) mod pool;
 pub(crate) mod reports;
 #[cfg(any(windows, test))]
 pub(crate) mod slots;
-// mac: views named whole in their records (`MACBOX_VIEW_INLINE`).
+// mac: views named whole in their records (`PALMERA_VIEW_INLINE`).
 mod inline;
 
 const HEAP_IIDS: [Iid; 4] = [
@@ -75,7 +75,7 @@ pub(crate) struct Heap {
     host: std::sync::OnceLock<Option<host::HostHeap>>,
     #[cfg(windows)]
     pending: std::sync::Mutex<Vec<u32>>,
-    /// mac: the Metal twin (`MACBOX_GPU=metal`), heap-allocated in `Arc` so
+    /// mac: the Metal twin (`PALMERA_GPU=metal`), heap-allocated in `Arc` so
     /// its address is pinned before `scan` registers slots.
     #[cfg(windows)]
     metal: std::sync::OnceLock<Option<std::sync::Arc<metal::MetalHeap>>>,
@@ -135,7 +135,7 @@ impl Heap {
     }
 
     /// The Metal twin, made on first use with every slot the title wrote so
-    /// far (`MACBOX_GPU=metal`).
+    /// far (`PALMERA_GPU=metal`).
     #[cfg(windows)]
     pub(crate) fn metal(&self) -> Option<&metal::MetalHeap> {
         if let Some(h) = self.metal.get() {
@@ -386,7 +386,7 @@ pub(crate) fn sync_heaps_ahead(ran: &dyn Fn() -> bool) {
     sync(Some(ran));
 }
 
-/// `MACBOX_HEAP_FAST_SKIP=1`: heap syncs look at a written page the way
+/// `PALMERA_HEAP_FAST_SKIP=1`: heap syncs look at a written page the way
 /// macOS port does ([`host::HostHeap::sync_slots_bytes`]). Off
 /// unless asked for: this line's syncs have changed since (rounds ahead,
 /// told slots, slot locks), nothing here has run it in a live run, and a
@@ -394,7 +394,7 @@ pub(crate) fn sync_heaps_ahead(ran: &dyn Fn() -> bool) {
 #[cfg(windows)]
 fn fast_skip() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| crate::switch::on("MACBOX_HEAP_FAST_SKIP"))
+    *ON.get_or_init(|| crate::switch::on("PALMERA_HEAP_FAST_SKIP"))
 }
 
 #[cfg(windows)]
@@ -443,7 +443,7 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
         .then(|| SYNC_ISOLATION.read().unwrap_or_else(|e| e.into_inner()));
     // mac: lock waits and made slots are counted as a sync's (`slots`).
     let _syncing = slots::Syncing::enter();
-    // mac: its time, on either path (`MACBOX_HEAP_SYNC_FAST`'s line).
+    // mac: its time, on either path (`PALMERA_HEAP_SYNC_FAST`'s line).
     let _timed = crate::descriptor::host::sync_fast::Timed::start(ran.is_some());
     // Held throughout: a heap is not dropped while its slots are made.
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -583,7 +583,7 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
         };
         let step = u64::from(step);
         // mac: the heap whose slots the title's own stores report
-        // (`MACBOX_HEAP_REPORTS`, `reports`; `No` without the switch).
+        // (`PALMERA_HEAP_REPORTS`, `reports`; `No` without the switch).
         let told = reports::told(start, heap.desc.count);
         if told == reports::Told::Use {
             // The told slots in place of the written pages; what rounds
@@ -708,7 +708,7 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
 }
 
 /// mac: a heap sync of the slots the title's own stores told of
-/// (`MACBOX_HEAP_REPORTS=1`, [`reports`]) in place of the written pages:
+/// (`PALMERA_HEAP_REPORTS=1`, [`reports`]) in place of the written pages:
 /// the same look and the same making ([`host::HostHeap::sync_slots`]), of
 /// those slots alone. By 64 KiB page of the title's heap, as the look at
 /// written pages goes: a page with nothing mapped holds no records, and a
@@ -748,7 +748,7 @@ fn sync_told(heap: &Heap, host: &host::HostHeap, start: u64, step: u64, ran: Opt
     true
 }
 
-/// mac (`MACBOX_PREP_NULLS=verify`, `crate::prep_cut`): of the slots
+/// mac (`PALMERA_PREP_NULLS=verify`, `crate::prep_cut`): of the slots
 /// `slots` shaders read through a view heap, those holding a view made from
 /// a record that is no view any more (as the heap sync leaves them with the
 /// switch), counted: 0 if no shader reads such a slot.
@@ -777,7 +777,7 @@ pub(crate) fn count_past_record_reads(slots: &[u32]) {
     crate::prep_cut::add(crate::prep_cut::C::LeftRead, n);
 }
 
-/// mac (prep115, `MACBOX_READ_MARKS=host`): the title range (address,
+/// mac (prep115, `PALMERA_READ_MARKS=host`): the title range (address,
 /// bytes) of the buffer view slot `index` of the shader-visible view heap
 /// `heap` (its object, as draws bind it) holds; None for a heap no longer
 /// registered, a slot past its title slots or of anything else.
@@ -796,7 +796,7 @@ pub(crate) fn title_buffer_range(heap: usize, index: u32) -> Option<(u64, u64)> 
     heap.host.get()?.as_ref()?.title_range(index)
 }
 
-/// mac (prep115, `MACBOX_READ_MARKS=host`): slot `index`'s view-stride
+/// mac (prep115, `PALMERA_READ_MARKS=host`): slot `index`'s view-stride
 /// table dword of the shader-visible view heap `heap` as shaders will read
 /// it ([`host::HostHeap::stride_word`]); None for a heap no longer
 /// registered.
@@ -885,9 +885,9 @@ pub(crate) fn make_read(slots: &[u32]) {
             })
             .unzip()
     };
-    // mac: `MACBOX_PLACED_AT_ONCE=read`'s count of them.
+    // mac: `PALMERA_PLACED_AT_ONCE=read`'s count of them.
     crate::placed_read::null_reads(placed.len());
-    // mac: `MACBOX_FLICKER_WATCH=1`: the slots read while null, before
+    // mac: `PALMERA_FLICKER_WATCH=1`: the slots read while null, before
     // their textures are made.
     if crate::flicker::on() {
         flicker_reads(slots, &placed, &at);
@@ -916,7 +916,7 @@ pub(crate) fn make_read(slots: &[u32]) {
     }
 }
 
-/// mac: `MACBOX_FLICKER_WATCH=1`: logs which of `slots` (a submission's
+/// mac: `PALMERA_FLICKER_WATCH=1`: logs which of `slots` (a submission's
 /// shaders' first reads) were null when read: the views `placed` at slots
 /// `at` (placed textures not made, [`HostHeap::unmade_placed`]) and the
 /// other slots whose texture was given up. Before the textures are made, so
@@ -969,7 +969,7 @@ pub(crate) fn kick_worker_heaps() {
 
 /// Makes again, in every shader-visible view heap, the unordered texture
 /// views left null when their textures were given up
-/// (`MACBOX_EVICT_HEAP_UAV`): from now on shaders write through heaps.
+/// (`PALMERA_EVICT_HEAP_UAV`): from now on shaders write through heaps.
 #[cfg(windows)]
 pub(crate) fn remake_unordered() {
     let heaps = SHADER_HEAPS.read().unwrap_or_else(|e| e.into_inner());
@@ -1049,7 +1049,7 @@ impl Drop for Heap {
         let at = std::ptr::from_ref::<Heap>(self) as usize;
         let mut heaps = SHADER_HEAPS.write().unwrap_or_else(|e| e.into_inner());
         unregister_heap(&mut heaps, at);
-        // mac: its slots are told no more (`MACBOX_HEAP_REPORTS`).
+        // mac: its slots are told no more (`PALMERA_HEAP_REPORTS`).
         reports::let_go(self.start);
         // Nothing can find the heap by now. The table's lock is taken
         // inside the heaps' lock (`memory::bind`), never the other way
@@ -1229,7 +1229,7 @@ const VIEW_TAG: u32 = u32::from_le_bytes(*b"vVIE");
 /// mac: since the last views line ([`log_views`]): waits for [`VIEWS`] that
 /// was not free, shared and alone, and their nanoseconds; new table
 /// entries; records written as entries and named whole
-/// (`MACBOX_VIEW_INLINE`). Always counted, so that both sides of an A/B
+/// (`PALMERA_VIEW_INLINE`). Always counted, so that both sides of an A/B
 /// show them: a free lock costs one try, as before.
 static VIEWS_METER: [std::sync::atomic::AtomicU64; 7] = [const { std::sync::atomic::AtomicU64::new(0) }; 7];
 const READ_WAITS: usize = 0;
@@ -1303,7 +1303,7 @@ pub(crate) fn log_views(frames: f64) {
         crate::mac_switches::ViewInline::All => "all",
     };
     tracing::info!(
-        "view table (MACBOX_VIEW_INLINE={mode}): {len} entries ({free} free; {constants} constant buffer views, \
+        "view table (PALMERA_VIEW_INLINE={mode}): {len} entries ({free} free; {constants} constant buffer views, \
          {placed} placed), {:.1} MB with its index, {} placed shapes; per frame: {new:.0} new entries, records \
          written {entries:.0} as entries and {whole:.0} whole; lock waits {read:.0} shared ({:.2} ms) and \
          {write:.0} alone ({:.2} ms)",
@@ -1332,7 +1332,7 @@ fn record(handle: u64, view: View) {
     record_as(handle, view, crate::mac_switches::view_inline());
 }
 
-/// [`record`] under `inline`: with `MACBOX_VIEW_INLINE`, a constant buffer
+/// [`record`] under `inline`: with `PALMERA_VIEW_INLINE`, a constant buffer
 /// view (and with `all` a view of placed memory) is named whole in its
 /// record where it fits: no table entry and no table lock (`inline`).
 fn record_as(handle: u64, view: View, inline: crate::mac_switches::ViewInline) {
@@ -1350,7 +1350,7 @@ fn record_as(handle: u64, view: View, inline: crate::mac_switches::ViewInline) {
 }
 
 /// The record of `view` at `handle` as a table entry (the record before
-/// `MACBOX_VIEW_INLINE`).
+/// `PALMERA_VIEW_INLINE`).
 fn record_entry(handle: u64, view: View) {
     meter(AS_ENTRIES, 1);
     // A view seen before, as most are: its entry is found under the shared
@@ -1845,8 +1845,8 @@ pub(crate) extern "system" fn create_heap(
         #[cfg(windows)]
         metal: std::sync::OnceLock::new(),
         #[cfg(windows)]
-        // From staged-copy macbox-buffer-tracking.patch (`buffer_only`,
-        // `MACBOX_TRACK_BUFFER_ONLY`; ours `MACBOX_NMT_PAGES=heaps`): no
+        // From staged-copy palmera-buffer-tracking.patch (`buffer_only`,
+        // `PALMERA_TRACK_BUFFER_ONLY`; ours `PALMERA_NMT_PAGES=heaps`): no
         // tracker, so no guard and no write fault on the heap's pages, and
         // `sync_heaps` passes the heap by: the descriptors the title copies
         // in as bytes are not mirrored. A picture risk (see `crate::nmt_pages`).
@@ -1865,7 +1865,7 @@ pub(crate) extern "system" fn create_heap(
         crate::nmt_pages::heap_untracked();
     }
     // mac: the title's own stores tell this heap's slots
-    // (`MACBOX_HEAP_REPORTS`; nothing without it).
+    // (`PALMERA_HEAP_REPORTS`; nothing without it).
     #[cfg(windows)]
     if placed && visible && desc.kind == VIEWS_KIND {
         reports::adopt(start, desc.count);
@@ -2152,7 +2152,7 @@ pub(crate) mod tests {
         crate::object::release_boxed::<crate::object::Object>(this)
     }
 
-    /// mac: `MACBOX_VIEW_INLINE` (the leak of the fork's run 65): constant
+    /// mac: `PALMERA_VIEW_INLINE` (the leak of the fork's run 65): constant
     /// buffer views at ever new addresses, and with `all` views of placed
     /// memory, add no table entries, read back as written and are current;
     /// equal views have equal records (the host knows a slot's view by

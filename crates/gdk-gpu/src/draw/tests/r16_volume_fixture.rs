@@ -1,6 +1,6 @@
 //! A generated R16_FLOAT volume. Keep the DXC executable and
 //! its DLLs together. Run this ignored test in a fresh process with
-//! `MACBOX_PC_DXC` set and `MACBOX_GPU_TIMING` unset.
+//! `PALMERA_PC_DXC` set and `PALMERA_GPU_TIMING` unset.
 
 use std::path::Path;
 
@@ -131,17 +131,17 @@ fn expected(x: usize, y: usize, z: usize) -> u32 {
 #[ignore = "requires PC DXC and hardware D3D12"]
 fn r16_volume_validate_uav_srv_prelude_split() {
     assert!(
-        !crate::switch::on("MACBOX_GPU_TIMING"),
-        "unset MACBOX_GPU_TIMING to exercise batched submissions"
+        !crate::switch::on("PALMERA_GPU_TIMING"),
+        "unset PALMERA_GPU_TIMING to exercise batched submissions"
     );
-    let dxc = std::env::var_os("MACBOX_PC_DXC").expect("set MACBOX_PC_DXC to dxc.exe");
+    let dxc = std::env::var_os("PALMERA_PC_DXC").expect("set PALMERA_PC_DXC to dxc.exe");
     let shaders = tempfile::tempdir().expect("temporary fixture shader directory");
     let produce = compile(Path::new(&dxc), shaders.path(), "produce", PRODUCE);
     let consume = compile(Path::new(&dxc), shaders.path(), "consume", CONSUME);
     let host = crate::host::host().expect("hardware host required");
     let write = pipeline(host, &produce, WRITES);
     let read = pipeline(host, &consume, READS);
-    let split = crate::switch::on("MACBOX_GPU_SPLIT_UAV_SRV_PRELUDE");
+    let split = crate::switch::on("PALMERA_GPU_SPLIT_UAV_SRV_PRELUDE");
     let words_count = WIDTH * HEIGHT * SLICES.len();
     use Layout::*;
     let forward = [SameList, SplitBatch, SplitSeparate, SplitTail];

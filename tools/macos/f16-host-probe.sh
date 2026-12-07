@@ -1,6 +1,6 @@
 #!/bin/zsh
 # Measures how D3DMetal converts f32 to f16 (`dx.op.legacyF32ToF16`) and so
-# whether MACBOX_F16_HOST=1 (gdk-shader `lower::host16`) gives the exact
+# whether PALMERA_F16_HOST=1 (gdk-shader `lower::host16`) gives the exact
 # forms' results on this Mac: the GPU test
 # emit::f16_host_tests::gpu::host_f16_forms_on_this_gpu, run under Wine. It
 # needs no game and no game data, and opens no window.
@@ -12,7 +12,7 @@ ROOT="$PWD"
 # Homebrew's rustup is keg-only (see test-wine.sh).
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 if [[ -z "${WINE:-}" ]]; then
-    for wine in "$ROOT/target/wine-cx/bin/wine" "$HOME/Library/Caches/macbox-gdk/target/wine-cx/bin/wine"; do
+    for wine in "$ROOT/target/wine-cx/bin/wine" "$HOME/Library/Caches/palmera/target/wine-cx/bin/wine"; do
         [[ -x "$wine" ]] && { WINE="$wine"; break; }
     done
 fi
@@ -33,7 +33,7 @@ export WINEDEBUG="${WINEDEBUG:--all}"
 export WINEDLLOVERRIDES="mscoree,mshtml=;winedbg.exe=d;d3d12,d3d12core,dxgi=b${WINEDLLOVERRIDES:+;$WINEDLLOVERRIDES}"
 # Not the launchers' defaults (as test-wine.sh), nor a switch the test sets
 # itself per translation.
-unset MACBOX_NULL_PAGE MACBOX_POINTER_PAGES MACBOX_F16_HOST
+unset PALMERA_NULL_PAGE PALMERA_POINTER_PAGES PALMERA_F16_HOST
 rc=0
 "$WINE" "$EXE" --ignored --exact emit::f16_host_tests::gpu::host_f16_forms_on_this_gpu \
     --test-threads=1 --nocapture > "$OUT/output.log" 2>&1 || rc=$?

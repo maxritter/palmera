@@ -1,5 +1,5 @@
 //! mac: word-scanned diff, three-way merge and coalesced writeback spans for
-//! [`crate::shadow`] (`MACBOX_COPY_BACK_SPANS=1`).
+//! [`crate::shadow`] (`PALMERA_COPY_BACK_SPANS=1`).
 //!
 //! Marked and snapshot copy-backs previously compared and merged byte by byte
 //! (writing every byte of `host`, a GPU-mapped buffer, even where nothing

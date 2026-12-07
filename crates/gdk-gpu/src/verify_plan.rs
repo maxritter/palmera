@@ -1,4 +1,4 @@
-//! mac: stage 2's verify mode, its plain-std half (`MACBOX_ALIAS_PHYSICAL=verify`,
+//! mac: stage 2's verify mode, its plain-std half (`PALMERA_ALIAS_PHYSICAL=verify`,
 //! `internal notes`): where a view of title memory reaches
 //! its bytes, through the tile plan, and the CPU's compare of those bytes
 //! with the title's own.

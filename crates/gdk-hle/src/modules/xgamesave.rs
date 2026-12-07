@@ -1024,9 +1024,9 @@ mod tests {
     static STEPS: AtomicU32 = AtomicU32::new(0);
 
     /// In a child process of the crash test, stops for good at the step
-    /// `MACBOX_SAVE_STOP` names and says so.
+    /// `PALMERA_SAVE_STOP` names and says so.
     pub(super) fn crash_point() {
-        let Ok(stop) = std::env::var("MACBOX_SAVE_STOP") else {
+        let Ok(stop) = std::env::var("PALMERA_SAVE_STOP") else {
             return;
         };
         if stop.parse() == Ok(STEPS.fetch_add(1, Ordering::SeqCst) + 1) {
@@ -1131,8 +1131,8 @@ mod tests {
     #[test]
     fn crash_child() {
         let (Ok(root), Ok(op)) = (
-            std::env::var("MACBOX_SAVE_CHILD"),
-            std::env::var("MACBOX_SAVE_OP"),
+            std::env::var("PALMERA_SAVE_CHILD"),
+            std::env::var("PALMERA_SAVE_OP"),
         ) else {
             return;
         };
@@ -1175,9 +1175,9 @@ mod tests {
                         "--nocapture",
                     ])
                     .args(["--test-threads=1"])
-                    .env("MACBOX_SAVE_CHILD", root)
-                    .env("MACBOX_SAVE_OP", op)
-                    .env("MACBOX_SAVE_STOP", stop.to_string())
+                    .env("PALMERA_SAVE_CHILD", root)
+                    .env("PALMERA_SAVE_OP", op)
+                    .env("PALMERA_SAVE_STOP", stop.to_string())
                     .stdout(std::process::Stdio::piped())
                     .spawn()
                     .unwrap();

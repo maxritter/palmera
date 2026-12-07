@@ -15,7 +15,7 @@
 //! records, so the clamp reads the count word and stops there: the maximum
 //! can be far above the count, and the records between never run.
 //!
-//! With `MACBOX_BATCH_CLAMPS=1` the clamps of a run of indirect draws go
+//! With `PALMERA_BATCH_CLAMPS=1` the clamps of a run of indirect draws go
 //! to the host list before the one that draws ([`bound_before`]): each
 //! clamp before its draw puts a dispatch of ours and three barriers between
 //! every two draws, which ends and restarts the host's render pass each
@@ -24,7 +24,7 @@
 //! 131721b7): one thread walks a table of them in the order of the draws,
 //! with the results and the budget of one dispatch each.
 //!
-//! With `MACBOX_DISPATCH_CLAMPS=1` as well, the clamps of indirect
+//! With `PALMERA_DISPATCH_CLAMPS=1` as well, the clamps of indirect
 //! dispatches go there too ([`hoisting_dispatches`]). A run of them does
 //! not end at the title's dispatches but at its next barrier, pipeline
 //! sync, copy, clear or immediate write: by D3D12's rules arguments a
@@ -50,7 +50,7 @@ use crate::host::{HostList, host, transition, uav_barrier};
 
 const SOURCE: &str = include_str!("indirect-clamp.hlsl");
 
-/// mac: `MACBOX_DISPATCH_BATCH`, the clamps of a run of indirect
+/// mac: `PALMERA_DISPATCH_BATCH`, the clamps of a run of indirect
 /// dispatches batched in the title's own host list.
 pub(crate) mod dispatch_batch;
 
@@ -61,12 +61,12 @@ pub(crate) mod dispatch_batch;
 /// cut to 65,535, the last tiles, the lowest of the picture, never run.
 /// The console runs what it is asked, and so does D3DMetal: an M5 Pro ran
 /// every group of indirect dispatches up to 2^20 wide. D3D12's own limit,
-/// 65,535, stays for other hosts. `MACBOX_INDIRECT_WIDE=0` or `1`
+/// 65,535, stays for other hosts. `PALMERA_INDIRECT_WIDE=0` or `1`
 /// overrides.
 pub(crate) fn widest() -> u32 {
     static WIDEST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
     *WIDEST.get_or_init(|| {
-        let wide = match std::env::var("MACBOX_INDIRECT_WIDE").as_deref() {
+        let wide = match std::env::var("PALMERA_INDIRECT_WIDE").as_deref() {
             Ok("0") => false,
             Ok("1") => true,
             _ => crate::shader_cache::under_wine(),
@@ -102,7 +102,7 @@ fn clamp() -> Option<&'static Clamp> {
 }
 
 fn make() -> windows::core::Result<Clamp> {
-    #[cfg(macbox_dxc_clamp)]
+    #[cfg(palmera_dxc_clamp)]
     match precompiled() {
         Ok(clamp) => {
             tracing::info!("argument clamp: using precompiled 64-thread shader");
@@ -121,7 +121,7 @@ fn make() -> windows::core::Result<Clamp> {
 /// digest as zeros when it cannot find `dxil.dll` to sign with, which would
 /// make this shader share a cache entry with every other unsigned one (issue
 ///). So both are checked here and set when they are zero.
-#[cfg(macbox_dxc_clamp)]
+#[cfg(palmera_dxc_clamp)]
 fn precompiled() -> windows::core::Result<Clamp> {
     let mut bytes = include_bytes!(concat!(env!("OUT_DIR"), "/indirect-clamp.dxil")).to_vec();
     match gdk_shader::emit::sign_container(&mut bytes) {
@@ -407,7 +407,7 @@ fn from_bytes(bytes: &[u8]) -> windows::core::Result<Clamp> {
         })?;
         // By the name the one-thread form gets from `compute::pipeline`:
         // what a frame replay knows the clamp by (`--skip-clamps`).
-        crate::host::name(&pso, || "macbox: clamp".to_owned());
+        crate::host::name(&pso, || "palmera: clamp".to_owned());
         Ok(Clamp { root, pso, words: false })
     }
 }
@@ -519,18 +519,18 @@ unsafe fn run(
 }
 
 /// Whether the clamps of a run of indirect draws go to the host list
-/// before the one that draws (`MACBOX_BATCH_CLAMPS=1` or `hoist`,
+/// before the one that draws (`PALMERA_BATCH_CLAMPS=1` or `hoist`,
 /// `crate::mac_switches::batch_clamps`); else each is recorded before its
-/// draw. mac: on `MACBOX_AB` side `b` (`crate::ab`), the title list's
+/// draw. mac: on `PALMERA_AB` side `b` (`crate::ab`), the title list's
 /// from its reset.
 pub(crate) fn hoisting_at(b: bool) -> bool {
     crate::mac_switches::batch_clamps_at(b)[0]
 }
 
 /// Whether the clamps of runs of indirect dispatches go to the host list
-/// before too (`MACBOX_DISPATCH_CLAMPS=1` with [`hoisting_at`],
+/// before too (`PALMERA_DISPATCH_CLAMPS=1` with [`hoisting_at`],
 /// `crate::mac_switches::dispatch_clamps_at`); else each is recorded before
-/// its dispatch. mac: on `MACBOX_AB` side `b`, as [`hoisting_at`].
+/// its dispatch. mac: on `PALMERA_AB` side `b`, as [`hoisting_at`].
 pub(crate) fn hoisting_dispatches_at(b: bool) -> bool {
     crate::mac_switches::dispatch_clamps_at(b)
 }
@@ -557,7 +557,7 @@ pub(crate) fn bound_before(
     spec: (u32, u32, u32),
     count: Option<(u64, u64)>,
 ) -> Option<(ID3D12Resource, u64)> {
-    // mac: batched on the `MACBOX_AB` side of the list that draws.
+    // mac: batched on the `PALMERA_AB` side of the list that draws.
     bound_before_as(clamps, into, gpu, spec, count, crate::mac_switches::batch_clamps_at(into.ab())[1])
 }
 
@@ -790,7 +790,7 @@ mod tests {
     /// Every word the clamp `c` writes for `records` records of `kind` made
     /// from `seed` by a small generator, in one list with no count buffer.
     /// `None` without a host GPU.
-    #[cfg(macbox_dxc_clamp)]
+    #[cfg(palmera_dxc_clamp)]
     fn clamp_all(c: &super::Clamp, kind: u32, seed: u32, records: u32) -> Option<Vec<u32>> {
         let host = super::host()?;
         let per = match kind {
@@ -826,7 +826,7 @@ mod tests {
     /// The precompiled clamp is the one in use when it builds, and it writes
     /// what the clamp compiled at run time writes for the same records of
     /// every kind.
-    #[cfg(macbox_dxc_clamp)]
+    #[cfg(palmera_dxc_clamp)]
     #[test]
     #[ignore = "requires a hardware D3D12 queue and the build-time DXC shader"]
     fn hardware_uses_precompiled_clamp() {

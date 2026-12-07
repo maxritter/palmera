@@ -12,7 +12,7 @@
 //! Mono convolutions of 1024-frame blocks, the only kind the title has been
 //! seen to use, are computed here ([`convolve`]): reverb, and the speakers in
 //! the world (TVs, phone calls), whose sound goes through the DSP alone.
-//! `MACBOX_DSP_CONVOLVE=0` turns that off.
+//! `PALMERA_DSP_CONVOLVE=0` turns that off.
 // shortcut: stereo and 512-frame convolutions and the other block transforms
 // are not computed; their outputs are zeros.
 #![allow(non_snake_case)]
@@ -28,13 +28,13 @@ use crate::{HleModule, hle_export};
 
 mod convolve;
 
-/// Whether mono convolutions are computed (`MACBOX_DSP_CONVOLVE=0`: not).
+/// Whether mono convolutions are computed (`PALMERA_DSP_CONVOLVE=0`: not).
 fn convolve_on() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var_os("MACBOX_DSP_CONVOLVE").is_none_or(|v| v != "0"))
+    *ON.get_or_init(|| std::env::var_os("PALMERA_DSP_CONVOLVE").is_none_or(|v| v != "0"))
 }
 
-/// What the computed convolutions are scaled by: `MACBOX_DSP_GAIN`, else 2.
+/// What the computed convolutions are scaled by: `PALMERA_DSP_GAIN`, else 2.
 /// The hardware's own scaling is not known. With the textbook 1/2048 of the
 /// inverse FFT, TVs and phone calls sounded quiet next to the rest of the
 /// mix; twice that sounded right by ear.
@@ -43,7 +43,7 @@ const GAIN: f32 = 2.0;
 fn gain() -> f32 {
     static GAIN_SET: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
     *GAIN_SET.get_or_init(|| {
-        std::env::var("MACBOX_DSP_GAIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(GAIN)
+        std::env::var("PALMERA_DSP_GAIN").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(GAIN)
     })
 }
 
@@ -80,11 +80,11 @@ pub struct Status {
 const _: () = assert!(size_of::<Status>() == 16);
 
 /// Whether mono convolutions run asynchronously on dedicated DSP workers
-/// (`MACBOX_DSP_ASYNC=0`: synchronous). Sync in unit tests by default.
+/// (`PALMERA_DSP_ASYNC=0`: synchronous). Sync in unit tests by default.
 fn async_dsp_on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        if let Some(v) = std::env::var_os("MACBOX_DSP_ASYNC") {
+        if let Some(v) = std::env::var_os("PALMERA_DSP_ASYNC") {
             return v != "0";
         }
         !cfg!(test)
@@ -131,7 +131,7 @@ fn dsp_workers() -> &'static [Option<mpsc::Sender<DspJob>>] {
             .map(|idx| {
                 let (tx, rx) = mpsc::channel::<DspJob>();
                 match std::thread::Builder::new()
-                    .name(format!("macbox DSP worker {idx}"))
+                    .name(format!("palmera DSP worker {idx}"))
                     .spawn(move || {
                         #[cfg(windows)]
                         super::apu::promote_audio_thread("dsp-worker");
@@ -365,7 +365,7 @@ fn ramp(output: &mut [f32], frames: u32, channels: u32, [begin, end]: [f32; 2]) 
 }
 
 /// Submits one block of DSP work: mono convolutions run asynchronously on a
-/// sharded worker pool (unless `MACBOX_DSP_ASYNC=0` or in unit tests), while
+/// sharded worker pool (unless `PALMERA_DSP_ASYNC=0` or in unit tests), while
 /// unsupported transforms zero their output and complete immediately.
 pub extern "system" fn XDspSubmitCommand(
     stream: *mut Stream,

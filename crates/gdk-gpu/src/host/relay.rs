@@ -1,5 +1,5 @@
 //! mac: the relay, R2 of `internal notes` section 8
-//! (`MACBOX_LANDER=2`; off by default, and `=1` or unset behave as
+//! (`PALMERA_LANDER=2`; off by default, and `=1` or unset behave as
 //! before). After the relay of staged-copy (upstream; base `host.rs`
 //! `Flight`, `Line`, `late_blocked`, `blocked_by`, `relay_worker`,
 //! `relay_wait`, `late_most`) and hyphennn 368967f8f (`relay_worker`,
@@ -55,12 +55,12 @@ pub(crate) mod uploads;
 pub(crate) use ahead::{FORCED as AHEAD_FORCED, counts as ahead_counts, reset as ahead_reset};
 pub(crate) use programs::join_most;
 
-/// Whether the relay is on (`MACBOX_LANDER=2`, [`lander::mode`]).
+/// Whether the relay is on (`PALMERA_LANDER=2`, [`lander::mode`]).
 pub(crate) fn on() -> bool {
     lander::mode() == lander::Mode::Relay
 }
 
-/// The cap on host lists in the air (`MACBOX_RELAY_LISTS`, 64): their
+/// The cap on host lists in the air (`PALMERA_RELAY_LISTS`, 64): their
 /// upload memory, scratch and dynamic slots are held until they land.
 /// From staged-copy `late_most` (256 there).
 fn cap() -> usize {
@@ -70,7 +70,7 @@ fn cap() -> usize {
     }
     static CAP: OnceLock<usize> = OnceLock::new();
     *CAP.get_or_init(|| {
-        std::env::var("MACBOX_RELAY_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(64).max(1)
+        std::env::var("PALMERA_RELAY_LISTS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(64).max(1)
     })
 }
 
@@ -92,7 +92,7 @@ pub(crate) struct Plan {
     pub(crate) host_lists: usize,
     /// It runs an upload list of ours (one per submission, reset by the next).
     pub(crate) uploads: bool,
-    /// mac (`MACBOX_RELAY_UPLOADS`, [`uploads`]): the upload slot its
+    /// mac (`PALMERA_RELAY_UPLOADS`, [`uploads`]): the upload slot its
     /// upload list and staging took.
     pub(crate) upload_slot: Option<usize>,
     /// It runs title-memory programs: they write copies at addresses they
@@ -109,7 +109,7 @@ pub(crate) struct Plan {
     /// It may set marks in the shared written-pages bitmaps (taken whole
     /// by a look, `crate::shadow::take_marks`).
     pub(crate) marks: bool,
-    /// mac (`MACBOX_RELAY_MARKS`, [`marks`]): with [`Plan::marks`], the
+    /// mac (`PALMERA_RELAY_MARKS`, [`marks`]): with [`Plan::marks`], the
     /// marks slot it took: its lists are followed by the slot's tail, which
     /// moves the bitmaps' written pages into the slot, and its look reads
     /// them there.
@@ -167,7 +167,7 @@ struct Flight {
     /// mac: the value waits met ahead by what its landing will leave
     /// ([`met_ahead`]), read back at its landing ([`check_ahead`]).
     ahead: Vec<Ahead>,
-    /// mac (`MACBOX_RELAY_GPU_COPIES`): title memory its landing writes on
+    /// mac (`PALMERA_RELAY_GPU_COPIES`): title memory its landing writes on
     /// the CPU (what it lands, its bottom-of-pipe writes; after its look,
     /// the write set's part outside the copies), joined.
     landing: Vec<(usize, usize)>,
@@ -353,7 +353,7 @@ fn count_hit(gate: usize, ranges: &[(usize, usize)], hit: impl Fn(&Flight, usize
             everywhere,
             in_air = n,
             ?met,
-            "MACBOX_LANDER=2: a settle and what it met (sample)"
+            "PALMERA_LANDER=2: a settle and what it met (sample)"
         );
     }
 }
@@ -394,7 +394,7 @@ pub(crate) fn value_waits(waits: &[crate::hold::ValueWait]) -> bool {
             if SAMPLES[3].fetch_add(1, Relaxed) < SAMPLES_MOST {
                 let n = l.flights.len();
                 drop(l);
-                tracing::info!(?waits, in_air = n, "MACBOX_LANDER=2: a value wait nothing in the air writes (sample; not settled)");
+                tracing::info!(?waits, in_air = n, "PALMERA_LANDER=2: a value wait nothing in the air writes (sample; not settled)");
             }
             return false;
         }
@@ -482,7 +482,7 @@ fn check_ahead(seq: u64, signals: bool) {
                 found = ?found.map(|v| format!("{v:#x}")),
                 seq,
                 by_signal = a.by_signal,
-                "MACBOX_LANDER=2: a value wait met ahead found another value at the landing"
+                "PALMERA_LANDER=2: a value wait met ahead found another value at the landing"
             );
         }
     }
@@ -604,7 +604,7 @@ pub(crate) fn take_lost() -> bool {
 fn thread() {
     static MADE: OnceLock<()> = OnceLock::new();
     MADE.get_or_init(|| {
-        let made = std::thread::Builder::new().name("macbox relay".into()).spawn(|| {
+        let made = std::thread::Builder::new().name("palmera relay".into()).spawn(|| {
             IS_RELAY.with(|r| r.set(true));
             loop {
                 let job = {
@@ -644,7 +644,7 @@ fn thread() {
             }
         });
         if let Err(e) = made {
-            tracing::error!(error = %e, "MACBOX_LANDER=2: no thread to land on");
+            tracing::error!(error = %e, "PALMERA_LANDER=2: no thread to land on");
         }
     });
 }
@@ -679,10 +679,10 @@ fn land(seq: u64, work: Box<dyn FnOnce() + Send>) {
 /// read back before and after ([`check_ahead`]).
 pub(crate) fn tell(seq: u64, mut set: impl FnMut(usize, u64, Instant)) {
     check_ahead(seq, false);
-    // mac (`MACBOX_RELAY_READ_AHEAD`): what was read ahead of it, before
+    // mac (`PALMERA_RELAY_READ_AHEAD`): what was read ahead of it, before
     // the title is told.
     ahead::landed(seq);
-    // mac (`MACBOX_RELAY_TEXTURES_AHEAD`): texture refreshes gone ahead of
+    // mac (`PALMERA_RELAY_TEXTURES_AHEAD`): texture refreshes gone ahead of
     // it, made stale where it wrote.
     textures_ahead::landed(seq);
     loop {
@@ -845,7 +845,7 @@ pub(crate) fn title_copy_into(dst: usize, len: usize) {
 }
 
 /// [`title_copy`]'s source part: the flights that may write it (or read
-/// ahead of them, `MACBOX_RELAY_READ_AHEAD`).
+/// ahead of them, `PALMERA_RELAY_READ_AHEAD`).
 pub(crate) fn title_copy_from(src: usize, len: usize, fill: bool) {
     if len == 0 || !in_air() {
         return;
@@ -853,7 +853,7 @@ pub(crate) fn title_copy_from(src: usize, len: usize, fill: bool) {
     let s = (src, src.saturating_add(len));
     if let Some(upto) = last(|f| writes(f, s)) {
         STATS[READ_ONLY].fetch_add(1, Relaxed);
-        // mac (`MACBOX_RELAY_READ_AHEAD`, after staged-copy `fill_ahead`):
+        // mac (`PALMERA_RELAY_READ_AHEAD`, after staged-copy `fill_ahead`):
         // read ahead of the flight, checked at its landing.
         let (kind, n) = {
             let l = line();
@@ -867,7 +867,7 @@ pub(crate) fn title_copy_from(src: usize, len: usize, fill: bool) {
     }
 }
 
-/// mac (`MACBOX_RELAY_GPU_COPIES`): what the flights in the air are to a
+/// mac (`PALMERA_RELAY_GPU_COPIES`): what the flights in the air are to a
 /// title copy into `dst` from `src` of `len` bytes: whether its gates would
 /// wait (a flight may write either side, or its shaders read the
 /// destination), and whether every flight that may write either side
@@ -935,7 +935,7 @@ pub(crate) fn split_copy(dst: usize, src: usize, len: usize) {
             into_what_a_flight_writes = writes,
             into_what_a_flight_reads = reads,
             in_air = n,
-            "MACBOX_LANDER=2: the first title copy of a copy-order split's later part (sample)"
+            "PALMERA_LANDER=2: the first title copy of a copy-order split's later part (sample)"
         );
     }
 }
@@ -1015,7 +1015,7 @@ pub(crate) fn declare(copy: &Arc<Shadow>, marked: bool) -> u64 {
         DECLARE_ALL[0].fetch_add(1, Relaxed);
         return by;
     }
-    // mac (`MACBOX_RELAY_DECLARE_ALL=1`, `declare_all`): no flight in the
+    // mac (`PALMERA_RELAY_DECLARE_ALL=1`, `declare_all`): no flight in the
     // air declared on the copy; its landing leaves the armed pages alone.
     if declare_all::ahead(copy, marked, by) {
         return by;
@@ -1046,7 +1046,7 @@ pub(crate) fn memory_tables() {
 
 /// Texture uploads about to be recorded: the upload list and staging
 /// memory are reset per submission, so the flights that run one wait.
-/// mac (`MACBOX_RELAY_UPLOADS`): only for the GPU run of the last flight
+/// mac (`PALMERA_RELAY_UPLOADS`): only for the GPU run of the last flight
 /// whose uploads took the slot they take ([`uploads::before`]).
 pub(crate) fn uploads() {
     if uploads::on() {
@@ -1134,7 +1134,7 @@ pub(crate) fn take_refresh_upto() -> u64 {
 /// Before submission `plan` is given: the cap on lists in the air, and
 /// the shared bitmaps (a flight that may mark is not given while another
 /// that may mark has not been looked at: its look takes all marks; with
-/// `MACBOX_RELAY_MARKS` one that may mark takes a marks slot, and only
+/// `PALMERA_RELAY_MARKS` one that may mark takes a marks slot, and only
 /// such a flight without one is waited for). Under the submission lock.
 pub(crate) fn before_give(plan: &mut Plan) {
     if plan.marks {
@@ -1192,7 +1192,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     STATS[LISTS_PEAK].store(l.lists as u64, Relaxed);
     drop(l);
     format!(
-        "; relay (MACBOX_LANDER=2): {:.1} flights given ({:.1} with others in the air), in the air at a hand-over \
+        "; relay (PALMERA_LANDER=2): {:.1} flights given ({:.1} with others in the air), in the air at a hand-over \
          {:.2} (peak {}), host lists held {:.1} (peak {}, cap {}), {:.1} looks in {:.1} ms, {:.1} landings in {:.1} ms \
          on its thread; not done (counted): {:.1} title copies or fills that only read what a flight may write, {:.1} \
          refreshes under a flight's writes where the title wrote (byte merge); {:.1} value waits met by a flight's \
@@ -1287,7 +1287,7 @@ pub(crate) fn ahead() -> u64 {
     AHEAD_ALL.load(Relaxed)
 }
 
-// mac (`MACBOX_LANDER=verify2`): the plain finish, with the relay's
+// mac (`PALMERA_LANDER=verify2`): the plain finish, with the relay's
 // bookkeeping beside it. Each submission left is planned as the relay plans
 // it ([`verify_give`]: the plan the relay's gates use until its look); at
 // its plain finish ([`verify_landed`]) what it wrote (the look's exact write
@@ -1297,7 +1297,7 @@ pub(crate) fn ahead() -> u64 {
 // before its landing. Nothing waits and nothing lands differently: this
 // only counts.
 
-/// Whether `MACBOX_LANDER=verify2` is on.
+/// Whether `PALMERA_LANDER=verify2` is on.
 pub(crate) fn verifying() -> bool {
     lander::mode() == lander::Mode::VerifyRelay
 }
@@ -1491,7 +1491,7 @@ pub(crate) fn verify_give(value: u64, plan: &Plan) {
         if V_FREED_EARLY_ALL.fetch_add(early, Relaxed) == 0 {
             tracing::warn!(
                 pages = early,
-                "MACBOX_LANDER=verify2: an aliased range a copy-back in the relay's order finds released already"
+                "PALMERA_LANDER=verify2: an aliased range a copy-back in the relay's order finds released already"
             );
         }
     }
@@ -1644,7 +1644,7 @@ fn verify_watched(watched: &Watched) {
         tracing::warn!(
             written,
             watched = watched.len(),
-            "MACBOX_LANDER=verify2: the title wrote pages a submission wrote back before the next hand-over \
+            "PALMERA_LANDER=verify2: the title wrote pages a submission wrote back before the next hand-over \
              (with the relay, before that submission's landing)"
         );
     }
@@ -1652,14 +1652,14 @@ fn verify_watched(watched: &Watched) {
         tracing::warn!(
             overlap,
             bytes,
-            "MACBOX_LANDER=verify2: the title wrote over bytes a landing took from the GPU before the next \
+            "PALMERA_LANDER=verify2: the title wrote over bytes a landing took from the GPU before the next \
              hand-over (with the relay its landing comes after and puts the GPU's bytes over the title's)"
         );
     }
     if unkept > 0 && V_UNKEPT_ALL.fetch_add(unkept, Relaxed) == 0 {
         tracing::warn!(
             unkept,
-            "MACBOX_LANDER=verify2: the title wrote a page with GPU bytes that no declared range keeps (with the \
+            "PALMERA_LANDER=verify2: the title wrote a page with GPU bytes that no declared range keeps (with the \
              relay the marked copy-back would keep the title's page and drop the GPU's bytes)"
         );
     }
@@ -1755,7 +1755,7 @@ pub(crate) fn verify_landed(value: u64, set: lander::WriteSet, landing: std::tim
                         planned_above = %range(above),
                         declared_near = %range(near),
                         declared_on_copy = declared.map_or(0, Vec::len),
-                        "MACBOX_LANDER=verify2: a page written outside what the relay planned"
+                        "PALMERA_LANDER=verify2: a page written outside what the relay planned"
                     );
                 }
             } else if !lander::covers(&planned.declared, x, y) {
@@ -1798,7 +1798,7 @@ pub(crate) fn verify_landed(value: u64, set: lander::WriteSet, landing: std::tim
                     first = format_args!("{first:#x}"),
                     last = format_args!("{last:#x}"),
                     runs,
-                    "MACBOX_LANDER=verify2: a submission wrote outside what the relay planned for it"
+                    "PALMERA_LANDER=verify2: a submission wrote outside what the relay planned for it"
                 );
             }
             if outside > 0 {
@@ -1856,7 +1856,7 @@ pub(crate) fn verify_line(frames: f64, outside: f64) -> String {
     let f = frames.max(1.0);
     let s: Vec<f64> = VSTATS.iter().map(|a| a.swap(0, Relaxed) as f64 / f).collect();
     format!(
-        "lander (MACBOX_LANDER=verify2: the plain finish, the relay's bookkeeping beside it): {:.1} submissions \
+        "lander (PALMERA_LANDER=verify2: the plain finish, the relay's bookkeeping beside it): {:.1} submissions \
          left a frame, plain landing {:.1} ms; (a) pages written back that the title wrote before the next \
          hand-over {:.2} (of {:.0} watched; must be 0), of them with bytes the landing took from the GPU {:.2}, \
          where the title wrote over those bytes {:.2} ({:.1} bytes; these end differently with the relay), with \
@@ -1934,7 +1934,7 @@ pub(crate) fn verify_ahead_found(ahead: &[(usize, usize, u64)]) {
                 bytes,
                 value = %format!("{value:#x}"),
                 found = ?found.map(|v| format!("{v:#x}")),
-                "MACBOX_LANDER=verify2: a value wait the relay meets ahead found another value after the finish"
+                "PALMERA_LANDER=verify2: a value wait the relay meets ahead found another value after the finish"
             );
         }
     }

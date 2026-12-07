@@ -1,5 +1,5 @@
-//! mac: read-ahead for the relay (`MACBOX_LANDER=2` with
-//! `MACBOX_RELAY_READ_AHEAD=1`; off by default). From staged-copy
+//! mac: read-ahead for the relay (`PALMERA_LANDER=2` with
+//! `PALMERA_RELAY_READ_AHEAD=1`; off by default). From staged-copy
 //! (upstream; base `host.rs` `blocked_by`, `fill_ahead`): a title copy or
 //! fill that only READS title memory a flight in the air may write does not
 //! wait for that flight. The bytes it read are kept and compared with title
@@ -52,7 +52,7 @@ fn mode() -> Mode {
     }
     static MODE: OnceLock<Mode> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = match std::env::var("MACBOX_RELAY_READ_AHEAD").ok().as_deref().map(str::trim) {
+        let mode = match std::env::var("PALMERA_RELAY_READ_AHEAD").ok().as_deref().map(str::trim) {
             Some("1") => Mode::On,
             Some("count") => Mode::Count,
             _ => Mode::Off,
@@ -60,7 +60,7 @@ fn mode() -> Mode {
         if mode != Mode::Off && super::on() {
             tracing::info!(
                 ?mode,
-                "MACBOX_RELAY_READ_AHEAD: title copies and fills that only read what a flight may write read ahead of it; \
+                "PALMERA_RELAY_READ_AHEAD: title copies and fills that only read what a flight may write read ahead of it; \
                  checked at its landing"
             );
         }
@@ -122,7 +122,7 @@ pub(super) fn take(src: usize, len: usize, upto: u64, fill: bool, kind: &str, in
             seq = upto,
             in_air,
             read_ahead,
-            "MACBOX_LANDER=2: a title copy or fill that only reads what a flight may write (sample)"
+            "PALMERA_LANDER=2: a title copy or fill that only reads what a flight may write (sample)"
         );
     }
     if !read_ahead {
@@ -183,7 +183,7 @@ pub(super) fn landed(seq: u64) {
                 seq,
                 n,
                 waits,
-                "MACBOX_RELAY_READ_AHEAD: a title copy or fill read bytes ahead of a flight, and title memory there differs \
+                "PALMERA_RELAY_READ_AHEAD: a title copy or fill read bytes ahead of a flight, and title memory there differs \
                  after its landing (the flight wrote them, or the title did since): that submission ran with the bytes from \
                  before{}",
                 if waits { "; reads wait for flights again from here on" } else { "" }
@@ -214,7 +214,7 @@ pub(super) fn line_part(frames: f64) -> String {
     let c = COUNTS.each_ref().map(|n| n.swap(0, Relaxed));
     let kept = READS.lock().unwrap_or_else(|e| e.into_inner()).len();
     format!(
-        "; read ahead (MACBOX_RELAY_READ_AHEAD={}): {:.1} title copies or fills read ahead of a flight ({:.1} KB), \
+        "; read ahead (PALMERA_RELAY_READ_AHEAD={}): {:.1} title copies or fills read ahead of a flight ({:.1} KB), \
          {:.1} checked at its landing, {:.1} differed (since the start {}{}), {:.1} waited all the same (too long, \
          unreadable or too many kept), {kept} kept to check",
         if mode() == Mode::Count { "count" } else { "1" },

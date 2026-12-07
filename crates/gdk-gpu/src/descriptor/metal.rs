@@ -1,4 +1,4 @@
-//! mac: a shader-visible title heap's Metal twin (`MACBOX_GPU=metal`): an
+//! mac: a shader-visible title heap's Metal twin (`PALMERA_GPU=metal`): an
 //! array of Apple's shader-converter descriptor entries (24 bytes: GPU
 //! address, texture view id, metadata) in the title's slot order, in memory
 //! of ours wrapped for the GPU. Translated shaders index it at the title's
@@ -338,7 +338,7 @@ fn insert_placed_tex_cache_batch(entries: &mut Vec<(u64, CachedMetalView)>) {
             shard.entries.insert(k, cached);
         }
         static AMORTIZE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        shard.trim(*AMORTIZE.get_or_init(|| std::env::var_os("MACBOX_METAL_AMORTIZE_VIEW_PRUNE").is_none_or(|v| v != "0")));
+        shard.trim(*AMORTIZE.get_or_init(|| std::env::var_os("PALMERA_METAL_AMORTIZE_VIEW_PRUNE").is_none_or(|v| v != "0")));
     }
 }
 
@@ -3155,14 +3155,14 @@ fn sampler_args(w: &[u32; 13]) -> SamplerArgs {
 mod tests {
     use super::*;
 
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     const TYPED: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-typed.dxil"));
 
     /// Typed buffer views as texture buffers (`typed_view`): typed-test.hlsl
     /// reads 16 RGBA8 unorm texels through a typed SRV made from a view
     /// description and writes 3i + 1 through an R32 uint typed UAV, every
     /// value checked.
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     #[test]
     fn typed_buffer_views_read_and_write_in_their_format() {
         use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -3179,7 +3179,7 @@ mod tests {
         let container = with_root_signature(TYPED, &layout.serialize()).expect("container");
         let pipeline = match m.compute_pipeline(&container) {
             Ok(p) => p,
-            Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            Err(e) if e.contains("PALMERA_MSC_LIB") => {
                 println!("SKIPPED {name}: {e}");
                 return;
             }
@@ -3270,14 +3270,14 @@ mod tests {
         unsafe { VirtualFree(at as *mut _, 0, MEM_RELEASE) };
     }
 
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     const BOUNDS: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-bounds.dxil"));
 
     /// D3D12 reads 0 past a view's end and drops writes there, and titles
     /// count on it; through Metal, where the entry's length is all that
     /// bounds a raw view, such accesses must not fault the GPU either:
     /// bounds-test.hlsl, reading and writing 16 MiB past 256-byte views.
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     #[test]
     fn accesses_past_a_views_end_read_zero_and_do_not_fault() {
         use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -3294,7 +3294,7 @@ mod tests {
         let container = with_root_signature(BOUNDS, &layout.serialize()).expect("container");
         let pipeline = match m.compute_pipeline(&container) {
             Ok(p) => p,
-            Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            Err(e) if e.contains("PALMERA_MSC_LIB") => {
                 println!("SKIPPED {name}: {e}");
                 return;
             }
@@ -3373,13 +3373,13 @@ mod tests {
         assert_ne!(b.view, 0);
     }
 
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     const OOB_WRITE: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-oob-write.dxil"));
 
     /// D3D12 drops writes past a view's end; through Metal they must not
     /// fault or hang the GPU either: oob-write-test.hlsl stores 64K
     /// elements past a typed buffer view of 64 and a null 3D texture.
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     #[test]
     fn writes_past_a_views_end_do_not_fault() {
         use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -3396,7 +3396,7 @@ mod tests {
         let container = with_root_signature(OOB_WRITE, &layout.serialize()).expect("container");
         let pipeline = match m.compute_pipeline(&container) {
             Ok(p) => p,
-            Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            Err(e) if e.contains("PALMERA_MSC_LIB") => {
                 println!("SKIPPED {name}: {e}");
                 return;
             }
@@ -3447,13 +3447,13 @@ mod tests {
         assert!(done.iter().all(|&w| w == 1), "the shader ran to its end: {done:?}");
     }
 
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     const KIND: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-kind.dxil"));
 
     /// The title's shaders read integer-format typed views as floats (a
     /// typed multiply over R16G16B16A16_UINT views hung the GPU in the
     /// world): kind-test.hlsl must run to its end through Metal.
-    #[cfg(macbox_dxc_metal)]
+    #[cfg(palmera_dxc_metal)]
     #[test]
     fn typed_views_read_in_another_kind_do_not_hang() {
         use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
@@ -3470,7 +3470,7 @@ mod tests {
         let container = with_root_signature(KIND, &layout.serialize()).expect("container");
         let pipeline = match m.compute_pipeline(&container) {
             Ok(p) => p,
-            Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            Err(e) if e.contains("PALMERA_MSC_LIB") => {
                 println!("SKIPPED {name}: {e}");
                 return;
             }

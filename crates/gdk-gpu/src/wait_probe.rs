@@ -1,4 +1,4 @@
-//! mac: `MACBOX_WAIT_PROBE=1` (off by default): how our waits for the
+//! mac: `PALMERA_WAIT_PROBE=1` (off by default): how our waits for the
 //! host GPU end. A wait looks at the fence, then sleeps on its event for 2
 //! ms at a time (under D3DMetal the event may never be set), or does
 //! a round of the heap sync. Once the GPU is done, the wait notices only
@@ -18,9 +18,9 @@ use std::time::Duration;
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_WAIT_PROBE");
+        let on = crate::switch::on("PALMERA_WAIT_PROBE");
         if on {
-            tracing::info!("MACBOX_WAIT_PROBE=1: how the waits for the host GPU end is counted (wait probe lines)");
+            tracing::info!("PALMERA_WAIT_PROBE=1: how the waits for the host GPU end is counted (wait probe lines)");
         }
         on
     })

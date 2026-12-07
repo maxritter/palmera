@@ -4,7 +4,7 @@
 //!
 //! `BCPack.dll` is the user's own copy, from the Microsoft GDK
 //! (`GXDK/bin/Scarlett`); it is only loaded, never copied. Run with
-//! `MACBOX_GDK_BIN=<that folder> tools/macos/test-wine.sh -p gdk-formats
+//! `PALMERA_GDK_BIN=<that folder> tools/macos/test-wine.sh -p gdk-formats
 //! --test gdk_bcpack -- --ignored`.
 #![cfg(windows)]
 
@@ -30,7 +30,7 @@ struct Packer {
 
 impl Packer {
     fn load() -> Packer {
-        let folder = std::env::var_os("MACBOX_GDK_BIN").expect("MACBOX_GDK_BIN");
+        let folder = std::env::var_os("PALMERA_GDK_BIN").expect("PALMERA_GDK_BIN");
         let path = std::path::Path::new(&folder).join("BCPack.dll");
         let name: Vec<u16> = path.to_string_lossy().encode_utf16().chain([0]).collect();
         // SAFETY: plain Win32 calls with NUL-terminated names; the two
@@ -156,11 +156,11 @@ fn blocks(bc: u8, count: usize, rng: &mut Rng) -> Vec<u8> {
 }
 
 #[test]
-#[ignore = "needs BCPack.dll (MACBOX_GDK_BIN) and external tables (MACBOX_BCPACK_TABLES)"]
+#[ignore = "needs BCPack.dll (PALMERA_GDK_BIN) and external tables (PALMERA_BCPACK_TABLES)"]
 fn the_sdk_packer_round_trips_through_our_decoder() {
     let packer = Packer::load();
-    let tables_path = std::env::var("MACBOX_BCPACK_TABLES")
-        .expect("set MACBOX_BCPACK_TABLES to a user-supplied BCPack tables file");
+    let tables_path = std::env::var("PALMERA_BCPACK_TABLES")
+        .expect("set PALMERA_BCPACK_TABLES to a user-supplied BCPack tables file");
     let tables = Tables::parse(&std::fs::read(&tables_path).unwrap()).unwrap();
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut failures = Vec::new();

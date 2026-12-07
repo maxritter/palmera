@@ -38,8 +38,8 @@
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
-/// mac (from staged-copy macbox-texture-microtiles.patch; the GPU layer's
-/// `MACBOX_NMT_TEX=micro`): whole 256-byte micro tiles of a subresource
+/// mac (from staged-copy palmera-texture-microtiles.patch; the GPU layer's
+/// `PALMERA_NMT_TEX=micro`): whole 256-byte micro tiles of a subresource
 /// are detiled one at a time ([`Layout::detile_microtiles`]). Off unless
 /// turned on.
 static MICROTILES: AtomicBool = AtomicBool::new(false);
@@ -1020,7 +1020,7 @@ impl Layout {
         Ok(())
     }
 
-    /// From staged-copy macbox-texture-microtiles.patch: copies each
+    /// From staged-copy palmera-texture-microtiles.patch: copies each
     /// complete 256-byte micro tile of mip `m` of array slice `slice` from
     /// `src` (tiled) into `dst` (rows `pitch` bytes apart) while its cache
     /// lines are hot. False, nothing written, for what is not whole micro
@@ -1159,7 +1159,7 @@ impl Layout {
     }
 }
 
-/// From staged-copy macbox-texture-microtiles.patch: for each `chunk`-byte
+/// From staged-copy palmera-texture-microtiles.patch: for each `chunk`-byte
 /// piece of a complete 2D micro tile's linear rows (`rows` rows), the piece
 /// of the tile it comes from. The low eight address bits are the same for
 /// every block size.
@@ -2552,7 +2552,7 @@ mod tests {
         assert_eq!(l.offset(0, 64, 0, 0), Err(Error::Invalid));
     }
 
-    /// mac (`set_microtiles`, from staged-copy macbox-texture-microtiles.patch):
+    /// mac (`set_microtiles`, from staged-copy palmera-texture-microtiles.patch):
     /// whole micro tiles detile every subresource as the row walk does, byte
     /// for byte, in every thin mode, element size, mip (tail ones walked)
     /// and array slice; and they take the mips made of whole micro tiles.

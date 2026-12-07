@@ -448,7 +448,7 @@ pub(crate) fn render(
     };
     let _ = writeln!(
         out,
-        "MacBox profile (MACBOX_PROFILE={}){}",
+        "Palmera profile (PALMERA_PROFILE={}){}",
         h.file,
         if h.done { ", final" } else { ", so far" }
     );
@@ -464,7 +464,7 @@ pub(crate) fn render(
     );
     let _ = writeln!(
         out,
-        "threads: {} watched of {} seen (MACBOX_PROFILE_THREADS={}); a thread waiting in its last 4 samples is looked at every {} rounds; up to {} frames from {} KiB of stack",
+        "threads: {} watched of {} seen (PALMERA_PROFILE_THREADS={}); a thread waiting in its last 4 samples is looked at every {} rounds; up to {} frames from {} KiB of stack",
         h.threads_watched,
         h.threads_seen,
         if h.filter.is_empty() {
@@ -881,7 +881,7 @@ mod tests {
             module("ntdll.dll", 0x6fff_ffc0_0000, 0x20_0000, Kind::System),
             module("gdk-run.exe", 0x1_4000_0000, 0x300_0000, Kind::Runtime),
             module(
-                "macbox-image-0123456789abcdef.dll",
+                "palmera-image-0123456789abcdef.dll",
                 0x6fff_ed55_0000,
                 0x800_0000,
                 Kind::Title,
@@ -1117,22 +1117,22 @@ mod tests {
         let text = render(&header, &m, &all, &threads, &marks, &|at| m.place(at));
         // 50 ms of the title's loop over two frames.
         assert!(
-            text.contains("     25.00  71.4%    25.00       50  macbox-image-0123456789abcdef.dll+0x10c00 (function start)"),
+            text.contains("     25.00  71.4%    25.00       50  palmera-image-0123456789abcdef.dll+0x10c00 (function start)"),
             "{text}"
         );
         assert!(
-            text.contains("macbox-image-0123456789abcdef.dll+0x10c00\n"),
+            text.contains("palmera-image-0123456789abcdef.dll+0x10c00\n"),
             "{text}"
         );
         assert!(text.contains("<- gdk-run.exe+0x123455"), "{text}");
         assert!(text.contains("runtime (gdk-run.exe)"), "{text}");
         assert!(text.contains("== 4 KiB pages"), "{text}");
         assert!(
-            text.contains("macbox-image-0123456789abcdef.dll+0x10000\n"),
+            text.contains("palmera-image-0123456789abcdef.dll+0x10000\n"),
             "{text}"
         );
         assert!(
-            text.contains("thread 1234 \"\" started at macbox-image-0123456789abcdef.dll+0x100"),
+            text.contains("thread 1234 \"\" started at palmera-image-0123456789abcdef.dll+0x100"),
             "{text}"
         );
         assert!(text.contains("frame 7 at 33.5 ms: 40 30 20"), "{text}");

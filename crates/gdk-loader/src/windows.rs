@@ -85,11 +85,11 @@ pub fn load(prepared: &PreparedImage, dir: &Path) -> Result<LoadedImage> {
         unsafe { crate::tls::redirect(loaded.base(), &loaded.info) }?;
     }
     // The title's DLLs' 256-bit stores split too, each from its own list
-    // (`MACBOX_PATCH_WIDE_DIR/<first 16 hex digits of the image's hash>.txt`,
+    // (`PALMERA_PATCH_WIDE_DIR/<first 16 hex digits of the image's hash>.txt`,
     // made with `cargo xtask wide-stores`); the executable's comes from
-    // `MACBOX_PATCH_WIDE` (`apps/gdk-run/src/run.rs`).
+    // `PALMERA_PATCH_WIDE` (`apps/gdk-run/src/run.rs`).
     if loaded.info.is_dll()
-        && let Some(dir) = std::env::var_os("MACBOX_PATCH_WIDE_DIR").filter(|v| !v.is_empty())
+        && let Some(dir) = std::env::var_os("PALMERA_PATCH_WIDE_DIR").filter(|v| !v.is_empty())
     {
         let hex = prepared.original_hash.to_hex();
         let list = Path::new(&dir).join(format!("{}.txt", &hex.as_str()[..16]));

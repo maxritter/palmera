@@ -68,7 +68,7 @@
 //! fewer are one host wave. [`super::lds_order`] finds an exact order for some of
 //! the refused ones (`emit::Options::lds_order`).
 //!
-//! Approach after DexNom's fork (DexNom/MacBox 5f4c3df, `set_host_max_wave`
+//! Approach after DexNom's fork (DexNom/Palmera 5f4c3df, `set_host_max_wave`
 //! and the thread relabelling into halves) and macOS port
 //! (n-romanovich: the setting keyed in the shader cache); here the setting
 //! is a translation option ([`super::super::Options::host_wave32`]), and

@@ -151,7 +151,7 @@ pub(super) fn host_blend(blend: &D3D12_BLEND_DESC, targets: &D3D12_RT_FORMAT_ARR
 }
 
 impl GraphicsState {
-    /// mac (`MACBOX_NO_DEPTH_WRITE`, `super::no_depth_write`): the
+    /// mac (`PALMERA_NO_DEPTH_WRITE`, `super::no_depth_write`): the
     /// depth-stencil state, to change before the pipeline is made.
     pub(super) fn depth_mut(&mut self) -> &mut D3D12_DEPTH_STENCIL_DESC {
         &mut self.depth
@@ -404,12 +404,12 @@ pub(crate) struct HostPipeline {
     pub(crate) marks: Option<(u32, u32)>,
 }
 
-/// For `macbox replay --retranslate` (`crate::replay::play::retranslate`):
+/// For `palmera replay --retranslate` (`crate::replay::play::retranslate`):
 /// the DXIL each stage of a pipeline of the title's containers `stages`
 /// (stage and container) gets from this build with this run's switches, as
 /// [`HostPipeline::new`] chooses it: the stage's own translation or, for a
 /// mesh pipeline over the output mark, the one made for the pair
-/// (`super::translate_linked`, with `MACBOX_MERGE_MESH_ROWS` as this run
+/// (`super::translate_linked`, with `PALMERA_MERGE_MESH_ROWS` as this run
 /// has it); and whether it is one made for the pipeline alone.
 pub(crate) fn retranslated(stages: &[(&'static str, &[u8])]) -> Vec<(Result<Vec<u8>, String>, bool)> {
     let shaders: Vec<Arc<Shader>> = stages
@@ -521,7 +521,7 @@ impl HostPipeline {
             // the packed count puts under the limit (34,816 bytes aligned,
             //) still hang the queue.
             // mac: where a linked pair's rows are merged
-            // (`MACBOX_MERGE_MESH_ROWS`, the default under Wine), the count
+            // (`PALMERA_MERGE_MESH_ROWS`, the default under Wine), the count
             // is the measured rule's (`MeshOutputs::metal_bytes`), which
             // the rows were ordered by: the aligned layout above models the
             // clip distances differently and would refuse pairs that fit
@@ -535,7 +535,7 @@ impl HostPipeline {
                 ?shaders,
                 bytes,
                 "mesh outputs over Metal's 32 KiB after linking: pipeline refused \
-                 (MACBOX_MESH_OVER_LIMIT=1 makes it)"
+                 (PALMERA_MESH_OVER_LIMIT=1 makes it)"
             );
             return refuse(
                 "the mesh shader's outputs take more than the host GPU allows",
@@ -671,11 +671,11 @@ impl HostPipeline {
                 &state,
             );
             let ms = Sub(D3D12_PIPELINE_STATE_SUBOBJECT_TYPE_MS, code(0));
-            // Diagnostics (MACBOX_MESH_SIZE_LOG=1): one mesh pipeline at a
+            // Diagnostics (PALMERA_MESH_SIZE_LOG=1): one mesh pipeline at a
             // time, its outputs logged before it is made, so a D3DMetal
             // "Total mesh size" line can be matched to its mesh shader.
             static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-            let _serial = crate::switch::on("MACBOX_MESH_SIZE_LOG").then(|| {
+            let _serial = crate::switch::on("PALMERA_MESH_SIZE_LOG").then(|| {
                 let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
                 let elements = (|| {
                     // Register and column mask of each vertex output element.

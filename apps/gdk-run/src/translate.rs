@@ -152,7 +152,7 @@ type Kept = std::sync::Arc<Mutex<Vec<(String, emit::HostShader)>>>;
 
 /// The optional checks after emission, one set per thread.
 struct Checks {
-    /// Shaders named in `MACBOX_PAIRS` (`vs+ps,...`, label substrings),
+    /// Shaders named in `PALMERA_PAIRS` (`vs+ps,...`, label substrings),
     /// kept to build those pipelines after the walk.
     keep: Option<Kept>,
     validator: Option<Validator>,
@@ -161,32 +161,32 @@ struct Checks {
     /// `--pipelines` makes them on).
     wave32: bool,
     /// With `wave32`: programs that read across the halves are translated
-    /// with each half as its own wave (`MACBOX_HALVES_LOCAL=1`, as `run`),
+    /// with each half as its own wave (`PALMERA_HALVES_LOCAL=1`, as `run`),
     /// and one-wave groups share LDS between the halves without sync
-    /// (`MACBOX_HALVES_SHARED_LDS=1`).
+    /// (`PALMERA_HALVES_SHARED_LDS=1`).
     halves_local: [bool; 2],
     /// One-wave groups that share LDS get its exact order where there is
-    /// one (`MACBOX_HALVES_LDS_ORDER=1`, as `run`).
+    /// one (`PALMERA_HALVES_LDS_ORDER=1`, as `run`).
     lds_order: bool,
     /// Lane reads across the halves are handed over through group-shared
-    /// memory where every lane runs (`MACBOX_HALVES_EXCHANGE=1`, as `run`).
+    /// memory where every lane runs (`PALMERA_HALVES_EXCHANGE=1`, as `run`).
     exchange: bool,
     /// With `exchange`: every lane walks the skips around a hand-over
-    /// (`MACBOX_HALVES_WALK=1`, as `run`).
+    /// (`PALMERA_HALVES_WALK=1`, as `run`).
     walk: bool,
     /// With half-local reads: the Mac port's hand-over across the halves
-    /// comes before them (`MACBOX_HALVES_ACROSS=1`, as `run`).
+    /// comes before them (`PALMERA_HALVES_ACROSS=1`, as `run`).
     across: bool,
     /// The dwords of one console load are read four a call
-    /// (`MACBOX_SHADER_OPT=64`, as `run`; mac).
+    /// (`PALMERA_SHADER_OPT=64`, as `run`; mac).
     wide: bool,
     /// One-wave groups that share LDS across loop rounds get barriers where
-    /// every thread that has not ended meets (`MACBOX_HALVES_LDS_ROUNDS=1`,
+    /// every thread that has not ended meets (`PALMERA_HALVES_LDS_ROUNDS=1`,
     /// as `run`).
     lds_rounds: bool,
     /// With `walk`: regions with whole-wave code are walked too, and a
     /// first-lane read under a narrowed EXEC is handed over
-    /// (`MACBOX_HALVES_WHOLE_WAVE=1`, as `run`).
+    /// (`PALMERA_HALVES_WHOLE_WAVE=1`, as `run`).
     whole_wave: bool,
 }
 
@@ -199,7 +199,7 @@ pub fn run(
     wave32: bool,
 ) -> Result<()> {
     // Dumped shaders and validator reports are game-derived (rule).
-    if let Some(dir) = std::env::var_os("MACBOX_EMIT_DUMP") {
+    if let Some(dir) = std::env::var_os("PALMERA_EMIT_DUMP") {
         gdk_core::ensure_outside_repo(Path::new(&dir))?;
     }
     let paths = crate::default_paths(paths)?;
@@ -227,45 +227,45 @@ pub fn run(
         gdk_gpu::shader_cache::halves_shared_lds(),
     ];
     if halves_local[0] {
-        println!("halves       answer reads across them on their own (MACBOX_HALVES_LOCAL=1)");
+        println!("halves       answer reads across them on their own (PALMERA_HALVES_LOCAL=1)");
     }
     if halves_local[1] {
-        println!("halves       share one-wave LDS without sync (MACBOX_HALVES_SHARED_LDS=1)");
+        println!("halves       share one-wave LDS without sync (PALMERA_HALVES_SHARED_LDS=1)");
     }
     let lds_order = gdk_gpu::shader_cache::halves_lds_order();
     if lds_order {
-        println!("LDS          of one-wave groups ordered exactly where it can be (MACBOX_HALVES_LDS_ORDER=1)");
+        println!("LDS          of one-wave groups ordered exactly where it can be (PALMERA_HALVES_LDS_ORDER=1)");
     }
     let exchange = gdk_gpu::shader_cache::halves_exchange();
     if exchange {
-        println!("halves       hand lane reads over through shared memory where every lane runs (MACBOX_HALVES_EXCHANGE=1)");
+        println!("halves       hand lane reads over through shared memory where every lane runs (PALMERA_HALVES_EXCHANGE=1)");
     }
     let walk = gdk_gpu::shader_cache::halves_walk();
     if walk {
-        println!("halves       walk the skips around a hand-over, where that is exact (MACBOX_HALVES_WALK=1)");
+        println!("halves       walk the skips around a hand-over, where that is exact (PALMERA_HALVES_WALK=1)");
     }
     let across = gdk_gpu::shader_cache::halves_across();
     if across {
-        println!("halves       hand reads over before half-local reads (MACBOX_HALVES_ACROSS=1)");
+        println!("halves       hand reads over before half-local reads (PALMERA_HALVES_ACROSS=1)");
     }
     let wide = gdk_gpu::shader_cache::wide_loads();
     if wide {
-        println!("loads        the dwords of one console load four a call (MACBOX_SHADER_OPT=64)");
+        println!("loads        the dwords of one console load four a call (PALMERA_SHADER_OPT=64)");
     }
     let lds_rounds = gdk_gpu::shader_cache::halves_lds_rounds();
     if lds_rounds {
-        println!("LDS          of one-wave groups ordered across loop rounds where it can be (MACBOX_HALVES_LDS_ROUNDS=1)");
+        println!("LDS          of one-wave groups ordered across loop rounds where it can be (PALMERA_HALVES_LDS_ROUNDS=1)");
     }
     let whole_wave = gdk_gpu::shader_cache::halves_whole_wave();
     if whole_wave {
-        println!("halves       walk whole-wave code and hand first lanes over under a narrowed EXEC, where exact (MACBOX_HALVES_WHOLE_WAVE=1)");
+        println!("halves       walk whole-wave code and hand first lanes over under a narrowed EXEC, where exact (PALMERA_HALVES_WHOLE_WAVE=1)");
     }
     if gdk_gpu::shader_cache::descriptor_as_data() {
         println!(
-            "descriptors  dwords a program only reads as numbers come from their source (MACBOX_DESCRIPTOR_AS_DATA=1)"
+            "descriptors  dwords a program only reads as numbers come from their source (PALMERA_DESCRIPTOR_AS_DATA=1)"
         );
     }
-    let pairs: Vec<(String, String)> = std::env::var("MACBOX_PAIRS")
+    let pairs: Vec<(String, String)> = std::env::var("PALMERA_PAIRS")
         .unwrap_or_default()
         .split(',')
         .filter_map(|p| p.split_once('+'))
@@ -744,9 +744,9 @@ fn check(
     if let Some(keep) = &checks.keep {
         lock(keep).push((label(), shader.clone()));
     }
-    // `MACBOX_EMIT_DUMP` with `--list`: every emitted shader as a file.
+    // `PALMERA_EMIT_DUMP` with `--list`: every emitted shader as a file.
     if t.list
-        && let Ok(dir) = std::env::var("MACBOX_EMIT_DUMP")
+        && let Ok(dir) = std::env::var("PALMERA_EMIT_DUMP")
     {
         let name: String = label()
             .chars()
@@ -793,7 +793,7 @@ fn check(
                 .find(|l| l.contains("error"))
                 .unwrap_or(text.lines().next().unwrap_or(""))
                 .to_owned();
-            if let Ok(dir) = std::env::var("MACBOX_EMIT_DUMP") {
+            if let Ok(dir) = std::env::var("PALMERA_EMIT_DUMP") {
                 let n = t
                     .failed
                     .get(&format!("validator: {first}"))
@@ -1004,11 +1004,11 @@ mod tests {
     #[test]
     fn emit_dump_inside_repo_is_refused() {
         // SAFETY: no other test in this binary touches the environment.
-        unsafe { std::env::set_var("MACBOX_EMIT_DUMP", env!("CARGO_MANIFEST_DIR")) };
-        let missing = std::env::temp_dir().join("macbox-translate-no-such-dir");
+        unsafe { std::env::set_var("PALMERA_EMIT_DUMP", env!("CARGO_MANIFEST_DIR")) };
+        let missing = std::env::temp_dir().join("palmera-translate-no-such-dir");
         let err = super::run(vec![missing], false, false, false, Some(1), false).unwrap_err();
         // SAFETY: as above; unset so a later test's `run` is not refused.
-        unsafe { std::env::remove_var("MACBOX_EMIT_DUMP") };
+        unsafe { std::env::remove_var("PALMERA_EMIT_DUMP") };
         assert!(
             matches!(
                 err.downcast_ref(),

@@ -1,4 +1,4 @@
-//! mac (`MACBOX_LANDER=2`, the present sent ahead; from
+//! mac (`PALMERA_LANDER=2`, the present sent ahead; from
 //! staged-copy `late_free_present`, upstream): with the relay the present
 //! no longer waits for the flights in the air. The picture's copy to the
 //! back buffer (and the blend pass) is a list of its own, sent to the queue
@@ -12,11 +12,11 @@
 //! The present still settles, as before, where something at it reads what
 //! the flights write on the CPU ([`wait_reason`]): a frame saved or listed
 //! and render targets noted (diagnostics read-backs, also the black-frame
-//! look), the frame recorder, `MACBOX_AB` (its clock), and objects retired
+//! look), the frame recorder, `PALMERA_AB` (its clock), and objects retired
 //! with no release for a second (`release_retired` needs a moment with
 //! nothing later in the air, which the present gave each frame). A resize
 //! of the swap chain or a new one waits for the copies in the air. Without
-//! the relay (`MACBOX_LANDER` unset, 1, verify, verify2) nothing changes.
+//! the relay (`PALMERA_LANDER` unset, 1, verify, verify2) nothing changes.
 
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::atomic::AtomicU64;
@@ -137,7 +137,7 @@ impl Ring {
                 // kept for good, and the presents after wait as before.
                 slot.value = u64::MAX;
                 self.broken = true;
-                tracing::warn!(error = %e, "MACBOX_LANDER=2: a present copy sent ahead could not be signalled");
+                tracing::warn!(error = %e, "PALMERA_LANDER=2: a present copy sent ahead could not be signalled");
             }
         }
         true
@@ -156,7 +156,7 @@ impl Ring {
         while self.completed().is_some_and(|done| done < value) {
             if started.elapsed() > Duration::from_secs(2) {
                 static ONCE: std::sync::Once = std::sync::Once::new();
-                ONCE.call_once(|| tracing::warn!(value, "MACBOX_LANDER=2: a present copy sent ahead did not run in 2 s"));
+                ONCE.call_once(|| tracing::warn!(value, "PALMERA_LANDER=2: a present copy sent ahead did not run in 2 s"));
                 return false;
             }
             std::thread::sleep(Duration::from_micros(100));
@@ -301,7 +301,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     let settled: f64 = [S_CAPTURE, S_RECORD, S_AB, S_RETIRED, S_RESIZE, S_NO_LIST].iter().map(|&i| c[i]).sum();
     format!(
         "; presents: {:.1} sent ahead (not settled), {:.2} settled (a frame saved, listed or its targets {:.2}, the \
-         recorder {:.2}, MACBOX_AB {:.2}, retired objects due {:.2}, a resize or new swap chain {:.2}, no present \
+         recorder {:.2}, PALMERA_AB {:.2}, retired objects due {:.2}, a resize or new swap chain {:.2}, no present \
          list {:.2}; with nothing in the air {:.2}), {:.2} waited for the present copy {} before ({:.2} ms)",
         c[AHEAD] / f,
         settled / f,

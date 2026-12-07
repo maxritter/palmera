@@ -1,6 +1,6 @@
 //! mac: the heap sync run ahead, while the host GPU runs a submission left
-//! to it (`MACBOX_ASYNC_HEAP_SYNC=1`; off by default, and only with
-//! `MACBOX_ASYNC_SUBMIT=1`, `crate::host::unwaited`).
+//! to it (`PALMERA_ASYNC_HEAP_SYNC=1`; off by default, and only with
+//! `PALMERA_ASYNC_SUBMIT=1`, `crate::host::unwaited`).
 //!
 //! Before each submission [`super::sync_heaps`] makes again every heap slot
 //! whose record the title rewrote as bytes: 80 to 160 ms a world frame on
@@ -13,7 +13,7 @@
 //! heap pages it took again, so each costs the title's threads a write
 //! fault per page they go on writing). The sync before the next submission
 //! finds what is left. The idea is upstream's
-//! (`MACBOX_HEAP_SYNC_ASIDE`, 53c5256), and the rule for slots left for
+//! (`PALMERA_HEAP_SYNC_ASIDE`, 53c5256), and the rule for slots left for
 //! later is the one of this repository's `prep12/preparing` (d2333358).
 //!
 //! Why a slot may be made while a submission runs. The title writes a
@@ -44,9 +44,9 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 /// How long after a round ended the next one starts, if the GPU still
-/// runs; none if the heap sync does not run ahead (`MACBOX_ASYNC_HEAP_SYNC`,
+/// runs; none if the heap sync does not run ahead (`PALMERA_ASYNC_HEAP_SYNC`,
 /// `crate::mac_switches::heap_sync_pause`; nothing without
-/// `MACBOX_ASYNC_SUBMIT=1`).
+/// `PALMERA_ASYNC_SUBMIT=1`).
 pub(crate) fn pause() -> Option<Duration> {
     static PAUSE: OnceLock<Option<u64>> = OnceLock::new();
     if !crate::host::unwaited::on() {
@@ -54,12 +54,12 @@ pub(crate) fn pause() -> Option<Duration> {
     }
     PAUSE
         .get_or_init(|| {
-            let value = std::env::var("MACBOX_ASYNC_HEAP_SYNC").ok();
+            let value = std::env::var("PALMERA_ASYNC_HEAP_SYNC").ok();
             let pause = crate::mac_switches::heap_sync_pause(value.as_deref());
             if let Some(ms) = pause {
                 tracing::info!(
                     ms,
-                    "MACBOX_ASYNC_HEAP_SYNC: while the host GPU runs a submission left to it, the heap slots \
+                    "PALMERA_ASYNC_HEAP_SYNC: while the host GPU runs a submission left to it, the heap slots \
                      the title rewrote are made again (but views of textures it placed itself), in rounds this \
                      many ms apart"
                 );

@@ -1,4 +1,4 @@
-//! mac: `MACBOX_RENDER_SIZE_LOG=1` (off by default), log only. Plain std,
+//! mac: `PALMERA_RENDER_SIZE_LOG=1` (off by default), log only. Plain std,
 //! so its tests run everywhere.
 //!
 //! Logs whether a title's dynamic resolution changes the viewport size drawn
@@ -28,7 +28,7 @@ use std::fmt::Write as _;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-const NAME: &str = "MACBOX_RENDER_SIZE_LOG";
+const NAME: &str = "PALMERA_RENDER_SIZE_LOG";
 
 /// How often the line is written.
 const EVERY: Duration = Duration::from_secs(5);

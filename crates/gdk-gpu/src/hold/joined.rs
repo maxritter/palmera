@@ -1,6 +1,6 @@
 //! mac: macOS port e678253e (gdemontalivet), "coalesce
 //! cross-queue and bottom-of-pipe dependent held pieces"
-//! (`MACBOX_COALESCE_PIECES=1`, off by default here; on upstream).
+//! (`PALMERA_COALESCE_PIECES=1`, off by default here; on upstream).
 //!
 //! Without it, each queue's ready heads go to the host GPU as a piece of
 //! their own, and a head whose wait reads what another queue's piece
@@ -33,17 +33,17 @@ use std::sync::OnceLock;
 
 use super::{Held, Item, PendingLeaves, Pumped, SegmentLeaves, ValueWait, World};
 
-/// Whether the pump joins pieces across queues (`MACBOX_COALESCE_PIECES=1`;
+/// Whether the pump joins pieces across queues (`PALMERA_COALESCE_PIECES=1`;
 /// off unless set, read once).
 #[cfg(windows)]
 pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = rule(std::env::var("MACBOX_COALESCE_PIECES").ok().as_deref());
+        let on = rule(std::env::var("PALMERA_COALESCE_PIECES").ok().as_deref());
         if on {
             tracing::info!(
                 cap = cap(),
-                "MACBOX_COALESCE_PIECES=1: ready heads of every queue join one host submission, and a wait the \
+                "PALMERA_COALESCE_PIECES=1: ready heads of every queue join one host submission, and a wait the \
                  piece's own bottom-of-pipe writes or Signals meet joins it behind a barrier"
             );
         }
@@ -51,18 +51,18 @@ pub(crate) fn on() -> bool {
     })
 }
 
-/// `MACBOX_COALESCE_PIECES`'s rule: on only for `1`.
+/// `PALMERA_COALESCE_PIECES`'s rule: on only for `1`.
 fn rule(value: Option<&str>) -> bool {
     value.map(str::trim) == Some("1")
 }
 
 /// The most host lists a piece is joined to across queues
-/// (`MACBOX_JOIN_LISTS`, default 64 as upstream; one queue's heads in a
+/// (`PALMERA_JOIN_LISTS`, default 64 as upstream; one queue's heads in a
 /// row are never split for it).
 #[cfg(windows)]
 pub(crate) fn cap() -> usize {
     static CAP: OnceLock<usize> = OnceLock::new();
-    *CAP.get_or_init(|| cap_rule(std::env::var("MACBOX_JOIN_LISTS").ok().as_deref()))
+    *CAP.get_or_init(|| cap_rule(std::env::var("PALMERA_JOIN_LISTS").ok().as_deref()))
 }
 
 fn cap_rule(value: Option<&str>) -> usize {

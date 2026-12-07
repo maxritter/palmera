@@ -3,7 +3,7 @@
 //!, and
 //! a line beside the `serial path` one that counts them.
 //!
-//! `MACBOX_NMT_COPIES`:
+//! `PALMERA_NMT_COPIES`:
 //!
 //! - unset, `0` or `off`: as before. The line shows the copies' thread and
 //!   wall time and bytes only.
@@ -31,7 +31,7 @@ const LOCKS: u8 = 2;
 /// Big copies in pieces.
 const WIDE: u8 = 4;
 
-/// `MACBOX_NMT_COPIES`'s rule: the parts it switches on, defaulting to
+/// `PALMERA_NMT_COPIES`'s rule: the parts it switches on, defaulting to
 /// `locks` on native Metal when unset.
 fn rule_with_default(value: Option<&str>, default_metal: bool) -> u8 {
     match value.map(str::trim) {
@@ -77,11 +77,11 @@ fn mode() -> u8 {
     }
     static MODE: OnceLock<u8> = OnceLock::new();
     *MODE.get_or_init(|| {
-        let mode = rule_with_default(std::env::var("MACBOX_NMT_COPIES").ok().as_deref(), metal_default());
+        let mode = rule_with_default(std::env::var("PALMERA_NMT_COPIES").ok().as_deref(), metal_default());
         if mode != 0 {
             tracing::info!(
                 mode = name(mode),
-                "MACBOX_NMT_COPIES: host copies taken and copied via staged copy tracking (count: counted only; \
+                "PALMERA_NMT_COPIES: host copies taken and copied via staged copy tracking (count: counted only; \
                  locks: the guard lock shared where nothing changes; wide: big copies in pieces; 1: both)"
             );
         }
@@ -157,7 +157,7 @@ fn line(mode: u8, copy_ms: f64, copy_mb: f64, wall_ms: f64, n: &[u64; N], frames
     let f = |c: C| n[c as usize] as f64 / frames.max(1.0);
     let per_mb = |ms: f64| if copy_mb > 0.0 { ms / copy_mb } else { 0.0 };
     let mut out = format!(
-        "copies (MACBOX_NMT_COPIES={}): {copy_ms:.1} ms of thread time for {copy_mb:.1} MB a frame ({:.2} ms/MB), \
+        "copies (PALMERA_NMT_COPIES={}): {copy_ms:.1} ms of thread time for {copy_mb:.1} MB a frame ({:.2} ms/MB), \
          {wall_ms:.1} ms of it by the clock on the submitting thread ({:.2} ms/MB; per-frame stats count \
          this wall time as its copies)",
         name(mode),
@@ -221,7 +221,7 @@ fn pieces(len: usize) -> impl Iterator<Item = (usize, usize)> {
     (0..len.div_ceil(PIECE)).map(move |i| piece(i, len))
 }
 
-/// From staged-copy macbox-wide-copy.patch (`wide_each`, `copy_mapped`):
+/// From staged-copy palmera-wide-copy.patch (`wide_each`, `copy_mapped`):
 /// `copy(at, len)` for each piece of `[0, len)`, on this thread and on the
 /// texture workers that are free. The pieces have nothing to do with one
 /// another: each is read and stored as the whole would be, by whichever
@@ -281,7 +281,7 @@ pub(crate) mod tests {
         pub(crate) static MODE: std::cell::Cell<Option<u8>> = const { std::cell::Cell::new(None) };
     }
 
-    /// This thread's tests run as with `MACBOX_NMT_COPIES=value` (`None`:
+    /// This thread's tests run as with `PALMERA_NMT_COPIES=value` (`None`:
     /// the environment's).
     pub(crate) fn set(value: Option<&str>) {
         MODE.with(|m| m.set(value.map(|v| rule(Some(v)))));
@@ -356,13 +356,13 @@ pub(crate) mod tests {
         n[C::Big as usize] = 5;
         n[C::BigBytes as usize] = 50_000_000;
         let off = line(0, 104.0, 142.0, 40.0, &n, 5.0);
-        assert!(off.starts_with("copies (MACBOX_NMT_COPIES=off): 104.0 ms of thread time for 142.0 MB a frame (0.73 ms/MB), 40.0 ms"), "{off}");
+        assert!(off.starts_with("copies (PALMERA_NMT_COPIES=off): 104.0 ms of thread time for 142.0 MB a frame (0.73 ms/MB), 40.0 ms"), "{off}");
         assert!(off.contains("(0.28 ms/MB;"), "{off}");
         assert!(off.contains("takes with pages to guard 100 under the guard lock for writing, 50 under its shared side"), "{off}");
         assert!(!off.contains("waited for the lock"), "{off}");
         assert!(off.contains("copies of 8 MiB or more 1.0 (10.0 MB)"), "{off}");
         let count = line(COUNT, 104.0, 142.0, 40.0, &n, 5.0);
-        assert!(count.contains("MACBOX_NMT_COPIES=count"), "{count}");
+        assert!(count.contains("PALMERA_NMT_COPIES=count"), "{count}");
         assert!(count.contains("in the takes 4.0 ms waited for the lock"), "{count}");
         // No bytes: no rate, no division by zero.
         assert!(line(0, 0.0, 0.0, 0.0, &[0; N], 0.0).contains("(0.00 ms/MB)"));

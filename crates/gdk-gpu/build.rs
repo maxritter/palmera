@@ -1,18 +1,18 @@
 use std::{env, path::PathBuf, process::Command};
 
-// Only a build with MACBOX_HELPER_DXC set runs the compiler. CI never sets it,
+// Only a build with PALMERA_HELPER_DXC set runs the compiler. CI never sets it,
 // so the DXC path is not built or tested there: it is checked by hand with the
 // ignored test `hardware_uses_precompiled_clamp` (see docs/macos.md).
 fn main() {
-    println!("cargo:rustc-check-cfg=cfg(macbox_dxc_clamp)");
-    println!("cargo:rustc-check-cfg=cfg(macbox_dxc_metal)");
-    println!("cargo:rerun-if-env-changed=MACBOX_HELPER_DXC");
+    println!("cargo:rustc-check-cfg=cfg(palmera_dxc_clamp)");
+    println!("cargo:rustc-check-cfg=cfg(palmera_dxc_metal)");
+    println!("cargo:rerun-if-env-changed=PALMERA_HELPER_DXC");
     println!("cargo:rerun-if-env-changed=DXC_EXE");
     println!("cargo:rerun-if-changed=src/indirect-clamp.hlsl");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
     }
-    let Some(compiler) = env::var_os("MACBOX_HELPER_DXC") else {
+    let Some(compiler) = env::var_os("PALMERA_HELPER_DXC") else {
         return;
     };
     let compiler = PathBuf::from(compiler);
@@ -61,7 +61,7 @@ fn main() {
     ] {
         compile(profile, entry, std::path::Path::new("src/metal/draw-test.hlsl"), dst);
     }
-    println!("cargo:rustc-cfg=macbox_dxc_metal");
+    println!("cargo:rustc-cfg=palmera_dxc_metal");
     compile("cs_6_0", "main", std::path::Path::new("src/indirect-clamp.hlsl"), "indirect-clamp.dxil");
-    println!("cargo:rustc-cfg=macbox_dxc_clamp");
+    println!("cargo:rustc-cfg=palmera_dxc_clamp");
 }

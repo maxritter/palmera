@@ -2,6 +2,7 @@
 
 | Component | Source and notice |
 |---|---|
+| Upstream GDK runtime foundation | Palmera is forked from upstream `macbox-gdk` under **GPL-3.0-or-later** (`LICENSE`). All upstream copyright and license notices remain intact. |
 | XMA decoder and tables | Adapted from FFmpeg's `libavcodec/wmaprodec.c` and `wmaprodata.h` under LGPL-2.1-or-later. The Rust files identify the upstream copyright holders and their GPL licensing choice. |
 | Texture layout | AMD addrlib, distributed with Mesa. The MIT notice accompanies `crates/gdk-formats/src/texture.rs`. |
 | GFX10 opcode names | Generated from Mesa's `aco_opcodes.py` at tag `mesa-22.3.0`. The Valve copyright and permission notice accompany `crates/gdk-shader/src/gfx10/opcodes.rs`. |

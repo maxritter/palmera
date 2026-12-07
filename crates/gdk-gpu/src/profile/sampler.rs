@@ -290,7 +290,7 @@ pub(super) fn start(config: Config, title: Vec<(String, u64, u64)>) -> Result<()
         .set(Mutex::new(sampler))
         .map_err(|_| "already started".to_string())?;
     std::thread::Builder::new()
-        .name("macbox-profile".into())
+        .name("palmera-profile".into())
         .spawn(run)
         .map_err(|e| format!("no thread: {e}"))?;
     // SAFETY: registers a function with the C runtime's exit table, and a
@@ -986,7 +986,7 @@ impl Sampler {
                 let kind = if base == exe {
                     Kind::Runtime
                 } else if titled.is_some()
-                    || name.to_ascii_lowercase().starts_with("macbox-image-")
+                    || name.to_ascii_lowercase().starts_with("palmera-image-")
                 {
                     Kind::Title
                 } else {
@@ -1697,7 +1697,7 @@ mod tests {
         let (mut read, mut write): (HANDLE, HANDLE) = (null_mut(), null_mut());
         // SAFETY: out pointers to two handles.
         assert_ne!(unsafe { CreatePipe(&mut read, &mut write, null(), 0) }, 0);
-        let name: Vec<u16> = "Software\\macbox-profile-test".encode_utf16().chain([0]).collect();
+        let name: Vec<u16> = "Software\\palmera-profile-test".encode_utf16().chain([0]).collect();
         let mut key: HKEY = null_mut();
         // SAFETY: a volatile key of our own under the test prefix's user hive.
         assert_eq!(
@@ -2353,7 +2353,7 @@ mod tests {
         let exe = std::env::current_exe().unwrap();
         let exe = exe.file_name().unwrap().to_string_lossy();
         assert!(
-            text.starts_with("MacBox profile (MACBOX_PROFILE="),
+            text.starts_with("Palmera profile (PALMERA_PROFILE="),
             "{text}"
         );
         assert!(text.contains(", final\n"), "{text}");

@@ -1,4 +1,4 @@
-//! `macbox replay`: a captured frame's GPU work run again without the
+//! `palmera replay`: a captured frame's GPU work run again without the
 //! title (docs/replay.md).
 
 use std::path::PathBuf;
@@ -24,7 +24,7 @@ enum Timing {
 
 #[derive(Args)]
 pub(crate) struct Replay {
-    /// The folder given as MACBOX_RECORD (its last capture) or a capture.
+    /// The folder given as PALMERA_RECORD (its last capture) or a capture.
     folder: PathBuf,
     /// How often the frame is run.
     #[arg(long, default_value_t = 5)]
@@ -100,7 +100,7 @@ pub(crate) struct Replay {
     #[arg(long)]
     shaders_b: Option<PathBuf>,
     /// Only translate the capture's shaders again, into this folder (for
-    /// --shaders), with this build and the MACBOX_* switches of this run.
+    /// --shaders), with this build and the PALMERA_* switches of this run.
     /// The title's containers are those the recorder kept beside the capture.
     #[arg(long)]
     retranslate: Option<PathBuf>,
@@ -167,7 +167,7 @@ fn replay(r: Replay) -> Result<()> {
         );
         if done.found < done.pipelines {
             println!(
-                "containers are kept in `containers` beside the capture by a run with MACBOX_RECORD set: those of shaders the title passed before that run's recorder was asked for are missing"
+                "containers are kept in `containers` beside the capture by a run with PALMERA_RECORD set: those of shaders the title passed before that run's recorder was asked for are missing"
             );
         }
         return Ok(());
@@ -298,8 +298,8 @@ mod tests {
         assert_eq!(super::range("x"), None);
         assert_eq!(super::range("1..x"), None);
         assert_eq!(
-            super::words(r#" --pace 5  --skip-shader "macbox: clamp" --compare"#),
-            ["--pace", "5", "--skip-shader", "macbox: clamp", "--compare"]
+            super::words(r#" --pace 5  --skip-shader "palmera: clamp" --compare"#),
+            ["--pace", "5", "--skip-shader", "palmera: clamp", "--compare"]
         );
         assert!(super::words("  ").is_empty());
     }

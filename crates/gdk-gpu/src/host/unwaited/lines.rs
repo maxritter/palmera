@@ -1,6 +1,6 @@
 //! mac: E1 of `internal notes`: lines only, so that the arms
 //! of an overlap A/B can be read side by side. Nothing counted here changes
-//! what runs or when. The line is made only with `MACBOX_ASYNC_SUBMIT=1`
+//! what runs or when. The line is made only with `PALMERA_ASYNC_SUBMIT=1`
 //! (flights or not), but the counting and timing run in every run, whatever
 //! the switches:
 //!

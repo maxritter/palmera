@@ -18,7 +18,7 @@
 //! plane, also when the next pass overwrites all of it; console 24-bit
 //! depth gets no twin; a copy a list owes only because it cannot know which
 //! side the lists before it left newer is the submission's with
-//! `MACBOX_DEPTH_NO_TWIN` (in the macOS port:. Upgrade when a
+//! `PALMERA_DEPTH_NO_TWIN` (in the macOS port:. Upgrade when a
 //! frame trace shows such a use, or the copies (counted on the frame-rate
 //! line) cost. The twin itself cannot go: the host makes no unordered view
 //! of a depth-stencil resource, in any format, so the two uses cannot share
@@ -94,7 +94,7 @@ pub(crate) struct Use {
     depth: Arc<HostTexture>,
 }
 
-/// From macOS port , `MACBOX_DEPTH_NO_TWIN=1`: the copy between a
+/// From macOS port , `PALMERA_DEPTH_NO_TWIN=1`: the copy between a
 /// depth texture and its twin that a list owes only because it cannot know
 /// which side the lists before it left newer is the submission's, which
 /// knows and copies nothing when neither side is stale. The twin itself stays: the host makes no unordered
@@ -105,10 +105,10 @@ pub(crate) struct Use {
 fn no_twin() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var_os("MACBOX_DEPTH_NO_TWIN").is_some_and(|v| v != "0");
+        let on = std::env::var_os("PALMERA_DEPTH_NO_TWIN").is_some_and(|v| v != "0");
         if on {
             tracing::info!(
-                "MACBOX_DEPTH_NO_TWIN: nothing is copied between a depth texture and its twin \
+                "PALMERA_DEPTH_NO_TWIN: nothing is copied between a depth texture and its twin \
                  while neither side is stale"
             );
         }
@@ -641,7 +641,7 @@ mod tests {
         assert_eq!(last, Some(TWIN));
     }
 
-    /// `MACBOX_DEPTH_NO_TWIN`: a copy a list owes only because it cannot
+    /// `PALMERA_DEPTH_NO_TWIN`: a copy a list owes only because it cannot
     /// know which side the lists before it left newer moves to the prelude,
     /// which copies nothing when neither side is stale.
     #[test]
@@ -685,7 +685,7 @@ mod tests {
         }
     }
 
-    /// `MACBOX_DEPTH_NO_TWIN` unset: the same copies as before the flag, in
+    /// `PALMERA_DEPTH_NO_TWIN` unset: the same copies as before the flag, in
     /// every state a list can be in.
     #[test]
     fn without_the_flag_the_same_copies_are_made() {

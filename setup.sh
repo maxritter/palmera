@@ -1,11 +1,11 @@
 #!/bin/zsh
-# One-step setup of MacBox for macOS on an Apple Silicon Mac.
+# One-step setup of Palmera for macOS on an Apple Silicon Mac.
 #
 #   ./setup.sh
 #
 # It installs the tools it needs with Homebrew, builds an x86_64 Wine from
 # CodeWeavers' CrossOver source, adds Apple's D3DMetal from the Game Porting
-# Toolkit in your Downloads folder, and builds MacBox. Run it again at any
+# Toolkit in your Downloads folder, and builds Palmera. Run it again at any
 # time: finished steps are skipped. The first run takes about an hour.
 set -eu
 ROOT="${0:A:h}"
@@ -43,7 +43,7 @@ if (( ${#missing} )); then
 fi
 export PATH="$BREW/opt/rustup/bin:$PATH"
 
-# 3. Rust with the Windows target MacBox is built for on a Mac.
+# 3. Rust with the Windows target Palmera is built for on a Mac.
 say "setting up Rust"
 rustup show active-toolchain > /dev/null 2>&1 || rustup toolchain install "$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)" --profile minimal
 rustup target add x86_64-pc-windows-gnullvm > /dev/null
@@ -53,7 +53,7 @@ rustup target add x86_64-pc-windows-gnullvm > /dev/null
 # checkout, so it names whichever checkout ran setup last (a fleet task's
 # too): the build goes through it, and tools/macos/run.sh and
 # test-wine.sh take this checkout's own target/wine-cx first.
-ALIAS="$HOME/Library/Caches/macbox-gdk"
+ALIAS="$HOME/Library/Caches/palmera"
 mkdir -p "$ALIAS" "$ROOT/target"
 ln -sfn "$ROOT/target" "$ALIAS/target"
 WINE_DIR="$ALIAS/target/wine-cx"
@@ -64,7 +64,7 @@ tools/macos/build-deps.sh "$ALIAS/target/deps-x86"
 
 # 5. CrossOver Wine with the patches in tools/macos/patches and SDL2 for
 # controllers. Older installs get their server, ntdll and HID bus rebuilt.
-if [[ -x $WINE_DIR/bin/wine && "$(cat "$WINE_DIR/.macbox-patches" 2> /dev/null)" == "$(tools/macos/build-crossover-wine.sh --stamp)" ]]; then
+if [[ -x $WINE_DIR/bin/wine && "$(cat "$WINE_DIR/.palmera-patches" 2> /dev/null)" == "$(tools/macos/build-crossover-wine.sh --stamp)" ]]; then
   say "Wine already built"
 elif [[ -x $WINE_DIR/bin/wine ]]; then
   say "rebuilding Wine's server, ntdll and HID bus (a few minutes)"
@@ -130,15 +130,15 @@ for loader in "$WINE_DIR/bin/wine" "$WINE_DIR/lib/wine/x86_64-unix/wine"; do
   codesign -f -s - "$loader" > /dev/null || die "could not sign $loader (codesign's message is above). Run ./setup.sh again once that's fixed"
 done
 
-# 7. Native Metal bridge and MacBox itself.
+# 7. Native Metal bridge and Palmera itself.
 say "building the native Metal bridge"
 sh tools/macos/metal-bridge.sh target/metal "${CARGO_TARGET_X86_64_PC_WINDOWS_GNULLVM_LINKER:-$ROOT/tools/macos/gnullvm-cc.sh}"
-say "building MacBox"
+say "building Palmera"
 cargo build --quiet --release -p gdk-run --target x86_64-pc-windows-gnullvm
-[[ -f macbox.toml ]] || cp macbox.example.toml macbox.toml
-# --version starts MacBox under Wine without reading macbox.toml, whose
+[[ -f palmera.toml ]] || cp palmera.example.toml palmera.toml
+# --version starts Palmera under Wine without reading palmera.toml, whose
 # example game_dir does not exist yet, so a fresh setup does not fail here.
-tools/macos/run.sh --version > /dev/null 2>&1 || die "MacBox did not start under Wine. Run tools/macos/run.sh --version to see why"
+tools/macos/run.sh --version > /dev/null 2>&1 || die "Palmera did not start under Wine. Run tools/macos/run.sh --version to see why"
 
 print
 print -P "%F{green}Setup finished.%f"

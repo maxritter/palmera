@@ -91,7 +91,7 @@ enum TrackedSubresource {
     /// Last successfully uploaded bytes were all zeros (including unmapped
     /// pages), so an all-unmapped or all-zero refresh needs no detile.
     AllZero,
-    /// mac (`MACBOX_NMT_TEX=compare`): last successfully uploaded bytes are
+    /// mac (`PALMERA_NMT_TEX=compare`): last successfully uploaded bytes are
     /// those kept in [`Last::kept`].
     Kept,
 }
@@ -118,7 +118,7 @@ struct Last {
     uploaded: bool,
     /// Tracked memory: per-subresource content state last detiled.
     states: Vec<TrackedSubresource>,
-    /// mac (`MACBOX_NMT_TEX=compare`): tracked memory, per subresource, the
+    /// mac (`PALMERA_NMT_TEX=compare`): tracked memory, per subresource, the
     /// bytes last read for it ([`TrackedSubresource::Kept`] while they are
     /// those last detiled).
     kept: Vec<Option<crate::nmt_tex::Kept>>,
@@ -131,8 +131,8 @@ struct Last {
 impl Last {
     /// Whether subresource `i`'s `bytes`, just read, differ from those last
     /// detiled for it, its state left saying what they are now: hashed, or
-    /// with `MACBOX_NMT_TEX=compare` (from staged-copy
-    /// macbox-texture-checks.patch) compared with the bytes kept from then
+    /// with `PALMERA_NMT_TEX=compare` (from staged-copy
+    /// palmera-texture-checks.patch) compared with the bytes kept from then
     /// and kept, hashed as before where there is no room to keep them
     /// ([`crate::nmt_tex::changed`]).
     fn changed(&mut self, i: usize, bytes: &[u8]) -> bool {
@@ -199,16 +199,16 @@ static BUFFERS: Mutex<Buffers> = Mutex::new(Buffers {
 });
 
 /// mac: the upload slots (lists and staging pools; two with flights'
-/// `alias`, up to all with the relay's `MACBOX_RELAY_UPLOADS`).
+/// `alias`, up to all with the relay's `PALMERA_RELAY_UPLOADS`).
 pub(crate) const UPLOAD_SLOTS: usize = 4;
 
 /// mac: the upload slot whose staging the uploads being made take
 /// ([`recycle_in`]), and the slot the next uploads take. Always 0 but with
-/// flights' `alias` (`MACBOX_FLIGHTS_WITH=alias`), where a submission
+/// flights' `alias` (`PALMERA_FLIGHTS_WITH=alias`), where a submission
 /// prepared while the one before still runs on the GPU takes the slot that
 /// one's upload list and staging are not in: the two are used in turn,
 /// each by the next submission that records uploads (`crate::bindless`);
-/// and with the relay's `MACBOX_RELAY_UPLOADS`, where its slots are used
+/// and with the relay's `PALMERA_RELAY_UPLOADS`, where its slots are used
 /// in turn so (`crate::host::relay::uploads`).
 static SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 static NEXT_SLOT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -341,7 +341,7 @@ static CHUNKS: [Mutex<Chunks>; UPLOAD_SLOTS] = [const {
 
 const CHUNK: u64 = 32 << 20;
 
-/// mac (`MACBOX_RELAY_UPLOADS`'s line): the staging bytes the upload slots
+/// mac (`PALMERA_RELAY_UPLOADS`'s line): the staging bytes the upload slots
 /// hold now, chunks and buffers (in use or free).
 pub(crate) fn staging_held() -> u64 {
     let chunks: usize = CHUNKS.iter().map(|c| c.lock().unwrap_or_else(|e| e.into_inner()).all.len()).sum();
@@ -589,7 +589,7 @@ pub(crate) fn upload_later(
     (list.move_texture(copy, COPY_DEST), list.move_texture(copy, SHADER_RESOURCE))
 }
 
-/// mac (E2c of flights, `MACBOX_FLIGHTS_WITH=alias,uploads2`): an upload
+/// mac (E2c of flights, `PALMERA_FLIGHTS_WITH=alias,uploads2`): an upload
 /// recorded into `list` after its prelude was made, for a texture the list
 /// does not move otherwise ([`HostList::moves`] is false): from `state`,
 /// the one it was in before the submission's preludes (the list runs first,
@@ -754,14 +754,14 @@ pub(crate) type Upload = (ID3D12Resource, u64, Vec<Sub>);
 /// slice) if only those were.
 pub(crate) type Sub = (u32, Option<std::ops::Range<u32>>);
 
-/// From staged-copy (`MACBOX_NMT_COPIES=wide`, `crate::nmt_copies::cut`):
+/// From staged-copy (`PALMERA_NMT_COPIES=wide`, `crate::nmt_copies::cut`):
 /// the texture workers, for the pieces of a big copy.
 pub(crate) fn worker_pool() -> Option<&'static rayon::ThreadPool> {
     workers()
 }
 
 /// The texture workers: a quarter of the CPUs, four at most, unless
-/// `MACBOX_TEXTURE_WORKERS` asks for another count (from macOS port
+/// `PALMERA_TEXTURE_WORKERS` asks for another count (from macOS port
 /// , `crate::mac_switches::texture_workers`); none where that is
 /// fewer than two, the work then running on the submitting thread. The same
 /// threads run the parallel refreshes and copy-backs of buffer copies and
@@ -773,14 +773,14 @@ fn workers() -> Option<&'static rayon::ThreadPool> {
             // 16 when the count cannot be had: a quarter of that is the four
             // the uploads ran on then.
             let cpus = std::thread::available_parallelism().map_or(16, |n| n.get());
-            let asked = std::env::var("MACBOX_TEXTURE_WORKERS").ok();
+            let asked = std::env::var("PALMERA_TEXTURE_WORKERS").ok();
             let threads = crate::mac_switches::texture_workers(asked.as_deref(), cpus)?;
             if let Some(asked) = &asked {
                 tracing::info!(
                     threads,
                     asked,
                     cpus,
-                    "MACBOX_TEXTURE_WORKERS: the worker threads that read, hash and detile changed textures and \
+                    "PALMERA_TEXTURE_WORKERS: the worker threads that read, hash and detile changed textures and \
                      split buffer refreshes and copy-backs, the submitting thread not among them"
                 );
             }
@@ -800,7 +800,7 @@ fn workers() -> Option<&'static rayon::ThreadPool> {
 }
 
 /// Runs `f(i)` for each `i` below `n` on the workers ([`workers`]: a quarter
-/// of the CPUs, four at most, or the count `MACBOX_TEXTURE_WORKERS` asks
+/// of the CPUs, four at most, or the count `PALMERA_TEXTURE_WORKERS` asks
 /// for; the title's own threads need the rest). Reuse the workers and their
 /// thread-local scratch across submissions.
 ///
@@ -854,7 +854,7 @@ pub(crate) enum WorkerRefresh {
     Unreadable,
 }
 
-/// mac (`MACBOX_RELAY_TEXTURES_AHEAD`, `crate::host::relay::textures_ahead`):
+/// mac (`PALMERA_RELAY_TEXTURES_AHEAD`, `crate::host::relay::textures_ahead`):
 /// a refresh read `[from, to)` of its memory ahead of a flight whose exact
 /// write set touched it there: its tracker's pages there count as changed
 /// again; with no tracker, or one with untracked parts, the whole texture is
@@ -892,13 +892,13 @@ impl Staging {
         last.valid = false;
         last.uploaded = false;
         last.states.clear();
-        // mac (`MACBOX_NMT_TEX=compare`): given back to the budget.
+        // mac (`PALMERA_NMT_TEX=compare`): given back to the budget.
         last.kept.clear();
         self.force_refresh
             .store(true, std::sync::atomic::Ordering::Release);
     }
 
-    /// mac (E2c of flights, `MACBOX_FLIGHTS_WITH=alias,uploads2`): how the
+    /// mac (E2c of flights, `PALMERA_FLIGHTS_WITH=alias,uploads2`): how the
     /// upload check of a submission prepared beside the one left reads it
     /// (`crate::flights::beside`): whether it changed; whether it is
     /// tracked whole (a tracker with untracked parts has no clean bit, and
@@ -1131,19 +1131,19 @@ impl Staging {
             .force_refresh
             .swap(false, std::sync::atomic::Ordering::AcqRel);
         if let Some(t) = &self.tracked {
-            // mac: `MACBOX_ALIAS_PHYSICAL=verify`: would `=gpu`'s writes have
+            // mac: `PALMERA_ALIAS_PHYSICAL=verify`: would `=gpu`'s writes have
             // reached this tracker?
             crate::alias_verify::texture_asked(start, size);
             let last = &mut *guard;
             // Most refreshes find nothing: the tracker's dense bit says so
             // without its lock (123,000 refreshes a frame, run evict3).
-            // mac: macOS port with `MACBOX_UNMAPPED_SPLIT=1` only
+            // mac: macOS port with `PALMERA_UNMAPPED_SPLIT=1` only
             // ([`split_unmapped`]); off, the changed runs are taken whole and
             // every touched subresource is read and hashed, as before.
             let split = split_unmapped();
             let take = || if split { t.take_split(start, start + size) } else { (t.take(start, start + size), Vec::new()) };
             // macOS port: after a background upload was dropped as
-            // stale (`invalidate`, `MACBOX_HEAP_WORKER=1` only), the whole
+            // stale (`invalidate`, `PALMERA_HEAP_WORKER=1` only), the whole
             // memory again, its changes taken.
             let (copy, zero) = if forced {
                 let _ = take();
@@ -1154,7 +1154,7 @@ impl Staging {
                 }
                 take()
             };
-            // mac: macOS port with `MACBOX_DIRTY_ROWS=1` only
+            // mac: macOS port with `PALMERA_DIRTY_ROWS=1` only
             // ([`dirty_rows_enabled`]): the parts of the range on memory the
             // tracker does not follow count as changed too, own pages detile
             // only their rows, and a refresh with no staging space gives its
@@ -1199,7 +1199,7 @@ impl Staging {
                             && all_pages_unmapped(&last.unmapped, start + a, start + b))
                 })
                 .collect();
-            // mac: `MACBOX_ALIAS_PHYSICAL=verify`: textures over view memory.
+            // mac: `PALMERA_ALIAS_PHYSICAL=verify`: textures over view memory.
             if !touched.is_empty() {
                 crate::alias_verify::texture(start, size, &copy);
             }
@@ -1270,7 +1270,7 @@ impl Staging {
             let mut bytes = 0;
             let mut zeroed_bytes = 0;
             let mut done: Vec<(usize, usize)> = Vec::new();
-            // mac (`MACBOX_NMT_TEX`): the read, by the clock, when counting.
+            // mac (`PALMERA_NMT_TEX`): the read, by the clock, when counting.
             let reading = crate::nmt_tex::clock();
             for (i, band) in &plan {
                 let (a, b) = match band {
@@ -1342,7 +1342,7 @@ impl Staging {
             let buffer =
                 crate::nmt_tex::timed(crate::nmt_tex::C::DetileNs, self.detiled_bytes(&fresh), || detile(self, read, &fresh));
             if buffer.is_none() {
-                // mac: with `MACBOX_DIRTY_ROWS=1` only .
+                // mac: with `PALMERA_DIRTY_ROWS=1` only .
                 if rows_on {
                     let taken: Vec<(usize, usize)> = copy.iter().chain(&zero).copied().collect();
                     t.retry(&taken);
@@ -1377,7 +1377,7 @@ impl Staging {
         // compares at about 14 GB/s under Wine on Rosetta, so a 90 MiB
         // texture held a refresh 6.5 ms on one worker, 2.8 ms on three.
         let runs;
-        // mac (`MACBOX_NMT_TEX`): the read and compare, by the clock.
+        // mac (`PALMERA_NMT_TEX`): the read and compare, by the clock.
         let comparing = crate::nmt_tex::clock();
         (guard, runs) = if guard.valid
             && size > COMPARE_PART
@@ -1453,7 +1453,7 @@ impl Staging {
         (size, buffer.map(|(b, at)| (b, at, fresh)))
     }
 
-    /// mac (`MACBOX_NMT_TEX`'s line): the bytes of title memory
+    /// mac (`PALMERA_NMT_TEX`'s line): the bytes of title memory
     /// `subresources` lie in, those a detile of them reads.
     fn detiled_bytes(&self, subresources: &[Sub]) -> usize {
         let size = self.layout.size as usize;
@@ -1481,7 +1481,7 @@ impl Staging {
         subresources: &[Sub],
         alloc: &mut dyn FnMut(u64) -> Option<(ID3D12Resource, u64, *mut u8)>,
     ) -> Option<(ID3D12Resource, u64)> {
-        // mac: `MACBOX_NMT_TEX` read before the first detile.
+        // mac: `PALMERA_NMT_TEX` read before the first detile.
         crate::nmt_tex::init();
         let (buffer, at, data) = alloc(self.size)?;
         #[cfg(feature = "diagnostics")]
@@ -1930,9 +1930,9 @@ thread_local! {
 /// with nothing mapped apart (macOS port, 46c23ca3): they read as
 /// zeros with no kernel copy tried, a subresource left all zeros over them
 /// is not read, hashed or detiled again, and an all-zero one is not hashed.
-/// `MACBOX_UNMAPPED_SPLIT=1`; off by default.
+/// `PALMERA_UNMAPPED_SPLIT=1`; off by default.
 ///
-/// mac: `MACBOX_AB` (`crate::ab`) flips it per refresh. The pages known to
+/// mac: `PALMERA_AB` (`crate::ab`) flips it per refresh. The pages known to
 /// be unmapped stay known on both sides and leave the set as on side on,
 /// when a take reports them written.
 fn split_unmapped() -> bool {
@@ -1942,15 +1942,15 @@ fn split_unmapped() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_UNMAPPED_SPLIT");
+        let on = crate::switch::on("PALMERA_UNMAPPED_SPLIT");
         if on {
             tracing::info!(
-                "MACBOX_UNMAPPED_SPLIT=1: tracked texture refreshes zero unmapped pages without a copy and skip subresources left all zeros"
+                "PALMERA_UNMAPPED_SPLIT=1: tracked texture refreshes zero unmapped pages without a copy and skip subresources left all zeros"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_UNMAPPED_SPLIT", a, |v| crate::switch::value_is_on(Some(std::ffi::OsStr::new(v))))
+    crate::ab::flag("PALMERA_UNMAPPED_SPLIT", a, |v| crate::switch::value_is_on(Some(std::ffi::OsStr::new(v))))
 }
 
 #[cfg(test)]
@@ -1962,10 +1962,10 @@ thread_local! {
 
 /// mac: whether tracked writes into a subresource that owns a changed page
 /// detile and upload only the touched rows, with the other parts
-/// (macOS port, bfe988b4; on by default there, `MACBOX_DIRTY_ROWS=0`
-/// off): `MACBOX_DIRTY_ROWS=1`, off by default.
+/// (macOS port, bfe988b4; on by default there, `PALMERA_DIRTY_ROWS=0`
+/// off): `PALMERA_DIRTY_ROWS=1`, off by default.
 ///
-/// mac: `MACBOX_AB` (`crate::ab`) flips it per refresh: either way the
+/// mac: `PALMERA_AB` (`crate::ab`) flips it per refresh: either way the
 /// host texture ends whole.
 fn dirty_rows_enabled() -> bool {
     #[cfg(test)]
@@ -1974,33 +1974,33 @@ fn dirty_rows_enabled() -> bool {
     }
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let a = *ON.get_or_init(|| {
-        let on = dirty_rows_from_env(std::env::var_os("MACBOX_DIRTY_ROWS").as_deref());
+        let on = dirty_rows_from_env(std::env::var_os("PALMERA_DIRTY_ROWS").as_deref());
         if on {
             tracing::info!(
-                "MACBOX_DIRTY_ROWS=1: tracked texture writes detile and upload only the rows of the pages written"
+                "PALMERA_DIRTY_ROWS=1: tracked texture writes detile and upload only the rows of the pages written"
             );
         }
         on
     });
-    crate::ab::flag("MACBOX_DIRTY_ROWS", a, |v| dirty_rows_from_env(Some(std::ffi::OsStr::new(v))))
+    crate::ab::flag("PALMERA_DIRTY_ROWS", a, |v| dirty_rows_from_env(Some(std::ffi::OsStr::new(v))))
 }
 
 fn dirty_rows_from_env(value: Option<&std::ffi::OsStr>) -> bool {
     crate::switch::value_is_on(value)
 }
 
-/// Opt-in (`MACBOX_TEXTURE_ONCE_PER_FRAME=1`): check already-uploaded
+/// Opt-in (`PALMERA_TEXTURE_ONCE_PER_FRAME=1`): check already-uploaded
 /// untracked textures at most once per presented frame instead of on every
 /// command-list submission (~35x/frame in a console title under Rosetta/Wine where
 /// watch tracking is off). Newly created or not-yet-readable textures are
 /// still checked on every submission until their first real upload lands.
 ///
-/// mac: `MACBOX_AB` (`crate::ab`) flips it per refresh: a frame stamp left
+/// mac: `PALMERA_AB` (`crate::ab`) flips it per refresh: a frame stamp left
 /// from side on is of an earlier frame, so the first check of a frame runs.
 fn once_per_frame() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let a = *ON.get_or_init(|| crate::switch::on("MACBOX_TEXTURE_ONCE_PER_FRAME"));
-    crate::ab::flag("MACBOX_TEXTURE_ONCE_PER_FRAME", a, |v| {
+    let a = *ON.get_or_init(|| crate::switch::on("PALMERA_TEXTURE_ONCE_PER_FRAME"));
+    crate::ab::flag("PALMERA_TEXTURE_ONCE_PER_FRAME", a, |v| {
         crate::switch::value_is_on(Some(std::ffi::OsStr::new(v)))
     })
 }
@@ -2048,7 +2048,7 @@ pub(crate) mod tests {
 
     #[test]
     fn single_page_write_in_bc7_mip_uploads_only_touched_block_rows() {
-        // mac:'s path is behind `MACBOX_DIRTY_ROWS`.
+        // mac:'s path is behind `PALMERA_DIRTY_ROWS`.
         ROWS_IN_TEST.set(true);
         let Some(_host) = host() else {
             return; // no host GPU here
@@ -2760,7 +2760,7 @@ pub(crate) mod tests {
     /// remapping a subresource reads and uploads the new bytes.
     #[test]
     fn tracked_refresh_skips_fallbacks_and_redundant_zero_uploads() {
-        // mac:'s path is behind `MACBOX_UNMAPPED_SPLIT`.
+        // mac:'s path is behind `PALMERA_UNMAPPED_SPLIT`.
         SPLIT_IN_TEST.set(true);
         let page = crate::watch::PAGE;
         let mut mem = PlaceholderPages::new(2);
@@ -2824,10 +2824,10 @@ pub(crate) mod tests {
     /// unmapped—then reads both pages once the tail is mapped.
     #[test]
     fn tracked_refresh_partial_subresource_reads_mapped_prefix_and_zeroes_tail() {
-        // mac:'s path is behind `MACBOX_UNMAPPED_SPLIT`.
+        // mac:'s path is behind `PALMERA_UNMAPPED_SPLIT`.
         SPLIT_IN_TEST.set(true);
         // and's form of this test reads the rows of the page mapped alone
-        // (`MACBOX_DIRTY_ROWS`).
+        // (`PALMERA_DIRTY_ROWS`).
         ROWS_IN_TEST.set(true);
         let page = crate::watch::PAGE;
         let mut mem = PlaceholderPages::new(2);

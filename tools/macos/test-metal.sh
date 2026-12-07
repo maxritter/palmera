@@ -4,13 +4,13 @@ set -eu
 cd "$(dirname "$0")/../.."
 root=$PWD
 bridge="$root/target/metal"
-stub="$bridge/x86_64-windows/macbox_metal.dll"
-[ -f "$stub" ] && [ -f "$bridge/x86_64-unix/macbox_metal.so" ] || {
+stub="$bridge/x86_64-windows/palmera_metal.dll"
+[ -f "$stub" ] && [ -f "$bridge/x86_64-unix/palmera_metal.so" ] || {
     echo "Build the Metal bridge first (see docs/macos.md)." >&2
     exit 1
 }
 if [ -z "${WINE:-}" ]; then
-    for candidate in "$root/target/wine-cx/bin/wine" "$HOME/Library/Caches/macbox-gdk/target/wine-cx/bin/wine"; do
+    for candidate in "$root/target/wine-cx/bin/wine" "$HOME/Library/Caches/palmera/target/wine-cx/bin/wine"; do
         [ -x "$candidate" ] && { WINE=$candidate; break; }
     done
 fi
@@ -23,19 +23,19 @@ if [ -f "$loader" ] && ! codesign --verify "$loader" 2> /dev/null; then
     exit 1
 fi
 resources="$(dirname "$WINE")/../lib/external/D3DMetal.framework/Versions/A/Resources"
-MACBOX_MSC_LIB=${MACBOX_MSC_LIB:-$resources/libmetalirconverter.dylib}
-[ -f "$MACBOX_MSC_LIB" ] || { echo "Set MACBOX_MSC_LIB to the toolkit converter." >&2; exit 1; }
-if [ -z "${MACBOX_HELPER_DXC:-}" ]; then
+PALMERA_MSC_LIB=${PALMERA_MSC_LIB:-$resources/libmetalirconverter.dylib}
+[ -f "$PALMERA_MSC_LIB" ] || { echo "Set PALMERA_MSC_LIB to the toolkit converter." >&2; exit 1; }
+if [ -z "${PALMERA_HELPER_DXC:-}" ]; then
     DXC_LIB=${DXC_LIB:-$resources/libdxcompiler.dylib}
     [ -f "$DXC_LIB" ] || { echo "Set DXC_LIB to the toolkit shader compiler." >&2; exit 1; }
-    MACBOX_HELPER_DXC="$root/target/dxc-d3dmetal"
-    sh tools/macos/dxc-d3dmetal.sh "$MACBOX_HELPER_DXC"
+    PALMERA_HELPER_DXC="$root/target/dxc-d3dmetal"
+    sh tools/macos/dxc-d3dmetal.sh "$PALMERA_HELPER_DXC"
     export DXC_LIB
 fi
-MACBOX_GPU=metal
-MACBOX_METAL_DLL="Z:$(printf '%s' "$stub" | tr / '\\\\')"
+PALMERA_GPU=metal
+PALMERA_METAL_DLL="Z:$(printf '%s' "$stub" | tr / '\\\\')"
 WINEDLLPATH="$bridge${WINEDLLPATH:+:$WINEDLLPATH}"
-export WINE MACBOX_GPU MACBOX_MSC_LIB MACBOX_METAL_DLL MACBOX_HELPER_DXC WINEDLLPATH
+export WINE PALMERA_GPU PALMERA_MSC_LIB PALMERA_METAL_DLL PALMERA_HELPER_DXC WINEDLLPATH
 
 log=$(mktemp)
 trap 'rm -f "$log"' EXIT

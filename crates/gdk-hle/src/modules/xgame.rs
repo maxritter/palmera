@@ -66,7 +66,7 @@ extern "system" fn title_id(_: This, out: *mut u32) -> HRESULT {
 /// As documented: the title ends (suspended first, as on any end) and the
 /// game starts again in a new process; this never returns. a console
 /// title relaunches itself (its own path from `GetModuleFileNameA`) with
-/// arguments from its configuration. The new `macbox run` gets the same
+/// arguments from its configuration. The new `palmera run` gets the same
 /// options, the new executable, and the title's arguments after `--`
 /// (the title reads the whole command line).
 extern "system" fn launch_new_game(

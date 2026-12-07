@@ -126,12 +126,12 @@ struct List {
     segment: std::sync::atomic::AtomicUsize,
     #[cfg(windows)]
     state: std::sync::Mutex<crate::draw::State>,
-    /// mac: the `MACBOX_AB` side (`crate::ab`) taken at creation and at
+    /// mac: the `PALMERA_AB` side (`crate::ab`) taken at creation and at
     /// each reset, which every host list it records into takes
     /// (`crate::host::HostList::ab`): a list is recorded on one side.
     #[cfg(windows)]
     ab: std::sync::atomic::AtomicBool,
-    /// mac: what the list recorded for Metal (`MACBOX_GPU=metal`, [`metal`]).
+    /// mac: what the list recorded for Metal (`PALMERA_GPU=metal`, [`metal`]).
     #[cfg(windows)]
     metal: std::sync::Mutex<Option<metal::Recording>>,
 }
@@ -198,7 +198,7 @@ pub(crate) fn take_cuts() -> (u64, u64) {
 }
 
 /// Title lists cut at a copy that changes what their earlier commands read
-/// (`MACBOX_COPY_ORDER=split`, [`copy_into`]).
+/// (`PALMERA_COPY_ORDER=split`, [`copy_into`]).
 #[cfg(windows)]
 static COPY_CUTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -243,7 +243,7 @@ static DISPATCH_HOISTS: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 fn hoist(this: This, kind: u32) {
     // SAFETY: the title passes one of our lists.
     let list = unsafe { &*this.cast::<List>() };
-    // mac: the list's `MACBOX_AB` side (`crate::ab`), from its reset.
+    // mac: the list's `PALMERA_AB` side (`crate::ab`), from its reset.
     let b = list.ab.load(std::sync::atomic::Ordering::Relaxed);
     if !crate::indirect::hoisting_at(b) {
         return;
@@ -302,7 +302,7 @@ fn end_hoist(this: This) {
 /// The host list a title copy into `len` bytes at `dst` is recorded into,
 /// noted there as one of its copies.
 ///
-/// With `MACBOX_COPY_ORDER=split`, when a command the title recorded
+/// With `PALMERA_COPY_ORDER=split`, when a command the title recorded
 /// earlier in the current host list reads some of those bytes
 /// (`HostList::read_before`), the title list goes on in a new host list,
 /// as at a wait after commands ([`wait`]), and that one is marked: the
@@ -398,7 +398,7 @@ fn next_segment<'a>(this: This) -> Option<&'a crate::host::HostList> {
     Some(unsafe { &*next })
 }
 
-/// mac: at a list's creation or reset, the `MACBOX_AB` side now
+/// mac: at a list's creation or reset, the `PALMERA_AB` side now
 /// (`crate::ab`): the list records on it until its next reset, and so does
 /// the host list it starts in (the later ones take it in [`next_segment`]).
 #[cfg(windows)]
@@ -581,7 +581,7 @@ fn new_list(
     });
     #[cfg(windows)]
     take_side(&list);
-    // mac: `MACBOX_MASK_COUNT=1` (`crate::mask_count`).
+    // mac: `PALMERA_MASK_COUNT=1` (`crate::mask_count`).
     if crate::mask_count::on() {
         crate::mask_count::reset(std::ptr::from_ref::<List>(&*list).cast(), pipeline);
     }
@@ -646,7 +646,7 @@ extern "system" fn reset(this: This, allocator: This, pipeline: This) -> HRESULT
     if allocator.is_null() {
         return E_INVALIDARG;
     }
-    // mac: `MACBOX_MASK_COUNT=1` (`crate::mask_count`).
+    // mac: `PALMERA_MASK_COUNT=1` (`crate::mask_count`).
     if crate::mask_count::on() {
         crate::mask_count::reset(this, pipeline);
     }
@@ -1383,7 +1383,7 @@ extern "system" fn driver_hint(_: This, _feature: u64, _value: u64) -> u64 {
 /// the counts are threads, not groups, where the pipeline has a form for
 /// that (`draw::State::dispatch_x`).
 extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
-    // mac: `MACBOX_SYNC_CENSUS`.
+    // mac: `PALMERA_SYNC_CENSUS`.
     crate::sync_census::note(crate::sync_census::Site::DispatchX, flags, 0, 0, 0);
     #[cfg(windows)]
     state::dispatch_x(this, x, y, z, flags);
@@ -1458,7 +1458,7 @@ static ALLOCATOR_FUNCTIONS: Table<24> = {
 
 extern "system" fn set_pipeline(this: This, pipeline: This) {
     crate::pipeline::bound(pipeline);
-    // mac: `MACBOX_MASK_COUNT=1` (`crate::mask_count`).
+    // mac: `PALMERA_MASK_COUNT=1` (`crate::mask_count`).
     if crate::mask_count::on() {
         crate::mask_count::pipeline(this, pipeline);
     }
@@ -1483,7 +1483,7 @@ extern "system" fn sync(this: This, _flags: u32, _control: u32, _address: u64, _
 }
 
 /// [`sync`] at the top and at the bottom of the pipe, apart so that
-/// `MACBOX_SYNC_CENSUS` can tell them apart.
+/// `PALMERA_SYNC_CENSUS` can tell them apart.
 extern "system" fn sync_top(this: This, flags: u32, control: u32, address: u64, size: u64) {
     crate::sync_census::note(crate::sync_census::Site::SyncTop, flags, control, address, size);
     sync(this, flags, control, address, size);
@@ -1673,7 +1673,7 @@ pub(crate) static UPLOADS: [std::sync::atomic::AtomicU64; 2] =
 extern "system" fn ignored_state(_: This) {}
 
 /// `DiscardResource(resource, region)`: ignored, as the host keeps the
-/// contents anyway. mac: logged with `MACBOX_DEPTH_TOUCH_LOG=1`
+/// contents anyway. mac: logged with `PALMERA_DEPTH_TOUCH_LOG=1`
 /// (`crate::depth_touch`); never more.
 #[inline(never)]
 extern "system" fn discard_resource(this: This, resource: This, region: *const u32) {
@@ -1683,7 +1683,7 @@ extern "system" fn discard_resource(this: This, resource: This, region: *const u
 }
 
 /// The pixel shader depth order: ignored. mac: its raw arguments logged with
-/// `MACBOX_DEPTH_TOUCH_LOG=1` (`crate::depth_touch`).
+/// `PALMERA_DEPTH_TOUCH_LOG=1` (`crate::depth_touch`).
 #[inline(never)]
 extern "system" fn depth_order(this: This, first: u64, second: u64) {
     if crate::depth_touch::on() {
@@ -1694,9 +1694,9 @@ extern "system" fn depth_order(this: This, first: u64, second: u64) {
 /// `OMSetSampleMaskX(mask)`, 0x470 in newer lists (the console SDK's
 /// name): a sample mask over a quad of pixels. shortcut: ignored (every
 /// sample written; see [`NEWER_METHODS`]). mac: its argument logged with
-/// `MACBOX_DEPTH_TOUCH_LOG=1` (`crate::depth_touch`), counted per list
-/// with the draws under it with `MACBOX_MASK_COUNT=1` (`crate::mask_count`),
-/// and masks that leave samples out counted with `MACBOX_SYNC_CENSUS=1`.
+/// `PALMERA_DEPTH_TOUCH_LOG=1` (`crate::depth_touch`), counted per list
+/// with the draws under it with `PALMERA_MASK_COUNT=1` (`crate::mask_count`),
+/// and masks that leave samples out counted with `PALMERA_SYNC_CENSUS=1`.
 #[inline(never)]
 extern "system" fn sample_mask_x(this: This, mask: u64) {
     if crate::mask_count::on() {
@@ -1978,7 +1978,7 @@ fn count_draw() {
     TITLE_DRAWS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
-/// mac: a draw recorded into `list`, for `MACBOX_MASK_COUNT=1`
+/// mac: a draw recorded into `list`, for `PALMERA_MASK_COUNT=1`
 /// (`crate::mask_count`).
 #[cfg(windows)]
 fn count_masked(list: This) {
@@ -2103,7 +2103,7 @@ pub(crate) fn take_counts() -> (u64, u64) {
     (DRAWS.swap(0, Relaxed), DISPATCHES.swap(0, Relaxed))
 }
 
-/// Cumulative draws recorded by the title (used under `MACBOX_GPU=metal`
+/// Cumulative draws recorded by the title (used under `PALMERA_GPU=metal`
 /// where D3D12's `draw::drawn` stays 0).
 #[cfg(windows)]
 pub(crate) fn title_draws() -> u64 {
@@ -2473,7 +2473,7 @@ mod tests {
         out
     }
 
-    /// The whole way with `MACBOX_COPY_ORDER=split`: a title list that
+    /// The whole way with `PALMERA_COPY_ORDER=split`: a title list that
     /// reads 32 bytes, copies over them and goes on is submitted to a
     /// queue; the part before the copy has run and been finished (its work
     /// for after is done, title memory still holding the old bytes) when
@@ -2537,7 +2537,7 @@ mod tests {
         assert_eq!(release(queue), 0);
     }
 
-    /// With `MACBOX_COPY_ORDER=split`, a title copy into bytes that a
+    /// With `PALMERA_COPY_ORDER=split`, a title copy into bytes that a
     /// command recorded earlier in the list reads moves the recording to a
     /// new host list, marked as starting after a copy and holding the copy;
     /// a copy before any read, a copy elsewhere, and a second copy into
@@ -2661,7 +2661,7 @@ mod tests {
         assert_eq!(release(allocator), 0);
     }
 
-    /// Hoisted clamps of indirect dispatches (`MACBOX_DISPATCH_CLAMPS`): the
+    /// Hoisted clamps of indirect dispatches (`PALMERA_DISPATCH_CLAMPS`): the
     /// first of a run cuts the title list as a draw's does. The title's
     /// dispatches do not end the run (what they write is read as arguments
     /// only after a barrier), though they end a run of draws; its next
@@ -2877,7 +2877,7 @@ void main(uint3 g : SV_GroupID) {
         assert_eq!(release(allocator), 0);
     }
 
-    /// The same records are cut with `MACBOX_BATCH_CLAMPS` as without, in
+    /// The same records are cut with `PALMERA_BATCH_CLAMPS` as without, in
     /// every order: five indirect executions of a title list (three draws
     /// whose clamps are hoisted where a run allows, two dispatches clamped
     /// in place, which end a run), which between them take more than a
@@ -2888,7 +2888,7 @@ void main(uint3 g : SV_GroupID) {
     /// GPU's clamps are compared with in `crate::indirect`).
     ///
     /// In half of the orders the dispatches' clamps are hoisted too
-    /// (`MACBOX_DISPATCH_CLAMPS`), every other one after a title barrier,
+    /// (`PALMERA_DISPATCH_CLAMPS`), every other one after a title barrier,
     /// which ends the run there.
     #[cfg(windows)]
     #[test]
@@ -2999,7 +2999,7 @@ void main(uint3 g : SV_GroupID) {
         assert_eq!(release(allocator), 0);
     }
 
-    /// With `MACBOX_COPY_ORDER=split`, the arguments of an indirect draw
+    /// With `PALMERA_COPY_ORDER=split`, the arguments of an indirect draw
     /// whose clamp is hoisted are read by the list before the one that
     /// draws; they are noted in the drawing list too, so a title copy into
     /// them recorded there cuts it as it does without hoisting. The cut

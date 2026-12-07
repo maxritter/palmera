@@ -1,6 +1,6 @@
 #!/bin/sh
 # Linker for x86_64-pc-windows-gnullvm on macOS. That target keeps Rust's
-# thread-locals in static TLS as the MSVC target does, which MacBox's loader
+# thread-locals in static TLS as the MSVC target does, which Palmera's loader
 # relies on. Homebrew has no llvm-mingw, so this drives Homebrew clang and lld
 # against the Homebrew mingw-w64 runtime, and MinGW's libgcc_eh stands in for
 # LLVM's libunwind (both export the same _Unwind_* functions).

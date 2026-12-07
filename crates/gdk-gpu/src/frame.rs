@@ -69,7 +69,7 @@ pub(crate) extern "system" fn set_interval(
         0 => SIXTIETH,
         us => Duration::from_micros(u64::from(us)),
     };
-    let interval = test_interval(requested, std::env::var("MACBOX_FRAME_HZ").ok().as_deref());
+    let interval = test_interval(requested, std::env::var("PALMERA_FRAME_HZ").ok().as_deref());
     if interval != requested {
         tracing::info!(?interval, ?requested, "frame interval override");
     } else {

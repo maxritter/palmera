@@ -1,8 +1,8 @@
-//! mac: flights (`MACBOX_FLIGHTS=1`; off by default, and nothing without
-//! `MACBOX_ASYNC_SUBMIT=1`): the title's next submission is prepared while
+//! mac: flights (`PALMERA_FLIGHTS=1`; off by default, and nothing without
+//! `PALMERA_ASYNC_SUBMIT=1`): the title's next submission is prepared while
 //! the one left to the host GPU still runs.
 //!
-//! After hyphennn's flights (fork commit 578d459, `MACBOX_LATE_WAIT`): a
+//! After hyphennn's flights (fork commit 578d459, `PALMERA_LATE_WAIT`): a
 //! submission is sent and not waited for, and the next is prepared while
 //! the GPU runs it; what it owes is settled only where something could see
 //! it. There several flights are in the air and settled together; here one
@@ -21,7 +21,7 @@
 //! - a step of the next one that could see or disturb what it owes
 //!   ([`Why`]): the eviction pass when it is due; unordered views made
 //!   again; the heap sync without the rounds ahead
-//!   (`MACBOX_ASYNC_HEAP_SYNC=1` writes heap slots while the GPU runs
+//!   (`PALMERA_ASYNC_HEAP_SYNC=1` writes heap slots while the GPU runs
 //!   already); the texture uploads while its own upload list is on the GPU
 //!   (one list and one staging pool, reset per submission); a title copy or
 //!   move; a step of ours, but one that writes only the list's own memory
@@ -41,7 +41,7 @@
 //! read, as the rounds ahead do. A view heap made meanwhile (`Host::quiet`,
 //! macOS port) waits for the GPU first.
 //!
-//! `MACBOX_FLIGHTS_WITH=alias`
+//! `PALMERA_FLIGHTS_WITH=alias`
 //! keeps title buffers zero-copy (`crate::alias`), where the shaders of the
 //! submission left write title memory itself while the next is prepared.
 //! The next one's texture uploads then use the upload list and staging the
@@ -54,7 +54,7 @@
 //! (`Host::finish`), not when it is prepared, where the finish of the one
 //! left would take it.
 //!
-//! With `uploads` too (`MACBOX_FLIGHTS_WITH=alias,uploads`, E2b), the
+//! With `uploads` too (`PALMERA_FLIGHTS_WITH=alias,uploads`, E2b), the
 //! texture uploads never finish it: a texture whose memory it may write or
 //! land in (in pages: its declared and landing ranges and bottom-of-pipe
 //! writes, the ranges its heaps' unordered views reach, those pages' other
@@ -63,7 +63,7 @@
 //! whatever reason, at the latest just before the next goes to the GPU
 //! (`crate::bindless::Uploads::land_late`); the others are read beside it.
 //!
-//! With `uploads2` instead (`MACBOX_FLIGHTS_WITH=alias,uploads2`, E2c) the
+//! With `uploads2` instead (`PALMERA_FLIGHTS_WITH=alias,uploads2`, E2c) the
 //! uploads do not finish it either, at a cost proportional to what changed:
 //! nothing is asked of what it may write. A texture changed since its last
 //! upload is read beside it, unless a page of it is in an aliased region
@@ -78,7 +78,7 @@
 
 use super::*;
 
-/// mac: `MACBOX_FLIGHTS_FOOTPRINT=fast|verify`: the footprint of the
+/// mac: `PALMERA_FLIGHTS_FOOTPRINT=fast|verify`: the footprint of the
 /// submission left from what the heaps' censuses keep, and the clocks of
 /// its parts.
 pub(crate) mod footprint;
@@ -93,7 +93,7 @@ pub(crate) mod two;
 pub(in crate::host) static FORCED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Whether the title's next submission is prepared while the one left to
-/// the host GPU still runs (`MACBOX_FLIGHTS=1`, with `MACBOX_ASYNC_SUBMIT=1`).
+/// the host GPU still runs (`PALMERA_FLIGHTS=1`, with `PALMERA_ASYNC_SUBMIT=1`).
 pub(crate) fn on() -> bool {
     #[cfg(test)]
     if FORCED.load(Relaxed) && super::tests::ours() {
@@ -102,10 +102,10 @@ pub(crate) fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     super::on()
         && *ON.get_or_init(|| {
-            let on = crate::switch::on("MACBOX_FLIGHTS");
+            let on = crate::switch::on("PALMERA_FLIGHTS");
             if on {
                 tracing::info!(
-                    "MACBOX_FLIGHTS: the title's next submission is prepared while the one left to the host GPU \
+                    "PALMERA_FLIGHTS: the title's next submission is prepared while the one left to the host GPU \
                      runs, and that one is finished at the first step that could see what it owes, at the latest \
                      before the next goes to the GPU; held waits its pending writes meet count as met, and Signals \
                      go behind it"
@@ -131,7 +131,7 @@ pub(in crate::host) static FORCED_UPLOADS: std::sync::atomic::AtomicBool = std::
 #[cfg(test)]
 pub(in crate::host) static FORCED_UPLOADS2: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The names of `MACBOX_FLIGHTS_WITH` this build has (bits of
+/// The names of `PALMERA_FLIGHTS_WITH` this build has (bits of
 /// `crate::flights::WITH`): `alias`, `writes`, `uploads`, `uploads2`.
 const BUILT: u32 = 0b1100_0011;
 
@@ -141,34 +141,34 @@ const UPLOADS_BIT: u32 = 1 << 6;
 /// `uploads2`' bit in `crate::flights::WITH`.
 const UPLOADS2_BIT: u32 = 1 << 7;
 
-/// mac: `MACBOX_FLIGHTS_WITH=<list>`,
+/// mac: `PALMERA_FLIGHTS_WITH=<list>`,
 /// read once: the overlap line's increments taken, as bits of
 /// `crate::flights::WITH`. Nothing without the switch on; each name needs
 /// the ones before it; one line for what is taken and one for each refusal.
-/// `MACBOX_AB` cannot flip it (they carry state across submissions).
+/// `PALMERA_AB` cannot flip it (they carry state across submissions).
 fn with() -> u32 {
     static WITH: OnceLock<u32> = OnceLock::new();
     *WITH.get_or_init(|| {
-        let value = std::env::var("MACBOX_FLIGHTS_WITH").unwrap_or_default();
+        let value = std::env::var("PALMERA_FLIGHTS_WITH").unwrap_or_default();
         if value.trim().is_empty() {
             return 0;
         }
         if !on() {
-            tracing::warn!("MACBOX_FLIGHTS_WITH={value} does nothing without MACBOX_FLIGHTS=1 and MACBOX_ASYNC_SUBMIT=1");
+            tracing::warn!("PALMERA_FLIGHTS_WITH={value} does nothing without PALMERA_FLIGHTS=1 and PALMERA_ASYNC_SUBMIT=1");
             return 0;
         }
         let (taken, refused) = crate::flights::with_names(&value, BUILT, |i| {
             (i == 0 && crate::heap_worker::on()).then_some(
-                "the background heap worker (MACBOX_HEAP_WORKER=1) reads texture memory at any time, where the \
+                "the background heap worker (PALMERA_HEAP_WORKER=1) reads texture memory at any time, where the \
                  check before the uploads cannot see it",
             )
         });
         for why in refused {
-            tracing::warn!("MACBOX_FLIGHTS_WITH refused {why}");
+            tracing::warn!("PALMERA_FLIGHTS_WITH refused {why}");
         }
         if taken & 1 != 0 {
             tracing::info!(
-                "MACBOX_FLIGHTS_WITH=alias: title buffers stay aliased with flights (MACBOX_ALIAS_BUFFERS); the \
+                "PALMERA_FLIGHTS_WITH=alias: title buffers stay aliased with flights (PALMERA_ALIAS_BUFFERS); the \
                  texture uploads of a submission prepared while the one before runs take an upload list and staging \
                  of their own (two, in turn), and finish that one first where a texture's memory, or the memory a \
                  fill or a step of ours reads, is in what it may write or (if it writes anything) is shown at \
@@ -177,14 +177,14 @@ fn with() -> u32 {
         }
         if taken & 2 != 0 {
             tracing::info!(
-                "MACBOX_FLIGHTS_WITH=writes: a declaration of what shaders write in an aliased copy does not finish \
+                "PALMERA_FLIGHTS_WITH=writes: a declaration of what shaders write in an aliased copy does not finish \
                  the submission left (no snapshot to keep, nothing to flush); its range is noted for its copy-back \
                  when its own submission is finished"
             );
         }
         if taken & UPLOADS_BIT != 0 {
             tracing::info!(
-                "MACBOX_FLIGHTS_WITH=uploads: the texture uploads of a submission prepared beside the one before do \
+                "PALMERA_FLIGHTS_WITH=uploads: the texture uploads of a submission prepared beside the one before do \
                  not finish that one; a texture whose memory it may write or land in (by page: what it declared and \
                  lands in, what its heaps' unordered views reach, those pages' other addresses; all with \
                  title-memory programs) is brought up into the same upload list as soon as it is finished, at the \
@@ -193,7 +193,7 @@ fn with() -> u32 {
         }
         if taken & UPLOADS2_BIT != 0 {
             tracing::info!(
-                "MACBOX_FLIGHTS_WITH=uploads2: the texture uploads of a submission prepared beside the one before do \
+                "PALMERA_FLIGHTS_WITH=uploads2: the texture uploads of a submission prepared beside the one before do \
                  not finish that one, at a cost proportional to what changed: a texture changed since its last \
                  upload is read beside it, unless it is in an aliased region or not tracked (read once after its \
                  finish); after its finish the check's other textures whose trackers its landing told are brought \
@@ -206,7 +206,7 @@ fn with() -> u32 {
 }
 
 /// mac: whether the texture uploads beside the submission left never
-/// finish it (`MACBOX_FLIGHTS_WITH=alias,uploads`, E2b of
+/// finish it (`PALMERA_FLIGHTS_WITH=alias,uploads`, E2b of
 /// `internal notes`, or `alias,uploads2`, E2c).
 pub(crate) fn with_uploads() -> bool {
     #[cfg(test)]
@@ -216,7 +216,7 @@ pub(crate) fn with_uploads() -> bool {
     on() && with() & (UPLOADS_BIT | UPLOADS2_BIT) != 0
 }
 
-/// mac: whether that is E2c's rule (`MACBOX_FLIGHTS_WITH=alias,uploads2`):
+/// mac: whether that is E2c's rule (`PALMERA_FLIGHTS_WITH=alias,uploads2`):
 /// textures read beside it only where they changed and the GPU cannot be
 /// writing them, the others brought up after its finish where its landing
 /// told their trackers; clean copies' asks set aside
@@ -235,7 +235,7 @@ fn with_reach() -> bool {
     with_uploads() && !with_uploads2()
 }
 
-/// Whether flights take zero-copy title buffers (`MACBOX_FLIGHTS_WITH=alias`).
+/// Whether flights take zero-copy title buffers (`PALMERA_FLIGHTS_WITH=alias`).
 pub(crate) fn with_alias() -> bool {
     #[cfg(test)]
     if FORCED_ALIAS.load(Relaxed) {
@@ -246,7 +246,7 @@ pub(crate) fn with_alias() -> bool {
 
 /// mac: whether a declaration of what shaders write in an aliased copy is
 /// made beside the submission left and noted at its own finish
-/// (`MACBOX_FLIGHTS_WITH=alias,writes`, E3 of
+/// (`PALMERA_FLIGHTS_WITH=alias,writes`, E3 of
 /// `internal notes`).
 pub(crate) fn with_writes() -> bool {
     #[cfg(test)]
@@ -310,15 +310,15 @@ static REFUSED: AtomicU64 = AtomicU64::new(0);
 static SPLIT: [AtomicU64; 2] = [const { AtomicU64::new(0) }; 2];
 static LANDING: AtomicU64 = AtomicU64::new(0);
 static ON_ALIASED: [AtomicU64; 4] = [const { AtomicU64::new(0) }; 4];
-/// With `MACBOX_FLIGHTS_WITH=alias`: texture uploads made while it ran;
+/// With `PALMERA_FLIGHTS_WITH=alias`: texture uploads made while it ran;
 /// of them, those that finished it first as a texture's memory is in what it
 /// may write, and as one is shown at another address too.
 static UPLOADS: [AtomicU64; 3] = [const { AtomicU64::new(0) }; 3];
-/// With `MACBOX_FLIGHTS_WITH=writes`: declarations in aliased copies made
+/// With `PALMERA_FLIGHTS_WITH=writes`: declarations in aliased copies made
 /// while it ran, which no longer finish it.
 static WRITES: AtomicU64 = AtomicU64::new(0);
 
-/// With `MACBOX_FLIGHTS_WITH=alias,uploads` (E2b), since the last frame
+/// With `PALMERA_FLIGHTS_WITH=alias,uploads` (E2b), since the last frame
 /// line, of the upload checks beside it (indices below): textures looked at
 /// and of them changed since their last upload (their trackers say so);
 /// checks that kept textures for after its finish, and textures kept by
@@ -466,12 +466,12 @@ pub(in crate::host) struct Footprint {
     landing: crate::flights::Landing,
     /// Copies its heaps view for unordered access (their shaders may write
     /// them with no list declaring it). mac: as the walk names them, or as
-    /// the censuses keep them (`MACBOX_FLIGHTS_FOOTPRINT=fast`).
+    /// the censuses keep them (`PALMERA_FLIGHTS_FOOTPRINT=fast`).
     written: footprint::Written,
     /// Title memory whose copies hold shader writes kept from it
     /// (`crate::memory::kept`): a refresh there drops them.
     kept: crate::flights::Spans,
-    /// mac: with `MACBOX_FLIGHTS_WITH=alias,uploads` (E2b): what the
+    /// mac: with `PALMERA_FLIGHTS_WITH=alias,uploads` (E2b): what the
     /// texture uploads beside it may not read before it is finished, and
     /// the count of links between addresses (`crate::watch::links_made`)
     /// its other addresses were found at.
@@ -576,7 +576,7 @@ impl Footprint {
 
     /// Whether a read of title memory `[at, at + len)` while it runs could
     /// meet what it writes or lands: 1 if the memory is in what it may write
-    /// ([`Footprint::reaches`]); with `MACBOX_FLIGHTS_WITH=alias`, 2 if it
+    /// ([`Footprint::reaches`]); with `PALMERA_FLIGHTS_WITH=alias`, 2 if it
     /// writes anything at all and a page of the memory is shown at another
     /// address too (`crate::watch::aliased`), where its writes are not
     /// named by the addresses here.
@@ -618,7 +618,7 @@ impl Shared {
             let started = Instant::now();
             let left = LEFT.lock().unwrap_or_else(|e| e.into_inner());
             footprint::left_locked(started.elapsed());
-            // mac: walked, or with `MACBOX_FLIGHTS_FOOTPRINT=fast` from
+            // mac: walked, or with `PALMERA_FLIGHTS_FOOTPRINT=fast` from
             // what the censuses keep (`=verify`: both, the walk's taken).
             let footprint = left.as_ref().map_or_else(
                 || Footprint { landing: crate::flights::Landing { every: true, ..Default::default() }, ..Footprint::empty() },
@@ -732,7 +732,7 @@ impl Host {
     /// [`Host::submissions`] for the title's lists `next` with the switch
     /// on: the submission left (if any) is not finished but returned
     /// running, to be finished by the next calls here, unless `next` is the
-    /// second part of a split piece (`MACBOX_COPY_ORDER=split`: it starts
+    /// second part of a split piece (`PALMERA_COPY_ORDER=split`: it starts
     /// with a title copy) or the GPU was stood for it already.
     pub(in crate::host) fn submissions_beside(
         &self,
@@ -821,7 +821,7 @@ impl Host {
             Step::Copy(..) | Step::Move(..) => Some(Why::Copy),
             Step::Host(_) => Some(Why::Host),
             &Step::Own(_, at, len) => (len > 0 && b.footprint().meets(at, len).is_some()).then_some(Why::Host),
-            // mac: `MACBOX_FLIGHTS_WITH=writes`: in an aliased copy nothing
+            // mac: `PALMERA_FLIGHTS_WITH=writes`: in an aliased copy nothing
             // of the one left is touched (`Host::finish` notes the range).
             Step::GpuWrite(copy, ..) if copy.is_aliased() && with_writes() => {
                 WRITES.fetch_add(1, Relaxed);
@@ -888,7 +888,7 @@ impl Host {
     /// Whether the texture uploads would reset what the submission left
     /// runs: its upload list, and the staging pool its uploads read from
     /// (`crate::bindless::uploads_after`, `crate::texture::recycle_in`).
-    /// mac: never with `MACBOX_FLIGHTS_WITH=alias`, where the next
+    /// mac: never with `PALMERA_FLIGHTS_WITH=alias`, where the next
     /// submission's uploads take the other list and staging
     /// (`crate::texture::upload_slot`).
     pub(in crate::host) fn beside_uploads(&self, beside: &Option<Beside>) -> bool {
@@ -901,7 +901,7 @@ impl Host {
                 .is_none_or(|l| l.uploads)
     }
 
-    /// mac: with `MACBOX_FLIGHTS_WITH=alias`, before the texture uploads
+    /// mac: with `PALMERA_FLIGHTS_WITH=alias`, before the texture uploads
     /// read title memory (`work`: what they bring up, whether it changed or
     /// not): the submission left is finished first if one of the textures'
     /// memory could meet what it writes or lands ([`Footprint::meets`]).
@@ -949,7 +949,7 @@ impl Host {
     }
 }
 
-/// mac: E2b (`MACBOX_FLIGHTS_WITH=alias,uploads`): of `work`, the textures
+/// mac: E2b (`PALMERA_FLIGHTS_WITH=alias,uploads`): of `work`, the textures
 /// to bring up only once the submission left is finished: those whose title
 /// memory (what a refresh of it may read) shares a page with what it may
 /// write or land in, or with another address of such a page
@@ -1068,7 +1068,7 @@ fn footprints_line(frames: f64) -> String {
     format!("; footprints worked out {footprints:.1}/frame in {footprint_ms:.2} ms{}", footprint::line(frames))
 }
 
-/// The flights line's part for `MACBOX_FLIGHTS_WITH=alias` (empty without).
+/// The flights line's part for `PALMERA_FLIGHTS_WITH=alias` (empty without).
 fn uploads_line(frames: f64) -> String {
     if !with_alias() {
         return String::new();
@@ -1076,7 +1076,7 @@ fn uploads_line(frames: f64) -> String {
     let [made, reached, twice] = UPLOADS.each_ref().map(|n| n.swap(0, Relaxed) as f64 / frames);
     let writes = WRITES.swap(0, Relaxed) as f64 / frames;
     format!(
-        "; MACBOX_FLIGHTS_WITH=alias: {made:.1}/frame texture uploads made while it ran, {reached:.1} of them \
+        "; PALMERA_FLIGHTS_WITH=alias: {made:.1}/frame texture uploads made while it ran, {reached:.1} of them \
          finished it first as a texture's memory is in what it may write, {twice:.1} as a texture's memory is shown \
          at another address too{}{}",
         if with_writes() {
@@ -1102,7 +1102,7 @@ fn clocks(frames: f64) -> (f64, f64, f64) {
     (check, n, us / 1000.0)
 }
 
-/// The flights line's part for `MACBOX_FLIGHTS_WITH=alias,uploads2` (E2c).
+/// The flights line's part for `PALMERA_FLIGHTS_WITH=alias,uploads2` (E2c).
 fn uploads2_line(frames: f64) -> String {
     let c: [u64; 19] = std::array::from_fn(|i| U2[i].swap(0, Relaxed));
     let by: [f64; WHYS] = std::array::from_fn(|i| LATE_BY[i].swap(0, Relaxed) as f64 / frames);
@@ -1159,7 +1159,7 @@ pub(super) fn uploads2_counts() -> [u64; 8] {
     [c(U2_CHANGED), c(U2_KEPT), c(U2_KEPT + 1), c(U2_NOW), c(U2_TOLD), c(U2_TOLD + 1), c(U2_STASHED), c(U2_MADE)]
 }
 
-/// The flights line's part for `MACBOX_FLIGHTS_WITH=alias,uploads` (E2b).
+/// The flights line's part for `PALMERA_FLIGHTS_WITH=alias,uploads` (E2b).
 fn kept_line(frames: f64) -> String {
     let c: [u64; 12] = std::array::from_fn(|i| CHECKS[i].swap(0, Relaxed));
     let late: [u64; 4] = std::array::from_fn(|i| LATE[i].swap(0, Relaxed));

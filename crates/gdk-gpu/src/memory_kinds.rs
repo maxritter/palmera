@@ -1,4 +1,4 @@
-//! mac: `MACBOX_MEMORY_KINDS=1` (off by default): the kinds of memory
+//! mac: `PALMERA_MEMORY_KINDS=1` (off by default): the kinds of memory
 //! the title asked `XMemVirtualAlloc` for (its protection, with the
 //! console's write-combining, uncached and GPU bits that the host call
 //! drops, and its XMem flags), and per kind the work our copies of it
@@ -20,10 +20,10 @@ use std::sync::{OnceLock, RwLock};
 pub fn on() -> bool {
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = crate::switch::on("MACBOX_MEMORY_KINDS");
+        let on = crate::switch::on("PALMERA_MEMORY_KINDS");
         if on {
             tracing::info!(
-                "MACBOX_MEMORY_KINDS=1: write faults, guarding, refreshes and copy-back are counted by the kind of memory the title asked for (memory kinds lines)"
+                "PALMERA_MEMORY_KINDS=1: write faults, guarding, refreshes and copy-back are counted by the kind of memory the title asked for (memory kinds lines)"
             );
         }
         on

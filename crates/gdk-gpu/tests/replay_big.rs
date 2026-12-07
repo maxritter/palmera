@@ -7,7 +7,7 @@
 //! `BIG_TEXTURES` (4000, 1.4 MB each), `BIG_SHARED_MB` (4096, in buffers of
 //! 16 MB), `BIG_CARD` (300 buffers of 1 MB in the GPU's own memory),
 //! `BIG_VIEWS` (2359296) and `BIG_FOLDER` (a temporary one; a capture kept
-//! there can be run again with `macbox replay`) change it.
+//! there can be run again with `palmera replay`) change it.
 #![cfg(windows)]
 
 use std::mem::ManuallyDrop;

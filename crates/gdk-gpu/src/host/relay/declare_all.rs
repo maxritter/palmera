@@ -1,5 +1,5 @@
-//! mac (, prep79aa): `MACBOX_LANDER=2` with
-//! `MACBOX_RELAY_DECLARE_ALL=1` (off by default): a marked write declared
+//! mac (, prep79aa): `PALMERA_LANDER=2` with
+//! `PALMERA_RELAY_DECLARE_ALL=1` (off by default): a marked write declared
 //! on a host copy that is not aliased, which a flight in the air may write
 //! but holds no declaration on (it has the copy only through the heaps'
 //! unordered views, its programs' reach or its marks), goes ahead of that
@@ -20,7 +20,7 @@
 //!
 //! Two declarers on one copy (a flight in the air holds a pending range on
 //! it), unmarked declarations (a snapshot), copy-back spans and pages left
-//! open (`MACBOX_NMT_PAGES`) still wait, counted apart.
+//! open (`PALMERA_NMT_PAGES`) still wait, counted apart.
 
 use std::collections::HashMap;
 use std::sync::atomic::Ordering::{Acquire, Relaxed, Release};
@@ -33,7 +33,7 @@ use crate::shadow::Shadow;
 #[cfg(test)]
 pub(crate) static FORCED: AtomicU64 = AtomicU64::new(0);
 
-/// `MACBOX_RELAY_DECLARE_ALL=1` with `MACBOX_LANDER=2`.
+/// `PALMERA_RELAY_DECLARE_ALL=1` with `PALMERA_LANDER=2`.
 fn switch() -> bool {
     #[cfg(test)]
     match FORCED.load(Relaxed) {
@@ -43,10 +43,10 @@ fn switch() -> bool {
     }
     static ON: OnceLock<bool> = OnceLock::new();
     *ON.get_or_init(|| {
-        let on = std::env::var("MACBOX_RELAY_DECLARE_ALL").is_ok_and(|v| v.trim() == "1");
+        let on = std::env::var("PALMERA_RELAY_DECLARE_ALL").is_ok_and(|v| v.trim() == "1");
         if on && super::on() {
             tracing::info!(
-                "MACBOX_RELAY_DECLARE_ALL=1: a marked write declared on a copy that is not aliased goes ahead of the \
+                "PALMERA_RELAY_DECLARE_ALL=1: a marked write declared on a copy that is not aliased goes ahead of the \
                  flights in the air that may write it but declared nothing on it; their landings leave its armed pages alone"
             );
         }
@@ -142,7 +142,7 @@ pub(crate) fn released(key: usize) {
         COUNTS[BROKEN].fetch_add(1, Relaxed);
         if ALL[2].fetch_add(1, Relaxed) == 0 {
             tracing::warn!(
-                "MACBOX_RELAY_DECLARE_ALL: an earlier flight copied back a declared range of a copy armed ahead for a later one"
+                "PALMERA_RELAY_DECLARE_ALL: an earlier flight copied back a declared range of a copy armed ahead for a later one"
             );
         }
     }
@@ -187,7 +187,7 @@ pub(crate) fn line_part(frames: f64) -> String {
     let f = frames.max(1.0);
     let c: Vec<f64> = COUNTS.iter().map(|a| a.swap(0, Relaxed) as f64 / f).collect();
     format!(
-        "; declarations on copies not aliased (MACBOX_RELAY_DECLARE_ALL): {:.2} could go ahead, {:.2} gone ahead, \
+        "; declarations on copies not aliased (PALMERA_RELAY_DECLARE_ALL): {:.2} could go ahead, {:.2} gone ahead, \
          {:.2} waited ({:.2} switch off; {:.2} a flight in the air declared on the copy; {:.2} a snapshot; {:.2} \
          spans, open pages or untracked); earlier landings under a later arming: {:.1} pages looked at, {:.2} kept \
          for the later one (the title wrote them; the plain order keeps the title's bytes); declared ranges an \
