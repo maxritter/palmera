@@ -695,13 +695,10 @@ fn select_evictable_spans(
 /// keeping `MTLResidencySet` bounded during long streaming / driving sessions
 /// without ever invalidating active descriptor slots.
 fn evict_cold_spans(frame: u64) {
-    let ws = super::working_set();
-    let (owned_bytes_limit, owned_count_limit, base_age): (u64, usize, u64) = if ws > 0 && ws <= (16 << 30) {
-        (4 << 20, 12, 15)
-    } else if ws > 0 && ws < (32 << 30) {
-        (8 << 20, 16, 20)
-    } else {
-        (16 << 20, 24, 30)
+    let (owned_bytes_limit, owned_count_limit, base_age): (u64, usize, u64) = match super::texture::mem_tier() {
+        super::texture::MemTier::Low => (2 << 20, 8, 12),
+        super::texture::MemTier::Mid => (6 << 20, 14, 18),
+        super::texture::MemTier::High => (12 << 20, 20, 25),
     };
     const MAX_EVICT: usize = 32;
     let candidates = {
@@ -870,7 +867,8 @@ thread_local! {
 }
 
 /// Scoped guard activating the thread-local wrap translation cache (1-entry MRU
-/// + 64-entry 2-way set-associative, generation-stamped).
+/// and 64-entry 2-way set-associative, generation-stamped).
+///
 /// Caller MUST hold `BUILDING.read` for the entire lifetime of this guard
 /// (drop this guard before dropping `BUILDING.read`).
 pub(crate) struct WrapCacheGuard;
@@ -938,10 +936,8 @@ pub(crate) fn translate_checked(va: u64, len: u64) -> Option<(Place, bool)> {
             return Some(p);
         }
         if let Some(p) = c.sets[set_idx][1].lookup(stamp, va, end_need) {
-            let e = c.sets[set_idx][1];
-            c.sets[set_idx][1] = c.sets[set_idx][0];
-            c.sets[set_idx][0] = e;
-            c.mru = e;
+            c.sets[set_idx].swap(0, 1);
+            c.mru = c.sets[set_idx][0];
             return Some(p);
         }
         None
@@ -1082,22 +1078,18 @@ fn span(map: &BTreeMap<usize, Wrap>, va: usize, len: usize) -> Option<Place> {
     let mut next_base = w.base_offset + w.len;
     let mut run_end = first + w.len;
     while run_end < end {
-        match map.get(&run_end) {
-            Some(next) => {
-                if !next.touched.load(Ordering::Relaxed) {
-                    next.touched.store(true, Ordering::Release);
-                }
-                if next.owned {
-                    all_slices = false;
-                }
-                if next.handle != first_handle || next.base_offset != next_base {
-                    same_section = false;
-                }
-                next_base = next.base_offset + next.len;
-                run_end += next.len;
-            }
-            None => return None,
+        let next = map.get(&run_end)?;
+        if !next.touched.load(Ordering::Relaxed) {
+            next.touched.store(true, Ordering::Release);
         }
+        if next.owned {
+            all_slices = false;
+        }
+        if next.handle != first_handle || next.base_offset != next_base {
+            same_section = false;
+        }
+        next_base = next.base_offset + next.len;
+        run_end += next.len;
     }
     let mut run_start = first;
     let orig_start = first;
@@ -1489,7 +1481,7 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize) -> Option<super::Wrapp
     let mut non_watch_changed: Vec<(usize, usize, u32)> = Vec::new();
     let mut here = at;
     while here < end {
-        let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+        let mut info = MEMORY_BASIC_INFORMATION::default();
         // SAFETY: a query of our own address space.
         if unsafe { VirtualQuery(here as *const _, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) } == 0 {
             break;
@@ -1791,17 +1783,25 @@ fn drain_deferred_ids() {
 const REAP_CHUNK: usize = 16;
 const REAP_BUDGET_NORMAL: std::time::Duration = std::time::Duration::from_micros(1_500);
 const REAP_BUDGET_PRESSURE: std::time::Duration = std::time::Duration::from_micros(4_000);
+/// Frames during boot / initial 3D loading where background texture and span
+/// eviction stay idle unless texture memory exceeds its hard ceiling, keeping
+/// `macbox metal submit` completely clear of loading-screen streaming bursts.
+pub(crate) const BOOT_EVICT_GRACE_FRAMES: u64 = 1500;
 
-fn evict_period_for(ws: u64, pressure: bool) -> u64 {
+fn evict_period_for(tier: super::texture::MemTier, pressure: bool) -> u64 {
     if pressure {
-        5
-    } else if ws > 0 && ws <= (16 << 30) {
-        10
-    } else if ws >= (32 << 30) {
-        30
-    } else {
-        15
+        return 5;
     }
+    match tier {
+        super::texture::MemTier::Low => 6,
+        super::texture::MemTier::Mid => 10,
+        super::texture::MemTier::High => 15,
+    }
+}
+
+#[inline]
+fn should_run_bg_eviction(frame: u64, over_hard: bool) -> bool {
+    frame >= BOOT_EVICT_GRACE_FRAMES || over_hard
 }
 
 fn reap_budget(pressure: bool, grave_len: usize) -> std::time::Duration {
@@ -1820,11 +1820,11 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
     let reap_start = std::time::Instant::now();
     let pressure = super::texture::under_memory_pressure();
     if frame > 0 {
-        let ws = super::working_set();
-        let evict_period = evict_period_for(ws, pressure);
-        if frame.is_multiple_of(evict_period) {
+        let tier = super::texture::mem_tier();
+        let evict_period = evict_period_for(tier, pressure);
+        if frame.is_multiple_of(evict_period) && should_run_bg_eviction(frame, super::texture::over_hard_budget()) {
             super::texture::evict_unused(frame);
-        } else if frame % evict_period == evict_period / 2 {
+        } else if frame >= BOOT_EVICT_GRACE_FRAMES && frame % evict_period == evict_period / 2 {
             evict_cold_spans(frame);
         }
         if pressure {
@@ -1965,6 +1965,9 @@ struct Removed {
     wraps: Vec<Wrap>,
     ids: Vec<u32>,
     views: Vec<Handle>,
+    /// Unmapped `[start, end)` intervals removed from `WRAPS`, forwarded to
+    /// `texture::note_wraps_removed` outside `BUILDING`/`WRAPS` locks.
+    unmapped_ranges: Vec<(usize, usize)>,
 }
 
 impl Removed {
@@ -1974,6 +1977,9 @@ impl Removed {
 }
 
 fn finish_removed(removed: Removed) {
+    if !removed.unmapped_ranges.is_empty() {
+        super::texture::note_wraps_removed(&removed.unmapped_ranges);
+    }
     // Wait for every command buffer submitted before removal only when a
     // removed wrap/span was ever exposed to GPU work (`translate` or page table).
     // Wraps that were never referenced by the GPU (e.g. CPU-detiled textures
@@ -2039,6 +2045,9 @@ fn coalesce_ranges(ranges: &[(usize, usize)]) -> Vec<(usize, usize)> {
 fn finish_deferred_removed(removed: Removed) -> Option<u64> {
     if removed.is_empty() {
         return None;
+    }
+    if !removed.unmapped_ranges.is_empty() {
+        super::texture::note_wraps_removed(&removed.unmapped_ranges);
     }
     let wait_token = if removed.needs_wait {
         // Lock-free FIFO token: never stalls the streaming thread on `flush_submits`.
@@ -2174,6 +2183,7 @@ fn remove_intervals_in(map: &mut BTreeMap<usize, Wrap>, intervals: &[(usize, usi
             }
             removed.views.extend(views);
             let w_len = w.len;
+            removed.unmapped_ranges.push((start, start.saturating_add(w_len)));
             if w.owned {
                 removed.wraps.push(w);
             }
@@ -2215,6 +2225,18 @@ pub(crate) fn counts() -> (u64, usize, u64, u64, u64) {
 pub(crate) fn with_wraps_read<R>(f: impl FnOnce(&BTreeMap<usize, Wrap>) -> R) -> R {
     let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
     f(&map)
+}
+
+/// Non-blocking [`with_wraps_read`]: returns `None` immediately when a writer
+/// holds or is queued on `WRAPS` so background eviction on `macbox metal submit`
+/// never blocks behind concurrent `XMemMap`/`XMemUnmap` streaming traffic.
+pub(crate) fn try_with_wraps_read<R>(f: impl FnOnce(&BTreeMap<usize, Wrap>) -> R) -> Option<R> {
+    let map = match WRAPS.try_read() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    Some(f(&map))
 }
 
 /// Returns true if no wrap in `map` overlaps `[lo, hi)`.
@@ -2703,10 +2725,15 @@ mod tests {
 
     #[test]
     fn reap_pacing_and_non_blocking_cold_span_eviction() {
-        assert_eq!(evict_period_for(12 << 30, false), 10);
-        assert_eq!(evict_period_for(24 << 30, false), 15);
-        assert_eq!(evict_period_for(48 << 30, false), 30);
-        assert_eq!(evict_period_for(48 << 30, true), 5);
+        use super::super::texture::MemTier;
+        assert_eq!(evict_period_for(MemTier::Low, false), 6);
+        assert_eq!(evict_period_for(MemTier::Mid, false), 10);
+        assert_eq!(evict_period_for(MemTier::High, false), 15);
+        assert_eq!(evict_period_for(MemTier::High, true), 5);
+        assert!(!should_run_bg_eviction(0, false));
+        assert!(!should_run_bg_eviction(BOOT_EVICT_GRACE_FRAMES - 1, false));
+        assert!(should_run_bg_eviction(BOOT_EVICT_GRACE_FRAMES - 1, true));
+        assert!(should_run_bg_eviction(BOOT_EVICT_GRACE_FRAMES, false));
         assert_eq!(reap_budget(false, 100), REAP_BUDGET_NORMAL);
         assert_eq!(reap_budget(false, 9000), REAP_BUDGET_PRESSURE);
         assert_eq!(reap_budget(true, 10), REAP_BUDGET_PRESSURE);

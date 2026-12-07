@@ -741,3 +741,53 @@ fn wave4_finite_legacy_mul_and_mad_identities_and_savings() {
         );
     }
 }
+
+/// `v_mul_f32_e64 v0, v1, v2 mul:2` (VOP3 opcode 0x108, omod=1).
+const V_MUL_OMOD2: [u32; 2] = [0xD508_0000, 0x0800_0000 | 0x101 | 0x102 << 9];
+/// `v_cvt_f32_f16 v2, v1` (VOP1 opcode 0x0A).
+const V_CVT_F32_F16_V2_V1: u32 = 0x7E04_1501;
+
+#[test]
+fn wave5_daz_precision_cvt_u32_f16_flushed_and_omod_savings() {
+    use super::bitcode::{Module, Term};
+    let mut m = Module::default();
+    let i32t = m.int(32);
+    let b0 = m.new_block();
+    let b1 = m.new_block();
+    let k0 = m.i32(0);
+    let k1 = m.i32(1.0f32.to_bits());
+    let k_denorm = m.i32(0x0000_0001);
+    let k_neg_denorm = m.i32(0x807F_FFFF);
+    assert!(!m.maybe_denormal_constant(k0));
+    assert!(!m.maybe_denormal_constant(k1));
+    assert!(m.maybe_denormal_constant(k_denorm));
+    assert!(m.maybe_denormal_constant(k_neg_denorm));
+    let phi = m.phi(b1, i32t);
+    m.daz_safe_phis.insert(phi);
+    assert!(!m.maybe_denormal_constant(phi));
+    m.terminate(b0, Term::Br(b1));
+    m.terminate(b1, Term::Ret);
+
+    let both = Mac {
+        fast_math: true,
+        fast_flush: true,
+        ..Mac::default()
+    };
+    for (what, body) in [
+        ("v_cvt_f32_u32 -> native uitofp", vec![0x7E00_0C01]),
+        ("v_mul_f32 mul:2 -> DAZ zero check", V_MUL_OMOD2.to_vec()),
+        (
+            "v_cvt_f32_f16 is flushed -> skips ftz in v_max_f32",
+            vec![V_CVT_F32_F16_V2_V1, vop2(V_MAX_F32, 0, vg(2), 3)],
+        ),
+    ] {
+        let off = lowered(&body, Mac::default());
+        let on = lowered(&body, both);
+        assert!(
+            on.shape.instructions < off.shape.instructions,
+            "{what}: {} -> {}",
+            off.shape.instructions,
+            on.shape.instructions
+        );
+    }
+}

@@ -93,10 +93,11 @@ struct PlacedBufMeta {
 }
 
 const PLACED_META_CACHE_LEN: usize = 1024;
+type PlacedMetaCache = Box<[Option<(u32, Option<PlacedBufMeta>)>; PLACED_META_CACHE_LEN]>;
 thread_local! {
     /// Direct-mapped cache from `shape_id` to `Option<PlacedBufMeta>` (`None`
     /// means texture shape: use `PLACED_TEX_CACHE` / `write_view_in_stripe`).
-    static PLACED_META_CACHE: std::cell::RefCell<Box<[Option<(u32, Option<PlacedBufMeta>)>; PLACED_META_CACHE_LEN]>> =
+    static PLACED_META_CACHE: std::cell::RefCell<PlacedMetaCache> =
         std::cell::RefCell::new(Box::new([None; PLACED_META_CACHE_LEN]));
 }
 
@@ -403,6 +404,8 @@ pub(crate) fn forget_cached_views(indices: &[u32]) {
     }
 }
 
+type SlotTextureMap = HashMap<u32, Arc<crate::metal::texture::MetalTexture>>;
+
 /// A title heap's Metal twin.
 pub(crate) struct MetalHeap {
     sampler: bool,
@@ -424,7 +427,7 @@ pub(crate) struct MetalHeap {
     chunk_seen: Box<[[AtomicU64; 8]]>,
     /// Per-slot stripe locks guarding `entries`/`addresses`/`strides`/`keys`
     /// and the currently-bound CPU-fed texture per slot (for `live_slots`).
-    slot_locks: Box<[Mutex<HashMap<u32, Arc<crate::metal::texture::MetalTexture>>>]>,
+    slot_locks: Box<[Mutex<SlotTextureMap>]>,
     /// Lock-free bitset mirroring keys in `slot_locks` so non-texture slots skip HashMap lookup.
     tex_bits: Box<[AtomicU64]>,
     /// The frame of the last whole scan.
@@ -879,9 +882,10 @@ impl MetalHeap {
             return;
         }
         let timed = crate::metal::queue::stats_timing_on();
-        let (changed, scanned) = if slots_n >= 4_096 {
+        let (changed, scanned) = if slots_n >= 16_384 {
             use rayon::prelude::*;
-            let workers = rayon::current_num_threads().clamp(1, 12);
+            let max_w = rayon::current_num_threads().clamp(1, 8);
+            let workers = ((slots_n / 4_096) as usize).clamp(1, max_w);
             let buckets = split_scan_ranges(ranges, self.count, workers);
             if buckets.len() >= 2 {
                 let parts: Vec<(Vec<(u32, u64)>, u64)> = buckets
@@ -909,10 +913,11 @@ impl MetalHeap {
             return;
         }
         let t0 = timed.then(std::time::Instant::now);
-        if changed.len() >= 128 {
+        if changed.len() >= 256 {
             use rayon::prelude::*;
-            let workers = rayon::current_num_threads().clamp(1, 12);
-            let target = changed.len().div_ceil(workers).max(64);
+            let max_w = rayon::current_num_threads().clamp(1, 8);
+            let workers = (changed.len() / 128).clamp(1, max_w);
+            let target = changed.len().div_ceil(workers).max(128);
             let mut slices: Vec<&[(u32, u64)]> = Vec::with_capacity(workers);
             let mut pos = 0usize;
             while pos < changed.len() {
@@ -1957,7 +1962,8 @@ pub(crate) fn take_late(stream: &mut crate::metal::Stream) -> Option<crate::meta
 
 /// Slots whose buffer lookup missed a wrap, keyed by 64 KiB page (`va >> 16`),
 /// so only newly arriving wraps covering that exact page re-queue those slots.
-static MISSED_WAITS: Mutex<Option<HashMap<u64, Vec<(usize, u32)>>>> = Mutex::new(None);
+type MissedWaitsMap = HashMap<u64, Vec<(usize, u32)>>;
+static MISSED_WAITS: Mutex<Option<MissedWaitsMap>> = Mutex::new(None);
 static MISSED_WAITS_COUNT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn note_missed_slot(page: u64, heap: usize, slot: u32) {
@@ -2657,7 +2663,7 @@ fn fill_shadow_typed(address: u64, src_bytes: usize, dst_cpu: usize, widen_w: Op
     true
 }
 
-fn shadow_typed_view(
+struct ShadowTypedSpec {
     wrap_id: u64,
     address: u64,
     src_bytes: u64,
@@ -2666,7 +2672,10 @@ fn shadow_typed_view(
     texels: u64,
     dst_elem_bytes: u64,
     widen_w: Option<u32>,
-) -> Result<u64, usize> {
+}
+
+fn shadow_typed_view(spec: ShadowTypedSpec) -> Result<u64, usize> {
+    let ShadowTypedSpec { wrap_id, address, src_bytes, dxgi, mtl_format, texels, dst_elem_bytes, widen_w } = spec;
     const MAX_SHADOW_BYTES: u64 = 16 << 20;
     let dst_bytes = texels.checked_mul(dst_elem_bytes).ok_or(0usize)?;
     if src_bytes == 0 || dst_bytes == 0 || dst_bytes > MAX_SHADOW_BYTES {
@@ -2808,7 +2817,16 @@ fn typed_view(
             _ => (format::mtl::RGBA32_SINT, 1u32),
         };
         let texels = effective / 12;
-        return shadow_typed_view(place.wrap_id, address, texels * 12, dxgi, mtl_fmt, texels, 16, Some(w));
+        return shadow_typed_view(ShadowTypedSpec {
+            wrap_id: place.wrap_id,
+            address,
+            src_bytes: texels * 12,
+            dxgi,
+            mtl_format: mtl_fmt,
+            texels,
+            dst_elem_bytes: 16,
+            widen_w: Some(w),
+        });
     }
     let format = format::pixel(pc);
     if format == format::mtl::INVALID {
@@ -2819,7 +2837,16 @@ fn typed_view(
         if unordered {
             return Err(2);
         }
-        return shadow_typed_view(place.wrap_id, address, width * bytes, dxgi, format, width, bytes, None);
+        return shadow_typed_view(ShadowTypedSpec {
+            wrap_id: place.wrap_id,
+            address,
+            src_bytes: width * bytes,
+            dxgi,
+            mtl_format: format,
+            texels: width,
+            dst_elem_bytes: bytes,
+            widen_w: None,
+        });
     }
     let key = (place.handle, place.offset, width, format);
     let shard = typed_shard(place.wrap_id);
@@ -2978,7 +3005,8 @@ fn buffer(address: u64, size: u64, meta: &mut SlotMeta) -> Entry {
 }
 
 /// Metal sampler states by D3D12 description, made once each.
-static SAMPLERS: RwLock<Option<HashMap<[u32; 13], (Handle, u64)>>> = RwLock::new(None);
+type SamplerCache = HashMap<[u32; 13], (Handle, u64)>;
+static SAMPLERS: RwLock<Option<SamplerCache>> = RwLock::new(None);
 
 /// A sampler entry for a D3D12 sampler description (as 13 words: filter,
 /// address U V W, LOD bias, anisotropy, compare, border RGBA, LOD min and

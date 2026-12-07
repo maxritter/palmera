@@ -555,6 +555,14 @@ impl Hub {
     }
 }
 
+struct OnePadInputs<'a> {
+    pads: [Option<PadState>; PADS],
+    keys: Vec<KeyState>,
+    mouse: PadState,
+    scripted: &'a [KeyState],
+    now: u64,
+}
+
 impl State {
     fn poll(
         &mut self,
@@ -581,7 +589,17 @@ impl State {
         });
         self.mac.dead_zones(&mut pads);
         if one_pad {
-            return self.poll_one_pad(devices, pads, keys, mouse, scripted, now, events);
+            return self.poll_one_pad(
+                devices,
+                OnePadInputs {
+                    pads,
+                    keys,
+                    mouse,
+                    scripted,
+                    now,
+                },
+                events,
+            );
         }
         #[cfg(any(test, feature = "diagnostics"))]
         merge_scripted(&mut pads, scripted);
@@ -618,13 +636,16 @@ impl State {
     fn poll_one_pad(
         &mut self,
         devices: &[Device; DEVICES],
-        pads: [Option<PadState>; PADS],
-        keys: Vec<KeyState>,
-        mouse: PadState,
-        scripted: &[KeyState],
-        now: u64,
+        inputs: OnePadInputs<'_>,
         mut events: Vec<Event>,
     ) -> Vec<Event> {
+        let OnePadInputs {
+            pads,
+            keys,
+            mouse,
+            scripted,
+            now,
+        } = inputs;
         for slot in 0..PADS {
             let _ = self.mac.latch(slot, None, now);
             self.update(devices, slot, None, now, &mut events);

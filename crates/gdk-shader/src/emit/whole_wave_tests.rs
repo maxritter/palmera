@@ -655,8 +655,9 @@ fn paired_waves_deduplicates_uniform_cmp_cndmask_carry_and_readonly_loads() {
 ///   `paired_waves = false`).
 #[test]
 fn one_wave_exact_handles_waterfall_taint_and_defers_heavy_looped_barriers() {
-    let run_emit = |words: &[u32], paired_waves: bool| {
-        let n = native(words, 64, 0);
+    let run_emit = |words: &[u32], vgprs: u16, paired_waves: bool| {
+        let mut n = native(words, 64, 0);
+        n.vgprs = vgprs;
         let bytes = crate::dxbc::build(&[]);
         let c = crate::dxbc::Container::parse(&bytes).unwrap();
         let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
@@ -698,8 +699,10 @@ fn one_wave_exact_handles_waterfall_taint_and_defers_heavy_looped_barriers() {
     waterfall.extend(store(2, 4));
     waterfall.push(S_ENDPGM);
 
-    let solo = run_emit(&waterfall, false).expect("one_wave_exact should accept waterfall shader");
-    let with_paired = run_emit(&waterfall, true).expect("should succeed with paired_waves=true");
+    let solo =
+        run_emit(&waterfall, 32, false).expect("one_wave_exact should accept waterfall shader");
+    let with_paired =
+        run_emit(&waterfall, 32, true).expect("should succeed with paired_waves=true");
     assert_eq!(
         solo.dxil, with_paired.dxil,
         "low-barrier single-wave64 waterfall shader should stay in one_wave_exact"
@@ -720,13 +723,22 @@ fn one_wave_exact_handles_waterfall_taint_and_defers_heavy_looped_barriers() {
     heavy.extend(store(2, 4));
     heavy.push(S_ENDPGM);
 
-    let heavy_solo =
-        run_emit(&heavy, false).expect("one_wave_exact should still translate when paired=false");
-    let heavy_paired =
-        run_emit(&heavy, true).expect("heavy looped-barrier shader should translate via paired");
+    let heavy_solo = run_emit(&heavy, 32, false)
+        .expect("one_wave_exact should still translate when paired=false");
+    let heavy_paired = run_emit(&heavy, 32, true)
+        .expect("small heavy looped-barrier shader should translate via paired");
     assert_ne!(
         heavy_solo.dxil, heavy_paired.dxil,
-        "single-wave64 shader with >8 looped barriers should defer to paired_exact"
+        "small low-VGPR single-wave64 shader with >8 looped barriers should defer to paired_exact"
+    );
+
+    // Case 3: high-VGPR shader (`vgprs > 48`) with > 8 looped barriers stays in
+    // 1x-VGPR `one_wave_exact` rather than doubling registers & code size.
+    let big_solo = run_emit(&heavy, 64, false).expect("high-VGPR one_wave_exact");
+    let big_paired = run_emit(&heavy, 64, true).expect("high-VGPR with paired_waves=true");
+    assert_eq!(
+        big_solo.dxil, big_paired.dxil,
+        "high-VGPR single-wave64 shader must stay in 1x-VGPR one_wave_exact"
     );
 }
 

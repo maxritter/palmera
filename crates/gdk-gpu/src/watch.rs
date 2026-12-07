@@ -943,8 +943,8 @@ pub(crate) fn track_as_many(reqs: &[(usize, usize, bool)], kind: crate::nmt_page
         return (0..reqs.len()).map(|_| None).collect();
     }
     let copy = kind == crate::nmt_pages::Kind::Copy;
-    let mut prepared: Vec<Option<(usize, usize, Vec<usize>, Vec<(usize, usize)>, Arc<Changed>)>> =
-        Vec::with_capacity(reqs.len());
+    type PreparedTrack = (usize, usize, Vec<usize>, Vec<(usize, usize)>, Arc<Changed>);
+    let mut prepared: Vec<Option<PreparedTrack>> = Vec::with_capacity(reqs.len());
     let mut any = false;
     for &(start, len, views) in reqs {
         if len == 0 {
@@ -1177,6 +1177,18 @@ pub(crate) fn in_metal_physical_map(map: &BTreeMap<usize, usize>, at: usize, len
 pub(crate) fn with_metal_physical_guard<R>(f: impl FnOnce(&BTreeMap<usize, usize>) -> R) -> R {
     let map = METAL_PHYSICAL_RESERVATIONS.read().unwrap_or_else(|e| e.into_inner());
     f(&map)
+}
+
+/// Non-blocking [`with_metal_physical_guard`]: returns `None` immediately when a
+/// writer holds or is queued on `METAL_PHYSICAL_RESERVATIONS` so background
+/// maintenance on `macbox metal submit` never stalls behind reservation churn.
+pub(crate) fn try_with_metal_physical_guard<R>(f: impl FnOnce(&BTreeMap<usize, usize>) -> R) -> Option<R> {
+    let map = match METAL_PHYSICAL_RESERVATIONS.try_read() {
+        Ok(g) => g,
+        Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+        Err(std::sync::TryLockError::WouldBlock) => return None,
+    };
+    Some(f(&map))
 }
 
 /// Runs `f` while holding a shared read guard on `METAL_PHYSICAL_RESERVATIONS`,
@@ -2127,7 +2139,8 @@ impl Tracked {
         let frame = crate::frame::current();
         // `whole` is `None` when identical to `pages` (the common full-tracker case),
         // avoiding a duplicate `Vec<usize>` allocation per request.
-        let mut asked: Vec<(usize, usize, Vec<usize>, Option<Vec<usize>>)> = Vec::with_capacity(reqs.len());
+        type AskedRange = (usize, usize, Vec<usize>, Option<Vec<usize>>);
+        let mut asked: Vec<AskedRange> = Vec::with_capacity(reqs.len());
         let mut page_reqs: Vec<(usize, usize)> = Vec::new();
         let mut all_hot: Vec<usize> = Vec::new();
         let mut any_whole = false;
@@ -3786,11 +3799,11 @@ pub(crate) fn notify_written(at: usize, len: usize) -> usize {
         let held = |g: &Guards| {
             g.holders.range(first..last).next().is_some() || g.alias_of.range(first..last).next().is_some()
         };
-        if crate::nmt_copies::locks() && !held(&*guards_read()) {
+        if crate::nmt_copies::locks() && !held(&guards_read()) {
             return 0;
         }
         let mut g = guards();
-        if !held(&*g) {
+        if !held(&g) {
             return 0;
         }
         let others: Vec<usize> = g.alias_of.range(first..last).flat_map(|(_, o)| o.iter().copied()).collect();

@@ -1197,41 +1197,6 @@ fn memory_at(address: usize) -> String {
     }
 }
 
-/// Whether the page at `address` is committed and readable (so a read of it
-/// will not fault inside this handler).
-#[cfg(feature = "diagnostics")]
-fn page_readable(address: usize) -> bool {
-    use windows_sys::Win32::System::Memory::{
-        MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_GUARD, PAGE_NOACCESS, VirtualQuery,
-    };
-    // SAFETY: a zeroed MEMORY_BASIC_INFORMATION is valid.
-    let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
-    // SAFETY: reads the address space's bookkeeping, not `address` itself.
-    let n = unsafe { VirtualQuery(address as *const _, &mut info, size_of_val(&info)) };
-    n != 0
-        && info.State == MEM_COMMIT
-        && info.Protect & PAGE_GUARD == 0
-        && info.Protect & 0xff != PAGE_NOACCESS
-}
-
-/// Reads up to `len` bytes from `address`, stopping at the first page that is
-/// not committed and readable, so a wild or partly-mapped pointer is safe.
-#[cfg(feature = "diagnostics")]
-fn read_guarded(address: usize, len: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    let mut at = address;
-    while out.len() < len {
-        if !page_readable(at) {
-            break;
-        }
-        let take = ((at & !0xfff) + 0x1000).min(address + len) - at;
-        // SAFETY: `take` bytes from `at` stay inside a committed, readable page.
-        out.extend_from_slice(unsafe { std::slice::from_raw_parts(at as *const u8, take) });
-        at += take;
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

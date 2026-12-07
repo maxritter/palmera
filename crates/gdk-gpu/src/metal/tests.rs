@@ -2800,3 +2800,94 @@ fn parallel_render_pool_32_and_fg_tile_snap_edge_clamping() {
         m.release(hnd);
     }
 }
+
+/// Deferred compute-barrier coalescing (`pending_c_bar`) and barrier-crossing
+/// batching for `K_SYNC_DEPTH` (write & read syncs) and `K_COPY_TEXTURE` keep
+/// all buffer and texture hazards bit-exact when `K_BARRIER` words sit between
+/// consecutive operations.
+#[test]
+fn coalesced_compute_barriers_and_barrier_crossing_sync_batches_are_exact() {
+    let Some(m) = bridge("coalesced_compute_barriers_and_barrier_crossing_sync_batches_are_exact") else { return };
+    let errors_before = m.errors();
+    let (w, h) = (32u32, 32u32);
+    let make_2d = |fmt: u64, usage: u64| {
+        m.texture(TextureArgs {
+            kind: texture::kind::TWO, format: fmt, width: u64::from(w), height: u64::from(h),
+            usage, storage: 2, ..Default::default()
+        }).expect("tex2d")
+    };
+    let twin_a = make_2d(format::mtl::R32_UINT, 1 | 2);
+    let twin_b = make_2d(format::mtl::R32_UINT, 1 | 2);
+    let out_a = make_2d(format::mtl::R32_UINT, 1 | 2);
+    let out_b = make_2d(format::mtl::R32_UINT, 1 | 2);
+    let depth_a = make_2d(format::mtl::DEPTH32_FLOAT, 1 | 4);
+    let depth_b = make_2d(format::mtl::DEPTH32_FLOAT, 1 | 4);
+
+    let arr_src = m.texture(TextureArgs {
+        kind: texture::kind::TWO_ARRAY, format: format::mtl::R32_UINT,
+        width: 16, height: 16, layers: 2, usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("arr_src");
+    let arr_dst = m.texture(TextureArgs {
+        kind: texture::kind::TWO_ARRAY, format: format::mtl::R32_UINT,
+        width: 16, height: 16, layers: 2, usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("arr_dst");
+
+    let b0 = m.new_buffer(4096).expect("b0");
+    let b1 = m.new_buffer(4096).expect("b1");
+    let rb = m.new_buffer(32768).expect("rb");
+
+    let val_a: u32 = 0.25f32.to_bits();
+    let val_b: u32 = 0.75f32.to_bits();
+
+    let mut s = Stream::default();
+    // Write both a buffer and textures, then emit adjacent BUF_ONLY + TEX_ONLY barriers
+    // (coalesced by `pending_c_bar`) before reading both in subsequent compute ops.
+    s.fill(b0.handle, 0, 4096, 0x55);
+    s.clear_uav(2, twin_a.handle, 0, u64::from(w) | (u64::from(h) << 32), 1, [val_a, 0, 0, 0]);
+    s.clear_uav(2, twin_b.handle, 0, u64::from(w) | (u64::from(h) << 32), 1, [val_b, 0, 0, 0]);
+    s.barrier_scoped(Stream::BARRIER_SCOPE_BUF_ONLY_BIT);
+    s.barrier_scoped(Stream::BARRIER_SCOPE_TEX_ONLY_BIT);
+    s.copy((b0.handle, 0), (b1.handle, 0), 4096);
+
+    // Interleave K_BARRIER between write-syncs AND between read-syncs.
+    s.sync_depth(2, twin_a.handle, depth_a.handle, w, h);
+    s.barrier();
+    s.sync_depth(2, twin_b.handle, depth_b.handle, w, h);
+    s.barrier();
+    s.sync_depth(3, depth_a.handle, out_a.handle, w, h);
+    s.barrier();
+    s.sync_depth(3, depth_b.handle, out_b.handle, w, h);
+
+    // Interleave K_BARRIER between disjoint 2DArray inline copies while b0 is dirty.
+    s.clear_uav(5, arr_src.handle, 0, 16 | (16 << 32), 2, [0xdead_beef, 0, 0, 0]);
+    s.copy_texture((arr_src.handle, 0, 0), [0; 3], [16, 16, 1], (arr_dst.handle, 0, 0), [0; 3]);
+    s.barrier();
+    s.copy_texture((arr_src.handle, 0, 1), [0; 3], [16, 16, 1], (arr_dst.handle, 0, 1), [0; 3]);
+    s.barrier();
+
+    s.download(out_a.handle, 0, 0, [0; 3], [w, h, 1], rb.handle, 0, 256, 8192);
+    s.download(out_b.handle, 0, 0, [0; 3], [w, h, 1], rb.handle, 8192, 256, 8192);
+    s.download(arr_dst.handle, 0, 0, [0; 3], [16, 16, 1], rb.handle, 16384, 256, 4096);
+    s.download(arr_dst.handle, 0, 1, [0; 3], [16, 16, 1], rb.handle, 20480, 256, 4096);
+
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), errors_before, "GPU errors in coalesced barrier / batch sync test");
+
+    // SAFETY: GPU finished; check all readbacks.
+    unsafe {
+        assert_eq!(*(b1.cpu as *const u32), 0x5555_5555, "b1 copy after coalesced barrier");
+        assert_eq!(*(rb.cpu as *const u32), val_a, "depth_a barrier-crossing sync");
+        assert_eq!(*((rb.cpu + 8192) as *const u32), val_b, "depth_b barrier-crossing sync");
+        assert_eq!(*((rb.cpu + 16384) as *const u32), 0xdead_beef, "arr_dst slice 0");
+        assert_eq!(*((rb.cpu + 20480) as *const u32), 0xdead_beef, "arr_dst slice 1");
+    }
+
+    for hnd in [
+        twin_a.handle, twin_b.handle, out_a.handle, out_b.handle,
+        depth_a.handle, depth_b.handle, arr_src.handle, arr_dst.handle,
+        b0.handle, b1.handle, rb.handle,
+    ] {
+        m.release(hnd);
+    }
+}

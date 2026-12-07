@@ -1018,10 +1018,12 @@ fn reuse_heap_textures(
 /// read them ([`Reads`]): now, or some or all only after the submission
 /// left is finished (`alias,uploads`, `alias,uploads2`,
 /// [`Uploads::land_late`]).
+type StagedTexture = (Arc<crate::texture::Staging>, Arc<crate::resource::HostTexture>);
+
 pub(crate) fn uploads_after(
     heaps: &[Arc<Viewed>],
-    textures: &[(Arc<crate::texture::Staging>, Arc<crate::resource::HostTexture>)],
-    before: &mut dyn FnMut(&[(Arc<crate::texture::Staging>, Arc<crate::resource::HostTexture>)]) -> Reads,
+    textures: &[StagedTexture],
+    before: &mut dyn FnMut(&[StagedTexture]) -> Reads,
 ) -> Option<Uploads> {
     // mac: two, used in turn with flights' `alias`, else the first only: a
     // submission prepared while the one before still runs takes the list
@@ -1762,7 +1764,9 @@ pub(crate) fn widened_writes_into(viewed: &Viewed, out: &mut Vec<(Arc<Shadow>, u
 /// at all, or one made from those ranges alone. The same ranges (in another
 /// order where the census is in hash maps, whose order is none anyway).
 /// None without the switch.
-pub(crate) fn unordered_writes(viewed: &Viewed) -> Option<Arc<[(Arc<Shadow>, usize, usize)]>> {
+type UnorderedRanges = Arc<[(Arc<Shadow>, usize, usize)]>;
+
+pub(crate) fn unordered_writes(viewed: &Viewed) -> Option<UnorderedRanges> {
     let fast = viewed.fast.as_ref()?;
     if !crate::under_wine() {
         return Some(Arc::new([]));

@@ -863,8 +863,9 @@ impl Stream {
             // root constant's offset).
             unsafe { bytes.as_ptr().cast::<u8>().add(unit * 16 + byte).cast::<u32>().read_unaligned() }
         };
-        let mut last_root: Option<(u64, (Handle, u64, u64, u64, Option<u32>))> = None;
-        let now: Vec<(Handle, u64, u64, u64, Option<u32>)> = self
+        type ResolvedPlace = (Handle, u64, u64, u64, Option<u32>);
+        let mut last_root: Option<(u64, ResolvedPlace)> = None;
+        let now: Vec<ResolvedPlace> = self
             .fixups
             .iter()
             .map(|f| {

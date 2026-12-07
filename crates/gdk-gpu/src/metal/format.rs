@@ -117,7 +117,7 @@ pub(crate) fn pixel(dxgi: u32) -> u64 {
         42 => R32_UINT,
         43 => R32_SINT,
         // 24-bit depth: Apple GPUs have no such format.
-        44 | 45 | 46 => DEPTH32_FLOAT_STENCIL8,
+        44..=46 => DEPTH32_FLOAT_STENCIL8,
         47 => X32_STENCIL8,
         48 | 49 => RG8_UNORM,
         50 => RG8_UINT,

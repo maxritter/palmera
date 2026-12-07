@@ -5036,9 +5036,11 @@ fn refresh(shadow: &crate::shadow::Shadow, address: usize, len: usize, early: bo
 /// update for aliased and untracked memory), with no guard lock, on the
 /// texture workers and this thread taking copies in turn. The pages guarded
 /// and the bytes copied are an update's; each copy comes after its guard.
+type RefreshResult = (usize, usize, usize, u64);
+
 fn refresh_in_two_phases(
     work: &[(std::sync::Arc<crate::shadow::Shadow>, crate::ranges::Ranges)],
-    results: &[Mutex<Vec<(usize, usize, usize, u64)>>],
+    results: &[Mutex<Vec<RefreshResult>>],
     total_requested: usize,
 ) {
     use crate::prep_cut::{C, add, since};

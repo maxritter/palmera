@@ -213,6 +213,32 @@ impl Lower<'_> {
         slots
     }
 
+    /// Level-2 page-table index, block, and level-1 index from an already-packed
+    /// 24-bit page id `pid = (hi << 16) | (lo >> 16)` and range predicate
+    /// `inside = hi < 256`. Avoids recomputing `hi << 4 | lo >> 28`, `lo >> 16`,
+    /// and `hi < 256` and lets `hi` die before the cold miss block.
+    fn memory_page_from_pid(&mut self, pid: V, inside: V) -> (V, V, V) {
+        let c = self.cur;
+        let map = self.s.memory_handle();
+        let (k12, k2, zero, mask) = (
+            self.s.m.i32(12),
+            self.s.m.i32(2),
+            self.s.m.i32(0),
+            self.s.m.i32(0xFFF),
+        );
+        // When `inside` (`hi < 256`), `pid` fits in 24 bits so `pid >> 12`
+        // equals `(hi << 4) | (lo >> 28)` and `pid & 0xFFF` equals `(lo >> 16) & 0xFFF`.
+        let l1 = self.s.m.bin(c, Bin::LShr, pid, k12);
+        let l1 = self.s.m.select(c, inside, l1, zero);
+        let at = self.s.m.bin(c, Bin::Shl, l1, k2);
+        let block = self.raw_dword(map, at);
+        let block = self.s.m.select(c, inside, block, zero);
+        let page = self.s.m.bin(c, Bin::And, pid, mask);
+        let entry = self.s.m.bin(c, Bin::Shl, block, k12);
+        let entry = self.s.m.bin(c, Bin::Or, entry, page);
+        (entry, block, l1)
+    }
+
     /// Reads `(view, start)` from level-2 page-table entry `entry`.
     fn load_l2_entry(&mut self, entry: V) -> (V, V) {
         let c = self.cur;
@@ -249,70 +275,109 @@ impl Lower<'_> {
     ) -> (V, V) {
         let was_top_level = self.cur == self.level;
         let slots = self.page_cache_slots();
-        let c = self.cur;
+        let pre = self.cur;
         let (k16, k256) = (self.s.m.i32(16), self.s.m.i32(256));
-        let inside = self.s.m.cmp(c, pred::IULT, hi, k256);
-        let hi16 = self.s.m.bin(c, Bin::Shl, hi, k16);
-        let lo16 = self.s.m.bin(c, Bin::LShr, lo, k16);
-        let pid = self.s.m.bin(c, Bin::Or, hi16, lo16);
+        let inside = self.s.m.cmp(pre, pred::IULT, hi, k256);
+        let hi16 = self.s.m.bin(pre, Bin::Shl, hi, k16);
+        let lo16 = self.s.m.bin(pre, Bin::LShr, lo, k16);
+        let pid = self.s.m.bin(pre, Bin::Or, hi16, lo16);
 
-        let cached_pid = self.s.m.load(c, slots.pid);
-        let same_pid = self.s.m.cmp(c, pred::EQ, pid, cached_pid);
-        let hit = self.s.m.bin(c, Bin::And, inside, same_pid);
-        let prev_view = self.s.m.load(c, slots.view);
-        let prev_start = self.s.m.load(c, slots.start);
-        let prev_entry = write.then(|| self.s.m.load(c, slots.entry));
+        let cached_pid = self.s.m.load(pre, slots.pid);
+        let same_pid = self.s.m.cmp(pre, pred::EQ, pid, cached_pid);
+        let hit = self.s.m.bin(pre, Bin::And, inside, same_pid);
+        let prev_view = self.s.m.load(pre, slots.view);
+        let prev_start = self.s.m.load(pre, slots.start);
+        let prev_entry = write.then(|| self.s.m.load(pre, slots.entry));
 
         let t = self.s.m.bool(true);
-        let need_lookup = self.s.m.bin(c, Bin::Xor, hit, t);
-        let at = self.begin_guarded(Some(need_lookup));
+        let cold_blk = self.s.m.new_block();
+        let join_blk = self.s.m.new_block();
+        self.s.m.terminate(pre, Term::CondBr(hit, join_blk, cold_blk));
+        self.cur = cold_blk;
 
-        // Cold path: walk L1 + L2 page tables and refresh the cache if valid.
-        let (entry_n, block_n, l1_n) = self.memory_page(lo, hi);
+        // Cold path: walk L1 + L2 page tables using packed `pid` and `inside`.
+        let (entry_n, block_n, l1_n) = self.memory_page_from_pid(pid, inside);
         let (view_n, start_n) = self.load_l2_entry(entry_n);
         let c = self.cur;
         let null = self.memory_null();
         let miss_n = self.s.m.cmp(c, pred::EQ, view_n, null);
         let not_miss = self.s.m.bin(c, Bin::Xor, miss_n, t);
         let valid_n = self.s.m.bin(c, Bin::And, inside, not_miss);
-        let upd = self.begin_guarded(Some(valid_n));
-        let u = self.cur;
-        self.s.m.store(u, slots.pid, pid);
-        self.s.m.store(u, slots.view, view_n);
-        self.s.m.store(u, slots.start, start_n);
-        self.s.m.store(u, slots.entry, entry_n);
-        self.end_guarded(upd, &[]);
+
+        let store_blk = self.s.m.new_block();
+        self.s.m.store(store_blk, slots.pid, pid);
+        self.s.m.store(store_blk, slots.view, view_n);
+        self.s.m.store(store_blk, slots.start, start_n);
+        self.s.m.store(store_blk, slots.entry, entry_n);
+        self.s.m.terminate(store_blk, Term::Br(join_blk));
 
         let (view, start, write_info) = if write {
-            let c = self.cur;
             let missed = self.memory_mark_index(entry_n, block_n, l1_n);
             let first_n = self.s.m.select(c, miss_n, missed, entry_n);
+            self.s.m.terminate(c, Term::CondBr(valid_n, store_blk, join_blk));
             let f = self.s.m.bool(false);
-            let merged = self.end_guarded(
-                at,
-                &[
-                    (view_n, prev_view),
-                    (start_n, prev_start),
-                    (first_n, prev_entry.expect("write loaded prev_entry")),
-                    (miss_n, f),
+            let i32t = self.s.t.i32;
+            let i1t = self.s.t.i1;
+            let view = self.s.m.phi(join_blk, i32t);
+            let start = self.s.m.phi(join_blk, i32t);
+            let first = self.s.m.phi(join_blk, i32t);
+            let miss = self.s.m.phi(join_blk, i1t);
+            self.s.m.set_phi(view, vec![(prev_view, pre), (view_n, c), (view_n, store_blk)]);
+            self.s.m.set_phi(start, vec![(prev_start, pre), (start_n, c), (start_n, store_blk)]);
+            self.s.m.set_phi(
+                first,
+                vec![
+                    (prev_entry.expect("write loaded prev_entry"), pre),
+                    (first_n, c),
+                    (first_n, store_blk),
                 ],
             );
-            (merged[0], merged[1], Some((merged[2], merged[3])))
+            self.s.m.set_phi(miss, vec![(f, pre), (miss_n, c), (miss_n, store_blk)]);
+            self.cur = join_blk;
+            (view, start, Some((first, miss)))
         } else {
-            // Read misses are only possible on the cold path: mark them here
-            // so cache hits pay zero miss-check or bitmap overhead.
-            let c = self.cur;
+            // `valid_n` (`inside && !miss_n`) and `miss_n` are mutually
+            // exclusive, so valid mapped pages jump directly `cold -> store -> join`
+            // without evaluating miss-marking logic or extra merge blocks.
+            let miss_chk_blk = self.s.m.new_block();
+            let mark_blk = self.s.m.new_block();
+            self.s.m.terminate(c, Term::CondBr(valid_n, store_blk, miss_chk_blk));
+
             let marks = match active {
-                Some(a) => Some(self.s.m.bin(c, Bin::And, miss_n, a)),
-                None => Some(miss_n),
+                Some(a) => self.s.m.bin(miss_chk_blk, Bin::And, miss_n, a),
+                None => miss_n,
             };
+            self.s.m.terminate(miss_chk_blk, Term::CondBr(marks, mark_blk, join_blk));
+
+            self.cur = mark_blk;
             let missed = self.memory_mark_index(entry_n, block_n, l1_n);
             let bitmap = self.s.memory_dirty_handle();
-            let mark_at = self.begin_guarded(marks);
             self.mark_memory_bit(bitmap, missed);
-            self.end_guarded(mark_at, &[]);
-            let merged = self.end_guarded(at, &[(view_n, prev_view), (start_n, prev_start)]);
-            (merged[0], merged[1], None)
+            self.s.m.terminate(mark_blk, Term::Br(join_blk));
+
+            let i32t = self.s.t.i32;
+            let view = self.s.m.phi(join_blk, i32t);
+            let start = self.s.m.phi(join_blk, i32t);
+            self.s.m.set_phi(
+                view,
+                vec![
+                    (prev_view, pre),
+                    (view_n, store_blk),
+                    (view_n, miss_chk_blk),
+                    (view_n, mark_blk),
+                ],
+            );
+            self.s.m.set_phi(
+                start,
+                vec![
+                    (prev_start, pre),
+                    (start_n, store_blk),
+                    (start_n, miss_chk_blk),
+                    (start_n, mark_blk),
+                ],
+            );
+            self.cur = join_blk;
+            (view, start, None)
         };
 
         let c = self.cur;

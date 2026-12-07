@@ -80,6 +80,8 @@ pub(crate) static FORCED_CAP: AtomicU64 = AtomicU64::new(0);
 
 /// Copies with their ranges (from, to) at title addresses.
 pub(crate) type ByCopy = Vec<(Arc<Shadow>, Vec<(usize, usize)>)>;
+/// Reachable page ranges of one title-memory page table.
+pub(crate) type ProgramReach = Arc<Vec<(usize, usize)>>;
 
 /// What is known of a submission when it is given (from its lists' steps).
 #[derive(Default)]
@@ -103,7 +105,7 @@ pub(crate) struct Plan {
     /// (`crate::memory::reach`). Kept until the landing, which copies their
     /// marked pages back (the look does not read their bitmaps). `None`: a
     /// table not found, then every copy until the look, as before.
-    pub(crate) programs: Option<Vec<Arc<Vec<(usize, usize)>>>>,
+    pub(crate) programs: Option<Vec<ProgramReach>>,
     /// It may set marks in the shared written-pages bitmaps (taken whole
     /// by a look, `crate::shadow::take_marks`).
     pub(crate) marks: bool,
@@ -1314,7 +1316,7 @@ struct Planned {
     /// It may write every copy until its look.
     everywhere: bool,
     /// Its title-memory programs' reach ([`Plan::programs`]).
-    programs: Option<Vec<Arc<Vec<(usize, usize)>>>>,
+    programs: Option<Vec<ProgramReach>>,
     /// It may set marks.
     marks: bool,
     /// [`Plan::censuses`].

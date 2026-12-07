@@ -798,6 +798,7 @@ pub(crate) struct MetalBack {
 // SAFETY: `data` points into Metal shared buffer `buffer`, kept alive until Drop.
 #[cfg(windows)]
 unsafe impl Send for MetalBack {}
+// SAFETY: `MetalBack` is read-only after creation and `buffer` lives until Drop.
 #[cfg(windows)]
 unsafe impl Sync for MetalBack {}
 

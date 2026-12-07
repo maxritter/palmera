@@ -2732,12 +2732,14 @@ pub(crate) extern "system" fn create_at_address(
 #[cfg(windows)]
 const PLACED_SHARDS: usize = 64;
 #[cfg(windows)]
-static PLACED_TEXTURES: [std::sync::RwLock<std::collections::BTreeMap<(u64, [u32; 14]), usize>>; PLACED_SHARDS] =
+type PlacedTextureMap = std::collections::BTreeMap<(u64, [u32; 14]), usize>;
+#[cfg(windows)]
+static PLACED_TEXTURES: [std::sync::RwLock<PlacedTextureMap>; PLACED_SHARDS] =
     [const { std::sync::RwLock::new(std::collections::BTreeMap::new()) }; PLACED_SHARDS];
 
 #[cfg(windows)]
 #[inline]
-fn placed_shard(address: u64) -> &'static std::sync::RwLock<std::collections::BTreeMap<(u64, [u32; 14]), usize>> {
+fn placed_shard(address: u64) -> &'static std::sync::RwLock<PlacedTextureMap> {
     &PLACED_TEXTURES[((address as usize) >> 16) & (PLACED_SHARDS - 1)]
 }
 

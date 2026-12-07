@@ -653,22 +653,33 @@ fn one_wave_exact(
         plan.barriers = lower::lds_hazard_barriers(p, &st, &reachable);
     }
 
-    // When `paired_waves` is available, avoid `one_wave_exact` if it would
-    // place many threadgroup barriers inside loops (where barrier-free paired
-    // ballots win over 1x VGPR occupancy).
+    // When `paired_waves` is available, avoid `one_wave_exact` only for small,
+    // low-VGPR shaders that would place many threadgroup barriers inside loops
+    // (where barrier-free paired ballots can beat barriers without spilling).
+    // Large or high-VGPR shaders stay in 1x-VGPR `one_wave_exact` so pairing
+    // does not double their register footprint and instruction-cache size.
     if options.paired_waves {
-        let looped_branches = plan
-            .branches
+        let inst_count: usize = p
+            .blocks
             .iter()
-            .filter(|&(&b, gb)| plan.looped[b] && !matches!(gb.cond, GroupCond::Const(_)))
-            .count();
-        let looped_lds = plan
-            .barriers
-            .iter()
-            .filter(|&&(b, _)| plan.looped[b])
-            .count();
-        if looped_branches + looped_lds > 8 {
-            return None;
+            .enumerate()
+            .filter(|&(b, _)| reachable[b])
+            .map(|(_, blk)| blk.insts.len())
+            .sum();
+        if input.native.vgprs <= 48 && inst_count <= 512 {
+            let looped_branches = plan
+                .branches
+                .iter()
+                .filter(|&(&b, gb)| plan.looped[b] && !matches!(gb.cond, GroupCond::Const(_)))
+                .count();
+            let looped_lds = plan
+                .barriers
+                .iter()
+                .filter(|&&(b, _)| plan.looped[b])
+                .count();
+            if looped_branches + looped_lds > 8 {
+                return None;
+            }
         }
     }
 

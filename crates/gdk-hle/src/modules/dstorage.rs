@@ -2340,6 +2340,7 @@ mod tests {
         assert_eq!(create(factory(), &desc, std::ptr::null(), &mut queue), S_OK);
         // Force `auto_submit = false` regardless of `MACBOX_DSTORAGE_OPTIONS` so
         // this regression always tests the full-queue forced-submit path.
+        // SAFETY: `queue` was just created by `factory` as an `Instance<Queue>`.
         let id = unsafe { &*queue.cast::<Instance<Queue>>() }.state.id;
         {
             let mut lanes = scheduler().unwrap().lock();

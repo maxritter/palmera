@@ -2775,10 +2775,8 @@ pub(crate) fn buffer_holding(address: u64, len: u64) -> Option<(u64, u64)> {
             return Some(Some(hit));
         }
         if let Some(hit) = g.ranges[set_idx][1].matches(epoch, address, end) {
-            let e = g.ranges[set_idx][1];
-            g.ranges[set_idx][1] = g.ranges[set_idx][0];
-            g.ranges[set_idx][0] = e;
-            g.mru = e;
+            g.ranges[set_idx].swap(0, 1);
+            g.mru = g.ranges[set_idx][0];
             return Some(Some(hit));
         }
         let e = g.exact[slot];

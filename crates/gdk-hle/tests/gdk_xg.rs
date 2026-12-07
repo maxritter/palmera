@@ -58,8 +58,12 @@ fn sdk() -> Library {
         let set: SetHardware = std::mem::transmute(get(c"XGSetHardwareVersion"));
         set(hardware);
         Library {
-            create: std::mem::transmute(get(c"XGCreateTextureComputer")),
-            suggest: std::mem::transmute(get(c"XGSuggestSwizzleMode")),
+            create: std::mem::transmute::<*mut c_void, Create>(get(
+                c"XGCreateTextureComputer",
+            )),
+            suggest: std::mem::transmute::<*mut c_void, Suggest>(get(
+                c"XGSuggestSwizzleMode",
+            )),
         }
     }
 }

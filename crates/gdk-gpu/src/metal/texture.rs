@@ -158,6 +158,10 @@ struct RefreshState {
     /// 1: all zeros / unmapped, >= 4: non-zero `hash_bytes`).
     page_hashes: Vec<u64>,
     unmapped: BTreeSet<usize>,
+    /// `memory::unwrap_epoch()` when this texture was last confirmed fully
+    /// wrapped (or outside a direct reservation), so unchanged false-dirty
+    /// re-checks skip `WRAPS.read()` until an actual unmap occurs.
+    last_unwrap_epoch: Option<u64>,
 }
 
 // SAFETY: the texture's memory address is only read; the handles are
@@ -189,7 +193,8 @@ const TEXTURE_SHARDS: usize = 64;
 type TextureShardMap = HashMap<(MemoryKey, u64), Arc<MetalTexture>>;
 static TEXTURES: [RwLock<Option<TextureShardMap>>; TEXTURE_SHARDS] = [const { RwLock::new(None) }; TEXTURE_SHARDS];
 /// Secondary index from base memory address to `TEXTURES` keys for O(1) eviction.
-static BY_MEMORY: Mutex<Option<HashMap<usize, Vec<(MemoryKey, u64)>>>> = Mutex::new(None);
+type ByMemoryMap = HashMap<usize, Vec<(MemoryKey, u64)>>;
+static BY_MEMORY: Mutex<Option<ByMemoryMap>> = Mutex::new(None);
 
 #[inline]
 fn texture_shard(memory: usize) -> &'static RwLock<Option<TextureShardMap>> {
@@ -258,50 +263,178 @@ fn drain_pending_detach(max: usize) -> Vec<crate::watch::Tracked> {
 /// Cached total estimated bytes of non-target textures in `TEXTURES` (updated
 /// on insert/evict/forget) for O(1) memory-pressure checks in `reap`.
 static TOTAL_TEX_BYTES: AtomicU64 = AtomicU64::new(0);
-/// Last `memory::unwrap_epoch()` scanned by live-mip demotion, and whether any
-/// texture currently holds an active `unwrapped_checks` hysteresis streak.
-/// When unchanged and no streak is active, `evict_unused` skips the demotion scan.
-static LAST_DEMOTE_UNWRAP_EPOCH: AtomicU64 = AtomicU64::new(u64::MAX);
-static HAS_DEMOTE_STREAK: AtomicBool = AtomicBool::new(false);
+/// Cached total estimated bytes of render/depth target textures from the last
+/// `evict_unused` sweep so single-pass scans skip building `target_all` when
+/// targets are already comfortably under budget.
+static LAST_TARGET_BYTES: AtomicU64 = AtomicU64::new(0);
+
+/// Host unified-memory tier driving adaptive VRAM, staging, and eviction budgets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum MemTier {
+    /// 16–18 GiB Macs (`MACBOX_MEM_TIER=low`).
+    Low,
+    /// 24–36 GiB Macs (`MACBOX_MEM_TIER=mid`).
+    Mid,
+    /// 48–64+ GiB Macs (`MACBOX_MEM_TIER=high`).
+    High,
+}
+
+fn host_physical_ram() -> u64 {
+    static PHYS: OnceLock<u64> = OnceLock::new();
+    *PHYS.get_or_init(|| {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+            dwMemoryLoad: 0,
+            ullTotalPhys: 0,
+            ullAvailPhys: 0,
+            ullTotalPageFile: 0,
+            ullAvailPageFile: 0,
+            ullTotalVirtual: 0,
+            ullAvailVirtual: 0,
+            ullAvailExtendedVirtual: 0,
+        };
+        // SAFETY: `status` is initialized with its exact byte size.
+        if unsafe { GlobalMemoryStatusEx(&mut status) } != 0 {
+            status.ullTotalPhys
+        } else {
+            0
+        }
+    })
+}
+
+fn mem_tier_from(ws: u64, phys: u64, override_val: Option<&str>) -> MemTier {
+    if let Some(v) = override_val {
+        match v.trim().to_ascii_lowercase().as_str() {
+            "low" => return MemTier::Low,
+            "mid" | "medium" => return MemTier::Mid,
+            "high" => return MemTier::High,
+            _ => {}
+        }
+    }
+    let from_phys = if phys > 0 {
+        if phys <= (20 << 30) {
+            Some(MemTier::Low)
+        } else if phys <= (38 << 30) {
+            Some(MemTier::Mid)
+        } else {
+            Some(MemTier::High)
+        }
+    } else {
+        None
+    };
+    let from_ws = if ws > 0 {
+        if ws <= (16 << 30) {
+            Some(MemTier::Low)
+        } else if ws < (32 << 30) {
+            Some(MemTier::Mid)
+        } else {
+            Some(MemTier::High)
+        }
+    } else {
+        None
+    };
+    match (from_phys, from_ws) {
+        (Some(MemTier::Low), _) | (_, Some(MemTier::Low)) => MemTier::Low,
+        (Some(MemTier::Mid), _) | (_, Some(MemTier::Mid)) => MemTier::Mid,
+        (Some(MemTier::High), _) | (_, Some(MemTier::High)) => MemTier::High,
+        (None, None) => MemTier::Mid,
+    }
+}
+
+pub(crate) fn mem_tier() -> MemTier {
+    static TIER: OnceLock<MemTier> = OnceLock::new();
+    *TIER.get_or_init(|| {
+        let ov = std::env::var("MACBOX_MEM_TIER").ok();
+        let ws = super::working_set();
+        let phys = host_physical_ram();
+        let tier = mem_tier_from(ws, phys, ov.as_deref());
+        tracing::info!(
+            ?tier,
+            phys_gib = phys >> 30,
+            ws_gib = ws >> 30,
+            override_env = ov.as_deref().unwrap_or(""),
+            "metal: adaptive memory tier selected"
+        );
+        tier
+    })
+}
+
+/// Unmapped title-memory intervals queued since the last `evict_unused` pass
+/// so live-mip demotion probes only textures overlapping newly unmapped pages
+/// instead of scanning 15,000+ live textures against `WRAPS` in one frame.
+static UNWRAPPED_RANGES: Mutex<NewWraps> = Mutex::new(NewWraps { ranges: Vec::new(), overflow: false });
+static HAS_UNWRAPPED: AtomicBool = AtomicBool::new(false);
+
+struct DemoteWatchEntry {
+    key: (MemoryKey, u64),
+    tex: Weak<MetalTexture>,
+}
+
+/// Live textures holding an active `unwrapped_checks` hysteresis streak (or
+/// waiting for first upload after an overlapping unwrap).
+static DEMOTE_WATCH: Mutex<Vec<DemoteWatchEntry>> = Mutex::new(Vec::new());
+static DEMOTE_WATCH_COUNT: AtomicUsize = AtomicUsize::new(0);
+/// Rotating shard cursor & remaining shard count for overflow sweeps (4 shards/call).
+static DEMOTE_SHARD_CURSOR: AtomicUsize = AtomicUsize::new(0);
+static DEMOTE_SWEEP_REM: AtomicUsize = AtomicUsize::new(0);
+
+/// Records unmapped title-memory `[start, end)` intervals so `evict_unused`
+/// checks only overlapping live multi-mip textures for mip demotion.
+pub(crate) fn note_wraps_removed(ranges: &[(usize, usize)]) {
+    if ranges.is_empty() || !trim_mips_on() {
+        return;
+    }
+    let mut q = UNWRAPPED_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+    if !q.overflow {
+        if q.ranges.len().saturating_add(ranges.len()) >= 512 {
+            q.ranges.clear();
+            q.overflow = true;
+        } else {
+            q.ranges.extend_from_slice(ranges);
+        }
+    }
+    HAS_UNWRAPPED.store(true, Ordering::Release);
+}
 
 /// Pure 3-tier RAM budget calculation for `evict_unused` and memory pressure:
 /// `(unused_high, unused_low, total_high, hard_high, target_high, pressure_pct)`.
-fn evict_budgets(ws: u64, console_ram: u64) -> (u64, u64, u64, u64, u64, u64) {
-    if ws >= (32 << 30) {
-        // High-RAM hosts (48-64+ GiB): keep a warm 384-768 MiB unused LRU cache
-        // so fast panning and camera turns never evict and re-detile textures,
-        // while keeping `tex_unused` and dead-target growth tightly bounded.
-        (768 << 20, 384 << 20, 6 << 30, 8 << 30, 1280 << 20, 65)
-    } else if ws > (16 << 30) {
-        // Mid-RAM hosts (24-36 GiB Macs, `ws` ~16-27 GiB).
-        (256 << 20, 128 << 20, 3584 << 20, 5 << 30, 960 << 20, 58)
-    } else if ws > 0 {
-        // Low-RAM hosts (16-18 GiB Macs, `ws` ~10-16 GiB).
-        (128 << 20, 64 << 20, 2 << 30, 3 << 30, 640 << 20, 50)
-    } else {
-        let uh = (console_ram / 32).clamp(128 << 20, 256 << 20);
-        let th = (console_ram / 4).clamp(512 << 20, 2 << 30);
-        (uh, uh / 2, th, th.saturating_add(1 << 30), 768 << 20, 55)
+fn evict_budgets_for_tier(tier: MemTier) -> (u64, u64, u64, u64, u64, u64) {
+    match tier {
+        // High-RAM hosts (48-64+ GiB): keep a warm 160-320 MiB unused LRU cache
+        // so camera panning never thrashes while reclaiming idle streaming bursts
+        // promptly (`dev` steady ~15-16 GiB).
+        MemTier::High => (320 << 20, 160 << 20, 5 << 30, 7 << 30, 1024 << 20, 62),
+        // Mid-RAM hosts (24-36 GiB Macs): keep 80-160 MiB unused cache.
+        MemTier::Mid => (160 << 20, 80 << 20, 3 << 30, 4608 << 20, 768 << 20, 55),
+        // Low-RAM hosts (16-18 GiB Macs): tight unused & target reclamation to
+        // stay well below macOS VM compression and swap pressure.
+        MemTier::Low => (80 << 20, 40 << 20, 1792 << 20, 2560 << 20, 512 << 20, 48),
     }
 }
 
 /// Hysteresis and pacing parameters for `evict_unused`:
 /// `(min_age_normal, min_age_over_total, demote_streak, max_demote, min_demote_bytes, min_demote_save)`.
-fn evict_pacing(ws: u64, pressure: bool) -> (u64, u64, u8, usize, u64, u64) {
+fn evict_pacing_for_tier(tier: MemTier, pressure: bool) -> (u64, u64, u8, usize, u64, u64) {
     if pressure {
-        (4, 4, 1, 32, 64 << 10, 48 << 10)
-    } else if ws >= (32 << 30) {
-        // High-RAM hosts (48-64+ GiB): ~10 s unused hysteresis and ~6 s live-mip
-        // demotion hysteresis (6 checks at 30-frame cadence) eliminate panning
-        // evict/re-detile thrash while steadily reclaiming unmapped mips.
-        (300, 60, 6, 16, 256 << 10, 192 << 10)
-    } else if ws > (16 << 30) {
-        // Mid-RAM hosts (24-36 GiB): ~5 s unused, ~2 s demotion (4 checks at 15 f).
-        (150, 45, 4, 24, 128 << 10, 96 << 10)
-    } else {
-        // Low-RAM hosts (<= 16-18 GiB): ~3 s unused, ~0.7 s demotion (2 checks at 10 f).
-        (90, 30, 2, 32, 64 << 10, 48 << 10)
+        return (4, 4, 1, 24, 64 << 10, 48 << 10);
     }
+    match tier {
+        // High-RAM (15-frame cadence): ~6 s unused grace and ~3.5 s live-mip
+        // demotion hysteresis (7 checks at 15 f) with small 16-texture batches.
+        MemTier::High => (180, 45, 7, 16, 256 << 10, 192 << 10),
+        // Mid-RAM (10-frame cadence): ~4 s unused grace, ~1.7 s demotion (5 checks).
+        MemTier::Mid => (120, 30, 5, 20, 128 << 10, 96 << 10),
+        // Low-RAM (6-frame cadence): ~2 s unused grace, ~0.6 s demotion (3 checks).
+        MemTier::Low => (60, 20, 3, 24, 64 << 10, 48 << 10),
+    }
+}
+
+/// True when cached non-target textures exceed the tier's hard ceiling (used by
+/// `memory::reap` to permit emergency eviction even during the boot grace window).
+pub(crate) fn over_hard_budget() -> bool {
+    let (_, _, _, hard_high, _, _) = evict_budgets_for_tier(mem_tier());
+    TOTAL_TEX_BYTES.load(Ordering::Relaxed) > hard_high
 }
 
 /// True when wrapped title memory plus cached textures approach the host GPU's
@@ -313,20 +446,79 @@ pub(crate) fn under_memory_pressure() -> bool {
     }
     let (wrapped, ..) = super::memory::counts();
     let tex = TOTAL_TEX_BYTES.load(Ordering::Relaxed);
-    let (_, _, _, _, _, pct) = evict_budgets(ws, 14 << 30);
+    let (_, _, _, _, _, pct) = evict_budgets_for_tier(mem_tier());
     wrapped.saturating_add(tex) >= ws.saturating_mul(pct) / 100
+}
+
+/// Descriptor-heap eviction/refresh updates queued by background `evict_unused`
+/// on `macbox metal submit` and drained on the render thread before `sync_heaps`
+/// so `macbox metal submit` never contends on `LIVE`, `slot_locks`, or `LATE`.
+static PENDING_EVICT_TARGETS: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
+static HAS_PENDING_EVICT_TARGETS: AtomicBool = AtomicBool::new(false);
+static PENDING_REFRESH_TEXTURES: Mutex<Vec<Arc<MetalTexture>>> = Mutex::new(Vec::new());
+static HAS_PENDING_REFRESH_TEXTURES: AtomicBool = AtomicBool::new(false);
+
+fn enqueue_pending_evict_targets(targets: Vec<Arc<MetalTexture>>) {
+    if targets.is_empty() {
+        return;
+    }
+    PENDING_EVICT_TARGETS.lock().unwrap_or_else(|e| e.into_inner()).extend(targets);
+    HAS_PENDING_EVICT_TARGETS.store(true, Ordering::Release);
+}
+
+fn enqueue_pending_refresh_textures(targets: Vec<Arc<MetalTexture>>) {
+    if targets.is_empty() {
+        return;
+    }
+    PENDING_REFRESH_TEXTURES.lock().unwrap_or_else(|e| e.into_inner()).extend(targets);
+    HAS_PENDING_REFRESH_TEXTURES.store(true, Ordering::Release);
+}
+
+/// Drains descriptor-slot evictions and refreshes queued by background
+/// `evict_unused` (called on the render thread in `queue::execute` right before
+/// `sync_heaps`, outside any `BUILDING` / `slot_locks` / `TEXTURES` locks).
+pub(crate) fn drain_pending_descriptor_updates() {
+    if HAS_PENDING_EVICT_TARGETS.swap(false, Ordering::AcqRel) {
+        let targets = {
+            let mut q = PENDING_EVICT_TARGETS.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *q)
+        };
+        if !targets.is_empty() {
+            crate::descriptor::metal::evict_textures(&targets);
+        }
+    }
+    if HAS_PENDING_REFRESH_TEXTURES.swap(false, Ordering::AcqRel) {
+        let targets = {
+            let mut q = PENDING_REFRESH_TEXTURES.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *q)
+        };
+        if !targets.is_empty() {
+            crate::descriptor::metal::refresh_textures(&targets);
+        }
+    }
 }
 
 /// Removes `items` from `TEXTURES` (only if still the exact `Arc` in its shard),
 /// marks each evicted, detaches its tracker asynchronously, and queues its live
 /// descriptor slots for atomic re-mirroring via `descriptor::metal::refresh_textures`.
-fn replace_live_textures(mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTexture>)>) {
+///
+/// When `non_blocking` is true (background `evict_unused` on `macbox metal submit`),
+/// any busy `TEXTURES` shard is skipped immediately and its entries are returned
+/// for retry on the next pass, and `t.try_take_tracked()` avoids blocking behind
+/// `take_dirty_batch`. When `defer_descriptor` is true, descriptor-slot refresh
+/// is deferred to `drain_pending_descriptor_updates()` on the render thread.
+fn replace_live_textures(
+    mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTexture>)>,
+    non_blocking: bool,
+    defer_descriptor: bool,
+) -> Vec<((MemoryKey, u64), usize, Arc<MetalTexture>)> {
     if items.is_empty() {
-        return;
+        return Vec::new();
     }
     items.sort_unstable_by_key(|&(_, mem, _)| (mem >> 16) & (TEXTURE_SHARDS - 1));
     let mut removed: Vec<Arc<MetalTexture>> = Vec::with_capacity(items.len());
     let mut by_remove: Vec<(usize, (MemoryKey, u64))> = Vec::with_capacity(items.len());
+    let mut skipped: Vec<((MemoryKey, u64), usize, Arc<MetalTexture>)> = Vec::new();
     let mut i = 0;
     while i < items.len() {
         let s = (items[i].1 >> 16) & (TEXTURE_SHARDS - 1);
@@ -334,7 +526,19 @@ fn replace_live_textures(mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTextu
         while j < items.len() && ((items[j].1 >> 16) & (TEXTURE_SHARDS - 1)) == s {
             j += 1;
         }
-        let mut map = TEXTURES[s].write().unwrap_or_else(|e| e.into_inner());
+        let mut map = if non_blocking {
+            match TEXTURES[s].try_write() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    skipped.extend(items[i..j].iter().cloned());
+                    i = j;
+                    continue;
+                }
+            }
+        } else {
+            TEXTURES[s].write().unwrap_or_else(|e| e.into_inner())
+        };
         if let Some(m) = map.as_mut() {
             for (k, mem, cand) in &items[i..j] {
                 if m.get(k).is_some_and(|cur| Arc::ptr_eq(cur, cand))
@@ -349,7 +553,7 @@ fn replace_live_textures(mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTextu
         i = j;
     }
     if removed.is_empty() {
-        return;
+        return skipped;
     }
     {
         let mut by = BY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
@@ -370,7 +574,8 @@ fn replace_live_textures(mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTextu
         if !t.target {
             freed_b = freed_b.saturating_add(t.est_bytes);
         }
-        if let Some(tr) = t.take_tracked() {
+        let tr = if non_blocking { t.try_take_tracked() } else { t.take_tracked() };
+        if let Some(tr) = tr {
             trackers.push(tr);
         }
     }
@@ -380,8 +585,13 @@ fn replace_live_textures(mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTextu
     if !trackers.is_empty() {
         enqueue_pending_detach(trackers);
     }
-    crate::descriptor::metal::refresh_textures(&removed);
-    drop(removed);
+    if defer_descriptor {
+        enqueue_pending_refresh_textures(removed);
+    } else {
+        crate::descriptor::metal::refresh_textures(&removed);
+        drop(removed);
+    }
+    skipped
 }
 
 /// Evicts cold, unreferenced non-target `MetalTexture`s (`live_slots == 0`) from
@@ -389,43 +599,144 @@ fn replace_live_textures(mut items: Vec<((MemoryKey, u64), usize, Arc<MetalTextu
 /// and evicts dead/overwritten render targets so `tex_heaps`/`rt_heaps` stay lean.
 pub(crate) fn evict_unused(frame: u64) {
     let ws = super::working_set();
+    let tier = mem_tier();
     let (wrapped_b, ..) = super::memory::counts();
-    let console_ram: u64 = match crate::console::current() {
-        crate::console::Console::SeriesX => 14 << 30,
-        crate::console::Console::SeriesS => 8 << 30,
+    let (unused_high, unused_low, total_high, hard_high, target_high, pressure_pct) = evict_budgets_for_tier(tier);
+    let mut unwrapped: Vec<(usize, usize)> = Vec::new();
+    if trim_mips_on() && HAS_UNWRAPPED.swap(false, Ordering::AcqRel) {
+        let (mut ranges, overflow) = {
+            let mut q = UNWRAPPED_RANGES.lock().unwrap_or_else(|e| e.into_inner());
+            let r = std::mem::take(&mut q.ranges);
+            let ov = q.overflow;
+            q.overflow = false;
+            (r, ov)
+        };
+        if overflow {
+            DEMOTE_SWEEP_REM.store(TEXTURE_SHARDS, Ordering::Release);
+        } else if !ranges.is_empty() {
+            if ranges.len() > 1 {
+                ranges.sort_unstable_by_key(|&(s, _)| s);
+                let mut merged: Vec<(usize, usize)> = Vec::with_capacity(ranges.len());
+                for (s, e) in ranges {
+                    match merged.last_mut() {
+                        Some((_, last_e)) if s <= *last_e => *last_e = (*last_e).max(e),
+                        _ => merged.push((s, e)),
+                    }
+                }
+                ranges = merged;
+            }
+            unwrapped = ranges;
+        }
+    }
+    let sweep_shards: Option<[usize; 4]> = if trim_mips_on() {
+        let rem = DEMOTE_SWEEP_REM.load(Ordering::Acquire);
+        if rem > 0 {
+            let take = rem.min(4);
+            DEMOTE_SWEEP_REM.store(rem - take, Ordering::Release);
+            let base = DEMOTE_SHARD_CURSOR.fetch_add(take, Ordering::Relaxed);
+            Some([
+                base & (TEXTURE_SHARDS - 1),
+                (base + 1) & (TEXTURE_SHARDS - 1),
+                (base + 2) & (TEXTURE_SHARDS - 1),
+                (base + 3) & (TEXTURE_SHARDS - 1),
+            ])
+        } else {
+            None
+        }
+    } else {
+        None
     };
-    let (unused_high, unused_low, total_high, hard_high, target_high, pressure_pct) = evict_budgets(ws, console_ram);
-    let unwrap_ep = super::memory::unwrap_epoch();
+    let prev_total = TOTAL_TEX_BYTES.load(Ordering::Relaxed);
+    let prev_target = LAST_TARGET_BYTES.load(Ordering::Relaxed);
+    let est_pressure = ws > 0
+        && wrapped_b.saturating_add(prev_total).saturating_add(prev_target) >= ws.saturating_mul(pressure_pct) / 100;
+    let (est_age_norm, est_age_over, _, _, est_min_demote_b, _) = evict_pacing_for_tier(tier, est_pressure);
+    let collect_age = if est_pressure {
+        est_age_norm
+    } else if prev_total > total_high.saturating_mul(7) / 8 {
+        est_age_over
+    } else {
+        est_age_norm
+    };
+    let collect_targets = prev_target > target_high || est_pressure;
+    let (un_lo, un_hi) = if unwrapped.is_empty() {
+        (usize::MAX, 0usize)
+    } else {
+        (unwrapped[0].0, unwrapped.last().unwrap().1)
+    };
+    let scan_demote = !unwrapped.is_empty() || sweep_shards.is_some();
+
     let (live_b, unused_b, target_b, pressure, min_age, max_demote, mut cands, mut target_cands, mut demote_cands) = {
         let (mut lb, mut ub, mut tb) = (0u64, 0u64, 0u64);
-        for shard in &TEXTURES {
-            let map = shard.read().unwrap_or_else(|e| e.into_inner());
-            let Some(m) = map.as_ref() else { continue };
-            for t in m.values() {
-                if t.target {
-                    tb += t.est_bytes;
+        type TargetCand = (u64, (MemoryKey, u64), usize, u64, usize);
+        type DemoteCand = (u64, (MemoryKey, u64), usize, Arc<MetalTexture>);
+        let mut cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
+        let mut target_all: Vec<TargetCand> = Vec::new();
+        let mut demote_probe: Vec<((MemoryKey, u64), Arc<MetalTexture>)> = Vec::new();
+        let mut all_shards_read = true;
+        for (shard_idx, shard) in TEXTURES.iter().enumerate() {
+            let sweep_this = sweep_shards.is_some_and(|ss| ss.contains(&shard_idx));
+            let map = match shard.try_read() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    all_shards_read = false;
                     continue;
                 }
-                if t.live_slots.load(Ordering::Acquire) > 0 {
-                    lb += t.est_bytes;
-                } else {
+            };
+            let Some(m) = map.as_ref() else { continue };
+            for (&k, t) in m {
+                let ls = t.live_slots.load(Ordering::Acquire);
+                if t.target {
+                    tb += t.est_bytes;
+                    if collect_targets {
+                        target_all.push((t.last_used.load(Ordering::Relaxed), k, t.memory, t.est_bytes, ls));
+                    }
+                    continue;
+                }
+                if ls == 0 {
                     ub += t.est_bytes;
+                    let lu = t.last_used.load(Ordering::Relaxed);
+                    if frame.saturating_sub(lu) >= collect_age {
+                        cands.push((lu, k, t.memory, t.est_bytes));
+                    }
+                } else {
+                    lb += t.est_bytes;
+                    if scan_demote
+                        && t.mips > 1
+                        && (t.kind == kind::TWO || t.kind == kind::TWO_ARRAY)
+                        && !t.spans.is_empty()
+                        && t.est_bytes >= est_min_demote_b
+                        && !t.gpu_written.load(Ordering::Relaxed)
+                    {
+                        let hit = sweep_this || {
+                            let full_len = t.spans.iter().map(|&(_, e)| e).max().unwrap_or(0);
+                            let t_end = t.memory.saturating_add(full_len);
+                            t.memory < un_hi
+                                && t_end > un_lo
+                                && overlaps_sorted_ranges(&unwrapped, t.memory, t_end)
+                        };
+                        if hit {
+                            demote_probe.push((k, t.clone()));
+                        }
+                    }
                 }
             }
         }
-        TOTAL_TEX_BYTES.store(lb.saturating_add(ub), Ordering::Relaxed);
-        let pressure = ws > 0 && wrapped_b.saturating_add(lb).saturating_add(ub).saturating_add(tb) >= ws.saturating_mul(pressure_pct) / 100;
+        if all_shards_read {
+            TOTAL_TEX_BYTES.store(lb.saturating_add(ub), Ordering::Relaxed);
+            LAST_TARGET_BYTES.store(tb, Ordering::Relaxed);
+        } else if !unwrapped.is_empty() {
+            note_wraps_removed(&unwrapped);
+        }
+        let pressure =
+            ws > 0 && wrapped_b.saturating_add(lb).saturating_add(ub).saturating_add(tb) >= ws.saturating_mul(pressure_pct) / 100;
         let (min_age_normal, min_age_over_total, req_streak, max_demote, min_demote_bytes, min_demote_save) =
-            evict_pacing(ws, pressure);
+            evict_pacing_for_tier(tier, pressure);
         let over_hard = lb + ub > hard_high || pressure;
         let unused_floor = if over_hard { 0 } else { (unused_low / 2).min(64 << 20) };
         let want_non_target = ub > unused_floor && (pressure || ub > unused_high || lb + ub > total_high);
         let want_target = tb > target_high || pressure;
-        let want_demote = trim_mips_on()
-            && (unwrap_ep != LAST_DEMOTE_UNWRAP_EPOCH.load(Ordering::Acquire) || HAS_DEMOTE_STREAK.load(Ordering::Acquire));
-        if !want_non_target && !want_target && !want_demote {
-            return;
-        }
         let min_age: u64 = if pressure {
             min_age_normal
         } else if lb + ub > total_high {
@@ -433,85 +744,109 @@ pub(crate) fn evict_unused(frame: u64) {
         } else {
             min_age_normal
         };
-        let min_target_age: u64 = if pressure { 300 } else { 600 };
-        let mut cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
-        let mut target_all: Vec<(u64, (MemoryKey, u64), usize, u64, usize)> = Vec::new();
-        let mut demote_probe: Vec<((MemoryKey, u64), Arc<MetalTexture>)> = Vec::new();
-        for shard in &TEXTURES {
-            let map = shard.read().unwrap_or_else(|e| e.into_inner());
-            let Some(m) = map.as_ref() else { continue };
-            for (&k, t) in m {
-                let lu = t.last_used.load(Ordering::Relaxed);
-                let ls = t.live_slots.load(Ordering::Acquire);
-                if t.target {
-                    if want_target {
-                        target_all.push((lu, k, t.memory, t.est_bytes, ls));
-                    }
-                } else if ls == 0 {
-                    if want_non_target && frame.saturating_sub(lu) >= min_age {
-                        cands.push((lu, k, t.memory, t.est_bytes));
-                    }
-                } else if want_demote
-                    && t.tried.load(Ordering::Relaxed)
-                    && t.mips > 1
-                    && (t.kind == kind::TWO || t.kind == kind::TWO_ARRAY)
-                    && !t.spans.is_empty()
-                    && t.est_bytes >= min_demote_bytes
-                    && !t.gpu_written.load(Ordering::Relaxed)
+        if !want_non_target {
+            cands.clear();
+        } else if min_age > collect_age {
+            cands.retain(|&(lu, ..)| frame.saturating_sub(lu) >= min_age);
+        }
+        // Merge textures already holding an active hysteresis streak in `DEMOTE_WATCH`.
+        if trim_mips_on() && DEMOTE_WATCH_COUNT.load(Ordering::Acquire) > 0 {
+            let watched = {
+                let mut w = DEMOTE_WATCH.lock().unwrap_or_else(|e| e.into_inner());
+                DEMOTE_WATCH_COUNT.store(0, Ordering::Release);
+                std::mem::take(&mut *w)
+            };
+            let mut seen: std::collections::HashSet<usize> =
+                demote_probe.iter().map(|(_, t)| Arc::as_ptr(t) as usize).collect();
+            for entry in watched {
+                let Some(t) = entry.tex.upgrade() else { continue };
+                if t.is_evicted()
+                    || t.live_slots.load(Ordering::Acquire) == 0
+                    || t.gpu_written.load(Ordering::Relaxed)
+                    || t.est_bytes < min_demote_bytes
                 {
-                    demote_probe.push((k, t.clone()));
+                    continue;
+                }
+                if seen.insert(Arc::as_ptr(&t) as usize) {
+                    demote_probe.push((entry.key, t));
                 }
             }
         }
-        // Check live multi-mip streamed textures whose leading mips were unmapped
-        // from physical pages. Never nest `METAL_PHYSICAL_RESERVATIONS` and `WRAPS`
-        // (avoids 3-way writer-blocked `SRWLOCK` cycles with `WRAPS -> PAGE_LOCKS -> METAL_PHYSICAL_RESERVATIONS`).
-        let mut demote_cands: Vec<(u64, (MemoryKey, u64), usize, Arc<MetalTexture>)> = Vec::new();
-        if want_demote {
-            let mut any_streak = false;
-            if !demote_probe.is_empty() {
-                let in_res_flags: Vec<bool> = crate::watch::with_metal_physical_guard(|phys_map| {
-                    demote_probe
+        // Check matched/watched live multi-mip streamed textures whose leading mips
+        // were unmapped from physical pages. Never nest `METAL_PHYSICAL_RESERVATIONS`
+        // and `WRAPS` (preserves strict leaf-lock ordering).
+        let mut demote_cands: Vec<DemoteCand> = Vec::new();
+        if !demote_probe.is_empty() {
+            let mut next_watch: Vec<DemoteWatchEntry> = Vec::new();
+            let mut ready_probe: Vec<((MemoryKey, u64), Arc<MetalTexture>)> = Vec::with_capacity(demote_probe.len());
+            for (k, t) in demote_probe {
+                if !t.tried.load(Ordering::Relaxed) {
+                    next_watch.push(DemoteWatchEntry { key: k, tex: Arc::downgrade(&t) });
+                } else {
+                    ready_probe.push((k, t));
+                }
+            }
+            if !ready_probe.is_empty() {
+                let in_res_flags = crate::watch::try_with_metal_physical_guard(|phys_map| {
+                    ready_probe
                         .iter()
                         .map(|(_, t)| {
                             let full_len = t.spans.iter().map(|&(_, e)| e).max().unwrap_or(0);
                             crate::watch::in_metal_physical_map(phys_map, t.memory, full_len)
                         })
-                        .collect()
+                        .collect::<Vec<bool>>()
                 });
-                super::memory::with_wraps_read(|wraps_map| {
-                    for ((k, t), in_res) in demote_probe.into_iter().zip(in_res_flags) {
-                        if !in_res {
-                            continue;
-                        }
-                        let slices = if t.kind == kind::THREE { 1 } else { t.depth_or_layers.max(1) };
-                        let wrapped_first = first_wrapped_mip_in_map(wraps_map, t.memory, &t.spans, slices, t.mips, true);
-                        if wrapped_first > t.base_mip {
-                            let shift = ((wrapped_first - t.base_mip) * 2).min(30);
-                            let new_est = (t.est_bytes >> shift).max(4096);
-                            let save = t.est_bytes.saturating_sub(new_est);
-                            if save >= min_demote_save {
-                                let streak = t.unwrapped_checks.fetch_add(1, Ordering::Relaxed).saturating_add(1);
-                                if streak >= req_streak {
-                                    demote_cands.push((save, k, t.memory, t));
+                if let Some(in_res_flags) = in_res_flags {
+                    let probed = super::memory::try_with_wraps_read(|wraps_map| {
+                        for ((k, t), &in_res) in ready_probe.iter().zip(&in_res_flags) {
+                            if !in_res {
+                                continue;
+                            }
+                            let slices = if t.kind == kind::THREE { 1 } else { t.depth_or_layers.max(1) };
+                            let wrapped_first = first_wrapped_mip_in_map(wraps_map, t.memory, &t.spans, slices, t.mips, true);
+                            if wrapped_first > t.base_mip {
+                                let shift = ((wrapped_first - t.base_mip) * 2).min(30);
+                                let new_est = (t.est_bytes >> shift).max(4096);
+                                let save = t.est_bytes.saturating_sub(new_est);
+                                if save >= min_demote_save {
+                                    let streak = t.unwrapped_checks.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+                                    if streak >= req_streak {
+                                        demote_cands.push((save, *k, t.memory, t.clone()));
+                                    } else {
+                                        next_watch.push(DemoteWatchEntry { key: *k, tex: Arc::downgrade(t) });
+                                    }
                                 } else {
-                                    any_streak = true;
+                                    t.unwrapped_checks.store(0, Ordering::Relaxed);
                                 }
-                            } else {
+                            } else if t.unwrapped_checks.load(Ordering::Relaxed) != 0 {
                                 t.unwrapped_checks.store(0, Ordering::Relaxed);
                             }
-                        } else if t.unwrapped_checks.load(Ordering::Relaxed) != 0 {
-                            t.unwrapped_checks.store(0, Ordering::Relaxed);
+                        }
+                    });
+                    if probed.is_none() {
+                        for (k, t) in ready_probe {
+                            next_watch.push(DemoteWatchEntry { key: k, tex: Arc::downgrade(&t) });
                         }
                     }
-                });
+                } else {
+                    for (k, t) in ready_probe {
+                        next_watch.push(DemoteWatchEntry { key: k, tex: Arc::downgrade(&t) });
+                    }
+                }
             }
             if demote_cands.len() > max_demote {
-                any_streak = true;
+                demote_cands.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+                for (_, k, _, t) in demote_cands.drain(max_demote..) {
+                    next_watch.push(DemoteWatchEntry { key: k, tex: Arc::downgrade(&t) });
+                }
             }
-            HAS_DEMOTE_STREAK.store(any_streak, Ordering::Release);
-            LAST_DEMOTE_UNWRAP_EPOCH.store(unwrap_ep, Ordering::Release);
+            if !next_watch.is_empty() {
+                let mut w = DEMOTE_WATCH.lock().unwrap_or_else(|e| e.into_inner());
+                w.extend(next_watch);
+                DEMOTE_WATCH_COUNT.store(w.len(), Ordering::Release);
+            }
         }
+        let min_target_age: u64 = if pressure { 300 } else { 600 };
         // Identify render targets that are safe to evict:
         // 1. Unreferenced (`live_slots == 0`) targets older than `min_target_age`.
         // 2. Aliased targets whose console memory `[mem, mem + est_bytes)` was
@@ -568,9 +903,9 @@ pub(crate) fn evict_unused(frame: u64) {
         trim_staging_pools();
     }
     let unused_floor = if over_hard { 0 } else { (unused_low / 2).min(64 << 20) };
-    // Pace normal unused evictions so panning never dumps >512 handles at once;
-    // uncap to 1024 only over the hard ceiling or under memory pressure.
-    let max_evict = if over_hard { 1024 } else { 512 };
+    // Pace normal unused evictions so each pass finishes in <0.5 ms while
+    // running frequently enough (every 5-10 frames) to outpace street streaming.
+    let max_evict = if over_hard { 768 } else { 384 };
     if !cands.is_empty() {
         cands.sort_unstable_by_key(|&(lu, _, _, _)| lu);
         let mut rem_unused = unused_b;
@@ -595,7 +930,14 @@ pub(crate) fn evict_unused(frame: u64) {
             while j < to_evict.len() && to_evict[j].0 == s {
                 j += 1;
             }
-            let mut map = TEXTURES[s].write().unwrap_or_else(|e| e.into_inner());
+            let mut map = match TEXTURES[s].try_write() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    i = j;
+                    continue;
+                }
+            };
             if let Some(m) = map.as_mut() {
                 for &(_, k, mem) in &to_evict[i..j] {
                     let ok = m.get(&k).is_some_and(|t| {
@@ -629,7 +971,7 @@ pub(crate) fn evict_unused(frame: u64) {
         let mut evicted_trackers = Vec::new();
         for t in &evicted {
             evicted_b = evicted_b.saturating_add(t.est_bytes);
-            if let Some(tr) = t.take_tracked() {
+            if let Some(tr) = t.try_take_tracked() {
                 evicted_trackers.push(tr);
             }
         }
@@ -666,7 +1008,14 @@ pub(crate) fn evict_unused(frame: u64) {
             while j < to_evict.len() && to_evict[j].0 == s {
                 j += 1;
             }
-            let mut map = TEXTURES[s].write().unwrap_or_else(|e| e.into_inner());
+            let mut map = match TEXTURES[s].try_write() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    i = j;
+                    continue;
+                }
+            };
             if let Some(m) = map.as_mut() {
                 for &(_, k, mem) in &to_evict[i..j] {
                     let ok = m.get(&k).is_some_and(|t| {
@@ -696,17 +1045,23 @@ pub(crate) fn evict_unused(frame: u64) {
             }
         }
         if !evicted.is_empty() {
-            crate::descriptor::metal::evict_textures(&evicted);
+            enqueue_pending_evict_targets(evicted);
         }
-        drop(evicted);
     }
     // Pace demotion of live streamed textures whose leading mips were unmapped:
     // shrink largest savings first, re-binding descriptor slots atomically via
     // `LATE` so the GPU keeps sampling the old texture until the compact tail uploads.
     if !demote_cands.is_empty() {
-        demote_cands.sort_unstable_by(|a, b| b.0.cmp(&a.0));
+        demote_cands.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
         let chosen: Vec<_> = demote_cands.into_iter().take(max_demote).map(|(_, k, mem, t)| (k, mem, t)).collect();
-        replace_live_textures(chosen);
+        let skipped = replace_live_textures(chosen, true, true);
+        if !skipped.is_empty() {
+            let mut w = DEMOTE_WATCH.lock().unwrap_or_else(|e| e.into_inner());
+            for (k, _, t) in skipped {
+                w.push(DemoteWatchEntry { key: k, tex: Arc::downgrade(&t) });
+            }
+            DEMOTE_WATCH_COUNT.store(w.len(), Ordering::Release);
+        }
     }
 }
 
@@ -923,6 +1278,8 @@ struct UploadCmd {
 }
 
 /// Dirty pages/checksum taken for one texture in Phase 1 before parallel detiling.
+type DirtySnapshot = (bool, bool, Vec<(usize, usize)>, Vec<(usize, usize)>, u64);
+
 struct DirtyWork {
     tex: Arc<MetalTexture>,
     tracked: bool,
@@ -1182,8 +1539,9 @@ fn detile_work_parallel(work: &[DirtyWork], stream: &mut Stream, record_stats: b
     if work.is_empty() {
         return Vec::new();
     }
-    if work.len() == 1 {
-        let prefer_small = est_dirty_bytes(&work[0]) <= SMALL_CHUNK_BYTES as u64;
+    let total_est: u64 = work.iter().map(est_dirty_bytes).sum();
+    if work.len() == 1 || (work.len() <= 4 && total_est <= (128 << 10)) {
+        let prefer_small = total_est <= SMALL_CHUNK_BYTES as u64;
         let mut cmds = Vec::new();
         let mut batch = StagingBatch::new(prefer_small);
         let mut wrapped_buf = Vec::new();
@@ -1206,14 +1564,13 @@ fn detile_work_parallel(work: &[DirtyWork], stream: &mut Stream, record_stats: b
         }
         return batch.finish().into_iter().collect();
     }
-    let workers = work.len().min(rayon::current_num_threads().clamp(2, 14));
+    let workers = work.len().min(rayon::current_num_threads().clamp(2, 8));
     let mut order: Vec<(usize, u64)> = work
         .iter()
         .enumerate()
         .map(|(i, dw)| (i, est_dirty_bytes(dw)))
         .collect();
     order.sort_unstable_by_key(|a| std::cmp::Reverse(a.1));
-    let total_est: u64 = order.iter().map(|&(_, w)| w).sum();
     let prefer_small = total_est <= (SMALL_CHUNK_BYTES as u64) * (workers as u64);
     let next = AtomicUsize::new(0);
     let results: Vec<(Vec<UploadCmd>, Option<Staging>, u64)> = (0..workers)
@@ -1485,7 +1842,7 @@ fn pixel(desc: &ResourceDesc) -> u64 {
     let host = crate::resource::pc_format(desc.format);
     if desc.flags & DEPTH_FLAG != 0 {
         return match host {
-            39 | 40 | 41 => mtl::DEPTH32_FLOAT,
+            39..=41 => mtl::DEPTH32_FLOAT,
             53 | 55 | 56 => mtl::DEPTH16_UNORM,
             19..=22 | 44..=47 => mtl::DEPTH32_FLOAT_STENCIL8,
             f => format::pixel(f),
@@ -1762,7 +2119,7 @@ pub(crate) fn promote_trimmed_for_new_wraps() {
         }
     });
     if !to_promote.is_empty() {
-        replace_live_textures(to_promote);
+        let _ = replace_live_textures(to_promote, false, false);
     }
 }
 
@@ -1776,16 +2133,13 @@ fn max_tex_dim() -> u64 {
     *CAP.get_or_init(|| {
         let cap = match std::env::var("MACBOX_METAL_MAX_TEX_DIM").ok() {
             Some(v) if !v.is_empty() => v.parse::<u64>().unwrap_or(0),
-            _ => {
-                let ws = super::working_set();
-                if ws > 0 && ws <= (14 << 30) {
-                    256
-                } else if ws > 0 && ws <= (20 << 30) {
-                    512
-                } else {
-                    0
+            _ => match mem_tier() {
+                MemTier::Low => {
+                    let ws = super::working_set();
+                    if ws > 0 && ws <= (14 << 30) { 256 } else { 512 }
                 }
-            }
+                MemTier::Mid | MemTier::High => 0,
+            },
         };
         if cap > 0 {
             tracing::info!(max_dim = cap, "MACBOX_METAL_MAX_TEX_DIM: capping streamed compressed mipmapped textures");
@@ -1886,7 +2240,7 @@ fn texture_of(memory: usize, desc: &ResourceDesc, min_mip: u32) -> Option<Arc<Me
     if !t.target {
         TOTAL_TEX_BYTES.fetch_add(t.est_bytes, Ordering::Relaxed);
     }
-    if let Some(old) = inserted_new {
+    if let Some(ref old) = inserted_new {
         if !old.target {
             TOTAL_TEX_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| Some(cur.saturating_sub(old.est_bytes))).ok();
         }
@@ -1916,6 +2270,10 @@ fn texture_of(memory: usize, desc: &ResourceDesc, min_mip: u32) -> Option<Arc<Me
         by.get_or_insert_with(HashMap::new).entry(memory).or_default().push(key);
     }
     drop(shard_guard);
+    // Drop any replaced `Arc<MetalTexture>` outside `TEXTURES[s].write()` so
+    // tracker teardown (`PAGE_LOCKS -> GUARDS`) or handle burial never nests
+    // inside a texture shard write lock.
+    drop(inserted_new);
     if t.base_mip > 0 {
         register_trimmed(key, &t);
     }
@@ -2149,13 +2507,12 @@ static FREE_LARGE_8M: Mutex<Vec<RawChunk>> = Mutex::new(Vec::new());
 
 /// The free pool chunks of `len` bytes return to, and its size limit.
 fn pool(len: usize) -> Option<(&'static Mutex<Vec<RawChunk>>, usize)> {
-    let ws = super::working_set();
-    let low_ram = ws > 0 && ws <= (16 << 30);
-    let mid_ram = ws > (16 << 30) && ws < (32 << 30);
+    let tier = mem_tier();
+    let low_ram = tier == MemTier::Low;
     let pressure = under_memory_pressure();
     let max_2m = if pressure || low_ram {
         MAX_POOLED_CHUNKS_LOW
-    } else if mid_ram {
+    } else if tier == MemTier::Mid {
         MAX_POOLED_CHUNKS_MID
     } else {
         MAX_POOLED_CHUNKS_HIGH
@@ -2163,8 +2520,8 @@ fn pool(len: usize) -> Option<(&'static Mutex<Vec<RawChunk>>, usize)> {
     match len {
         CHUNK_BYTES => Some((&FREE_CHUNKS, max_2m)),
         SMALL_CHUNK_BYTES => Some((&FREE_SMALL, if low_ram { 16 } else { MAX_POOLED_SMALL })),
-        LARGE_CHUNK_4M => Some((&FREE_LARGE_4M, if pressure { 0 } else { 1 })),
-        LARGE_CHUNK_8M => Some((&FREE_LARGE_8M, if pressure || low_ram { 0 } else { 1 })),
+        LARGE_CHUNK_4M => Some((&FREE_LARGE_4M, if pressure || low_ram { 0 } else { 1 })),
+        LARGE_CHUNK_8M => Some((&FREE_LARGE_8M, if pressure || tier != MemTier::High { 0 } else { 1 })),
         _ => None,
     }
 }
@@ -2202,13 +2559,10 @@ fn trim_staging_pools() {
 /// Periodic gentle trim of idle staging buffers so burst allocations return to
 /// `buf_heaps` once streaming settles.
 pub(crate) fn trim_idle_staging_pools() {
-    let ws = super::working_set();
-    let keep_2m = if ws > 0 && ws <= (16 << 30) {
-        2
-    } else if ws > (16 << 30) && ws < (32 << 30) {
-        4
-    } else {
-        8
+    let keep_2m = match mem_tier() {
+        MemTier::Low => 2,
+        MemTier::Mid => 4,
+        MemTier::High => 8,
     };
     let mut drop_list = Vec::new();
     {
@@ -2336,10 +2690,10 @@ impl StagingBatch {
     }
 
     fn finish(mut self) -> Option<Staging> {
-        if let Some((chunk, used)) = self.current.take() {
-            if used > 0 {
-                self.done.push(chunk);
-            }
+        if let Some((chunk, used)) = self.current.take()
+            && used > 0
+        {
+            self.done.push(chunk);
         }
         (!self.done.is_empty()).then_some(Staging { _chunks: self.done, _late: None })
     }
@@ -2415,8 +2769,8 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     let mut h6 = 0xbf58_476d_1ce4_e5b9u64;
     let mut h7 = 0x369d_ea0f_31a5_3f85u64;
     let mut nz = 0u64;
-    let mut blocks = bytes.chunks_exact(64);
-    for b in &mut blocks {
+    let (blocks, rem) = bytes.as_chunks::<64>();
+    for b in blocks {
         let w0 = u64::from_le_bytes(b[0..8].try_into().unwrap());
         let w1 = u64::from_le_bytes(b[8..16].try_into().unwrap());
         let w2 = u64::from_le_bytes(b[16..24].try_into().unwrap());
@@ -2438,13 +2792,13 @@ pub(crate) fn hash_bytes(bytes: &[u8]) -> u64 {
     let lo = ((h0 ^ h1.rotate_left(17)).wrapping_mul(PRIME) ^ h2.rotate_left(31)).wrapping_mul(PRIME) ^ h3.rotate_left(47);
     let hi = ((h4 ^ h5.rotate_left(19)).wrapping_mul(PRIME) ^ h6.rotate_left(37)).wrapping_mul(PRIME) ^ h7.rotate_left(53);
     let mut h = (lo ^ hi.rotate_left(23)).wrapping_mul(PRIME);
-    let mut tail = blocks.remainder().chunks_exact(8);
-    for c in &mut tail {
-        let w = u64::from_le_bytes(c.try_into().unwrap());
+    let (tail, tail_rem) = rem.as_chunks::<8>();
+    for &c in tail {
+        let w = u64::from_le_bytes(c);
         nz |= w;
         h = (h ^ w).wrapping_mul(PRIME);
     }
-    for &b in tail.remainder() {
+    for &b in tail_rem {
         nz |= u64::from(b);
         h = (h ^ u64::from(b)).wrapping_mul(PRIME);
     }
@@ -2456,10 +2810,35 @@ fn clean_verify_enabled() -> bool {
     *ON.get_or_init(|| std::env::var_os("MACBOX_METAL_CLEAN_VERIFY").is_none_or(|v| v != "0"))
 }
 
+/// Early-exit 8-lane zero check without polluting L1 cache with a 64 KiB static zero array.
+#[inline]
+fn is_all_zero(bytes: &[u8]) -> bool {
+    let (blocks, rem) = bytes.as_chunks::<64>();
+    for b in blocks {
+        let w0 = u64::from_le_bytes(b[0..8].try_into().unwrap());
+        let w1 = u64::from_le_bytes(b[8..16].try_into().unwrap());
+        let w2 = u64::from_le_bytes(b[16..24].try_into().unwrap());
+        let w3 = u64::from_le_bytes(b[24..32].try_into().unwrap());
+        let w4 = u64::from_le_bytes(b[32..40].try_into().unwrap());
+        let w5 = u64::from_le_bytes(b[40..48].try_into().unwrap());
+        let w6 = u64::from_le_bytes(b[48..56].try_into().unwrap());
+        let w7 = u64::from_le_bytes(b[56..64].try_into().unwrap());
+        if ((w0 | w1) | (w2 | w3) | (w4 | w5) | (w6 | w7)) != 0 {
+            return false;
+        }
+    }
+    let (tail, tail_rem) = rem.as_chunks::<8>();
+    for &c in tail {
+        if u64::from_le_bytes(c) != 0 {
+            return false;
+        }
+    }
+    tail_rem.iter().all(|&b| b == 0)
+}
+
 #[inline]
 fn verify_page_hash(bytes: &[u8], previous: u64, fast: bool) -> u64 {
-    static ZERO: [u8; crate::watch::PAGE] = [0; crate::watch::PAGE];
-    if fast && previous == 1 && ZERO.get(..bytes.len()) == Some(bytes) {
+    if fast && previous == 1 && is_all_zero(bytes) {
         return 1;
     }
     hash_bytes(bytes)
@@ -2783,6 +3162,23 @@ impl MetalTexture {
         g.take()
     }
 
+    /// Non-blocking [`take_tracked`]: returns `None` immediately when
+    /// `take_dirty_batch` holds `self.tracked`, so `macbox metal submit` never
+    /// blocks during background eviction (the tracker detaches on the next
+    /// `refresh_viewed` sweep or when the last `Arc<MetalTexture>` drops).
+    fn try_take_tracked(&self) -> Option<crate::watch::Tracked> {
+        let mut g = match self.tracked.try_lock() {
+            Ok(g) => g,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
+        };
+        self.tracked_bit.store(u32::MAX, Ordering::Relaxed);
+        if self.tracked_state.load(Ordering::Relaxed) == 1 {
+            self.tracked_state.store(0, Ordering::Release);
+        }
+        g.take()
+    }
+
     /// The GPU wrote the texture (a copy into it): mark it GPU-written so
     /// stale CPU memory is never uploaded over it (matching D3D12's `host_written`).
     pub(crate) fn gpu_wrote(&self) {
@@ -2832,7 +3228,7 @@ impl MetalTexture {
         Some(DirtyWork { tex: self.clone(), tracked, tried, copy, zero, sum })
     }
 
-    fn take_dirty_inner(&self, frame: u64, force_check: bool) -> Option<(bool, bool, Vec<(usize, usize)>, Vec<(usize, usize)>, u64)> {
+    fn take_dirty_inner(&self, frame: u64, force_check: bool) -> Option<DirtySnapshot> {
         if self.target || self.gpu_written.load(Ordering::Relaxed) {
             return None;
         }
@@ -2855,7 +3251,7 @@ impl MetalTexture {
         let is_tracked = self.ensure_tracked();
         let (copy, zero, sum) = if is_tracked {
             let g = self.tracked.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(t) = g.as_ref() else { return None };
+            let t = g.as_ref()?;
             if tried && !mip_needed && t.clean() {
                 return None;
             }
@@ -3001,21 +3397,38 @@ impl MetalTexture {
             }
         }
         let fast_verify = clean_verify_enabled();
-        // Snapshot live wrapped spans BEFORE acquiring `METAL_PHYSICAL_RESERVATIONS`
-        // so `METAL_PHYSICAL_RESERVATIONS` and `WRAPS` are never nested.
-        let likely_direct = crate::watch::with_metal_physical_read(memory, len, |ok| ok);
-        let (mut all_wrapped, full_wraps_queried) = if likely_direct {
-            let narrow = is_tracked && tried && !need_unhashed && !pre_dirty_pis.is_empty();
-            if narrow {
-                let (qlo, _) = page_range(pre_dirty_pis[0]);
-                let (_, qhi) = page_range(*pre_dirty_pis.last().unwrap());
-                (super::memory::wrapped_spans_in_into(memory + qlo, memory + qhi, wrapped_buf), qlo == 0 && qhi >= len)
-            } else {
-                (super::memory::wrapped_spans_in_into(memory, memory + len, wrapped_buf), true)
-            }
-        } else {
+        let unwrap_ep = super::memory::unwrap_epoch();
+        // Fast path for false-dirty re-uploads on textures confirmed fully wrapped
+        // since the last unmap: verify page hashes under one `METAL_PHYSICAL_RESERVATIONS`
+        // read lock with zero `WRAPS.read()` traffic.
+        let wraps_cached_all =
+            is_tracked && tried && !need_unhashed && !pre_dirty_pis.is_empty() && st.last_unwrap_epoch == Some(unwrap_ep);
+        let (likely_direct, mut all_wrapped, full_wraps_queried) = if wraps_cached_all {
             wrapped_buf.clear();
-            (false, true)
+            (true, true, true)
+        } else {
+            // Snapshot live wrapped spans BEFORE acquiring `METAL_PHYSICAL_RESERVATIONS`
+            // so `METAL_PHYSICAL_RESERVATIONS` and `WRAPS` are never nested.
+            let direct = crate::watch::with_metal_physical_read(memory, len, |ok| ok);
+            let (aw, fq) = if direct {
+                let narrow = is_tracked && tried && !need_unhashed && !pre_dirty_pis.is_empty();
+                if narrow {
+                    let (qlo, _) = page_range(pre_dirty_pis[0]);
+                    let (_, qhi) = page_range(*pre_dirty_pis.last().unwrap());
+                    (super::memory::wrapped_spans_in_into(memory + qlo, memory + qhi, wrapped_buf), qlo == 0 && qhi >= len)
+                } else {
+                    (super::memory::wrapped_spans_in_into(memory, memory + len, wrapped_buf), true)
+                }
+            } else {
+                wrapped_buf.clear();
+                (false, true)
+            };
+            if !direct || (aw && fq) {
+                st.last_unwrap_epoch = Some(unwrap_ep);
+            } else {
+                st.last_unwrap_epoch = None;
+            }
+            (direct, aw, fq)
         };
         let span_unwrapped = |in_direct_res: bool, spans: &[(usize, usize)], covered_all: bool, lo: usize, hi: usize| -> bool {
             if !likely_direct || !in_direct_res || covered_all || lo >= hi {
@@ -3583,26 +3996,31 @@ mod tests {
 
     #[test]
     fn evict_budgets_scale_cleanly_across_ram_tiers() {
-        let low = evict_budgets(12 << 30, 14 << 30);
-        let mid = evict_budgets(18 << 30, 14 << 30);
-        let high = evict_budgets(48 << 30, 14 << 30);
-        // Unused, total, hard, and target ceilings grow monotonically with host RAM
-        // while keeping high-RAM `unused_high` bounded (`768 MiB`, `unused_low = 384 MiB`).
-        assert!(low.0 < mid.0 && mid.0 < high.0 && high.0 <= (768 << 20));
+        assert_eq!(mem_tier_from(12 << 30, 16 << 30, None), MemTier::Low);
+        assert_eq!(mem_tier_from(18 << 30, 24 << 30, None), MemTier::Mid);
+        assert_eq!(mem_tier_from(27 << 30, 36 << 30, None), MemTier::Mid);
+        assert_eq!(mem_tier_from(48 << 30, 64 << 30, None), MemTier::High);
+        assert_eq!(mem_tier_from(48 << 30, 64 << 30, Some("low")), MemTier::Low);
+        assert_eq!(mem_tier_from(12 << 30, 16 << 30, Some("high")), MemTier::High);
+
+        let low = evict_budgets_for_tier(MemTier::Low);
+        let mid = evict_budgets_for_tier(MemTier::Mid);
+        let high = evict_budgets_for_tier(MemTier::High);
+        // Unused, total, hard, and target ceilings grow monotonically with RAM tier
+        // while keeping high-RAM `unused_high` tightly bounded (<= 320 MiB).
+        assert!(low.0 < mid.0 && mid.0 < high.0 && high.0 <= (320 << 20));
         assert!(low.2 < mid.2 && mid.2 < high.2);
         assert!(low.4 < mid.4 && mid.4 < high.4);
         assert!(low.5 < mid.5 && mid.5 < high.5);
         for (uh, ul, th, hh, _, _) in [low, mid, high] {
             assert!(ul < uh && th <= hh);
         }
-        let p_low = evict_pacing(12 << 30, false);
-        let p_mid = evict_pacing(24 << 30, false);
-        let p_high = evict_pacing(48 << 30, false);
-        let p_press = evict_pacing(48 << 30, true);
+        let p_low = evict_pacing_for_tier(MemTier::Low, false);
+        let p_mid = evict_pacing_for_tier(MemTier::Mid, false);
+        let p_high = evict_pacing_for_tier(MemTier::High, false);
+        let p_press = evict_pacing_for_tier(MemTier::High, true);
         assert!(p_press.0 < p_low.0 && p_low.0 < p_mid.0 && p_mid.0 < p_high.0);
         assert!(p_press.2 < p_low.2 && p_low.2 < p_mid.2 && p_mid.2 < p_high.2);
-        assert_eq!(p_high.0, 300);
-        assert_eq!(p_high.2, 6);
     }
 
     #[test]
@@ -3678,13 +4096,14 @@ mod tests {
         // 4. Unwrap mip 0..2 -> tier-scaled hysteresis holds until `req` consecutive
         //    unwrapped checks, then demotes live texture back to `base_mip == 2`.
         super::super::memory::unwrap(top_wrap_start, top_wrap_len);
-        let req = evict_pacing(super::super::working_set(), under_memory_pressure()).2;
+        let req = evict_pacing_for_tier(mem_tier(), under_memory_pressure()).2;
         for check in 1..req {
-            evict_unused(10 + u64::from(check) * 30);
+            evict_unused(10 + u64::from(check) * 10);
             assert!(!t_full.is_evicted(), "check {check}/{req} should hold hysteresis before demoting");
         }
-        evict_unused(10 + u64::from(req) * 30);
+        evict_unused(10 + u64::from(req) * 10);
         assert!(t_full.is_evicted(), "check {req}/{req} must demote live texture");
+        drain_pending_descriptor_updates();
         remove_slot(&t_full);
         let t_demoted = texture_of(base, &desc, 0).expect("demoted texture");
         assert_eq!(t_demoted.base_mip, 2, "rebuilt demoted texture must trim unwrapped mips 0..2");
@@ -3768,7 +4187,31 @@ mod tests {
 
         drop(tracker);
         super::super::memory::unwrap(base, LEN);
+        drain_pending_descriptor_updates();
         // SAFETY: ours, no longer used.
         unsafe { VirtualFree(mem.cast(), 0, MEM_RELEASE) };
+    }
+
+    /// Verifies that background `evict_unused` never blocks when `TEXTURES`
+    /// shards are write-locked by another thread, keeping `macbox metal submit`
+    /// immune to eviction lock stalls or cross-thread cycles.
+    #[test]
+    fn evict_unused_skips_busy_shards_without_blocking() {
+        let held = TEXTURES[0].write().unwrap_or_else(|e| e.into_inner());
+        let done = Arc::new(AtomicBool::new(false));
+        let done2 = done.clone();
+        let handle = std::thread::spawn(move || {
+            evict_unused(2000);
+            done2.store(true, Ordering::Release);
+        });
+        let start = std::time::Instant::now();
+        while !done.load(Ordering::Acquire) && start.elapsed() < std::time::Duration::from_secs(2) {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let finished = done.load(Ordering::Acquire);
+        drop(held);
+        handle.join().expect("evict_unused thread joined");
+        assert!(finished, "evict_unused must return without blocking while a TEXTURES shard is write-locked");
+        drain_pending_descriptor_updates();
     }
 }

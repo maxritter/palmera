@@ -514,12 +514,10 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                     let mut push_range = |first: u64, last: u64| {
                         if first < last {
                             slots_n += last - first;
-                            let mut c = first as u32;
-                            let end_u = last as u32;
-                            while c < end_u {
-                                let next = (c + 512).min(end_u);
-                                ranges.push((c, next));
-                                c = next;
+                            let (f_u, l_u) = (first as u32, last as u32);
+                            match ranges.last_mut() {
+                                Some((_, prev_end)) if *prev_end == f_u => *prev_end = l_u,
+                                _ => ranges.push((f_u, l_u)),
                             }
                         }
                     };

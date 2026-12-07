@@ -1412,8 +1412,12 @@ impl Module {
 
     /// [`FOLD`]: converts `i32` phis whose incoming values are all `bitcast
     /// f32 -> i32`, 32-bit integer constants, or other float phis — and whose
-    /// users are all `bitcast i32 -> f32` or other float phis — directly into
-    /// native `f32` phis, eliminating thousands of bitcasts across loops/joins.
+    /// Converts `i32` phis and `i32` selects that strictly carry `f32` bits —
+    /// where every value input is `bitcast f32 -> i32`, a 32-bit constant /
+    /// undef, or another float carrier, and every user is `bitcast i32 -> f32`
+    /// or another float carrier — directly into native `f32` phis and selects.
+    /// Handling phis and selects together unboxes guarded writes inside loops
+    /// (`select(active, bitcast(f), old_phi)`) in a single fixpoint pass.
     fn unbox_float_phis(&mut self) -> bool {
         let Some(f32_idx) = self
             .types
@@ -1435,6 +1439,13 @@ impl Module {
                     candidates.insert(p);
                 }
             }
+            for &i in &blk.body {
+                if matches!(self.insts[i as usize].op, Op::Select(..))
+                    && self.int_bits(self.insts[i as usize].ty) == Some(32)
+                {
+                    candidates.insert(i);
+                }
+            }
         }
         if candidates.is_empty() {
             return false;
@@ -1453,30 +1464,35 @@ impl Module {
                 });
             }
         }
-        // Only keep phis that have at least one user (avoid unboxing dead phis).
+        // Only keep carriers that have at least one user.
         candidates.retain(|p| users.get(p).is_some_and(|u| !u.is_empty()));
-        // Fixpoint prune: keep only phis whose incoming operands and users are
-        // all float bitcasts, 32-bit int constants, or other kept float phis.
+        let input_ok = |cands: &std::collections::HashSet<u32>, v: V| -> bool {
+            match v {
+                V::Inst(k) if cands.contains(&k) => true,
+                V::Inst(k) => matches!(
+                    self.insts[k as usize].op,
+                    Op::Cast(Cast::Bitcast, z) if self.type_of(z) == f32_ty
+                ),
+                V::Const(c) => matches!(
+                    self.consts[c as usize],
+                    (ty, Const::Int(_) | Const::Undef) if self.int_bits(ty) == Some(32)
+                ),
+                _ => false,
+            }
+        };
+        // Fixpoint prune: keep only phis/selects whose value inputs and users
+        // are all float bitcasts, 32-bit int constants/undefs, or other kept
+        // float carriers.
         loop {
             let mut removed = Vec::new();
             for &p in &candidates {
-                let Op::Phi(inc) = &self.insts[p as usize].op else {
-                    removed.push(p);
-                    continue;
+                let inc_ok = match &self.insts[p as usize].op {
+                    Op::Phi(inc) => {
+                        !inc.is_empty() && inc.iter().all(|&(v, _)| input_ok(&candidates, v))
+                    }
+                    Op::Select(_, t, f) => input_ok(&candidates, *t) && input_ok(&candidates, *f),
+                    _ => false,
                 };
-                let inc_ok = !inc.is_empty()
-                    && inc.iter().all(|&(v, _)| match v {
-                        V::Inst(k) if candidates.contains(&k) => true,
-                        V::Inst(k) => matches!(
-                            self.insts[k as usize].op,
-                            Op::Cast(Cast::Bitcast, z) if self.type_of(z) == f32_ty
-                        ),
-                        V::Const(c) => matches!(
-                            self.consts[c as usize],
-                            (ty, Const::Int(_)) if self.int_bits(ty) == Some(32)
-                        ),
-                        _ => false,
-                    });
                 let users_ok = inc_ok
                     && users.get(&p).is_some_and(|us| {
                         us.iter().all(|&u| {
@@ -1504,39 +1520,103 @@ impl Module {
         if candidates.is_empty() {
             return false;
         }
-        // Rewrite each kept phi to `f32` and replace all `bitcast(phi -> f32)`
-        // users with `phi` directly.
+        // Keep only components that actually touch at least one real `f32`
+        // bitcast input or user (never convert pure-constant integer cycles).
+        let mut touches_float: std::collections::HashSet<u32> = std::collections::HashSet::new();
+        let mut work: Vec<u32> = Vec::new();
+        let is_f32_cast_input = |cands: &std::collections::HashSet<u32>, v: V| -> bool {
+            matches!(v, V::Inst(k) if !cands.contains(&k))
+        };
+        for &p in &candidates {
+            let has_in = match &self.insts[p as usize].op {
+                Op::Phi(inc) => inc.iter().any(|&(v, _)| is_f32_cast_input(&candidates, v)),
+                Op::Select(_, t, f) => {
+                    is_f32_cast_input(&candidates, *t) || is_f32_cast_input(&candidates, *f)
+                }
+                _ => false,
+            };
+            let has_out = users
+                .get(&p)
+                .is_some_and(|us| us.iter().any(|&u| !candidates.contains(&u)));
+            if (has_in || has_out) && touches_float.insert(p) {
+                work.push(p);
+            }
+        }
+        while let Some(p) = work.pop() {
+            match &self.insts[p as usize].op {
+                Op::Phi(inc) => {
+                    for &(v, _) in inc {
+                        if let V::Inst(k) = v
+                            && candidates.contains(&k)
+                            && touches_float.insert(k)
+                        {
+                            work.push(k);
+                        }
+                    }
+                }
+                Op::Select(_, t, f) => {
+                    for v in [*t, *f] {
+                        if let V::Inst(k) = v
+                            && candidates.contains(&k)
+                            && touches_float.insert(k)
+                        {
+                            work.push(k);
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if let Some(us) = users.get(&p) {
+                for &u in us {
+                    if candidates.contains(&u) && touches_float.insert(u) {
+                        work.push(u);
+                    }
+                }
+            }
+        }
+        candidates = touches_float;
+        if candidates.is_empty() {
+            return false;
+        }
+        // Rewrite each kept phi/select to `f32` and replace all outgoing
+        // `bitcast(carrier -> f32)` users with `carrier` directly.
         let mut repl: Vec<Option<V>> = vec![None; self.insts.len()];
         let mut kept_list: Vec<u32> = candidates.iter().copied().collect();
         kept_list.sort_unstable();
-        for p in kept_list {
-            let Op::Phi(inc) = self.insts[p as usize].op.clone() else {
-                continue;
-            };
-            let new_inc: Vec<(V, usize)> = inc
-                .into_iter()
-                .map(|(v, from)| {
-                    let nv = match v {
-                        V::Inst(k) if candidates.contains(&k) => v,
-                        V::Inst(k) => {
-                            let Op::Cast(Cast::Bitcast, z) = self.insts[k as usize].op else {
-                                unreachable!()
-                            };
-                            z
-                        }
-                        V::Const(c) => {
-                            let Const::Int(bits) = self.consts[c as usize].1 else {
-                                unreachable!()
-                            };
-                            self.f32(bits as u32)
-                        }
-                        _ => unreachable!(),
+        let convert_val = |m: &mut Self, v: V| -> V {
+            match v {
+                V::Inst(k) if candidates.contains(&k) => v,
+                V::Inst(k) => {
+                    let Op::Cast(Cast::Bitcast, z) = m.insts[k as usize].op else {
+                        unreachable!()
                     };
-                    (nv, from)
-                })
-                .collect();
+                    z
+                }
+                V::Const(c) => match m.consts[c as usize].1 {
+                    Const::Int(bits) => m.f32(bits as u32),
+                    Const::Undef => m.undef(f32_ty),
+                    _ => unreachable!(),
+                },
+                _ => unreachable!(),
+            }
+        };
+        for p in kept_list {
+            let op = self.insts[p as usize].op.clone();
+            let new_op = match op {
+                Op::Phi(inc) => Op::Phi(
+                    inc.into_iter()
+                        .map(|(v, from)| (convert_val(self, v), from))
+                        .collect(),
+                ),
+                Op::Select(cond, t, f) => {
+                    let nt = convert_val(self, t);
+                    let nf = convert_val(self, f);
+                    Op::Select(cond, nt, nf)
+                }
+                _ => continue,
+            };
             self.insts[p as usize].ty = f32_ty;
-            self.insts[p as usize].op = Op::Phi(new_inc);
+            self.insts[p as usize].op = new_op;
             if let Some(us) = users.get(&p) {
                 for &u in us {
                     if !candidates.contains(&u) {
@@ -2945,6 +3025,70 @@ mod tests {
         let V::Inst(acc_id) = acc else { unreachable!() };
         assert_eq!(m.insts[dphi_id as usize].ty, f32t, "diamond phi must unbox to f32");
         assert_eq!(m.insts[acc_id as usize].ty, f32t, "loop phi must unbox to f32");
+        let head_bitcasts = m.blocks[head]
+            .body
+            .iter()
+            .filter(|&&i| matches!(m.insts[i as usize].op, Op::Cast(Cast::Bitcast, _)))
+            .count();
+        assert_eq!(head_bitcasts, 0, "loop body must have zero float/int bitcasts");
+        m.write();
+    }
+
+    #[test]
+    fn unbox_float_carriers_handles_coupled_select_and_phi_in_loop() {
+        let Kit {
+            mut m,
+            b: entry,
+            reads,
+            writes,
+            ..
+        } = kit();
+        let i32t = m.int(32);
+        let f32t = m.float();
+        let k0 = m.i32(0);
+        let k1 = m.i32(1);
+        let k4 = m.i32(4);
+        let f_one = m.f32(1.0f32.to_bits());
+        let zero_bits = m.i32(0);
+
+        let x = m.call(entry, reads, vec![k0, k0]);
+        let y = m.call(entry, reads, vec![k1, k0]);
+        let active = m.cmp(entry, pred::NE, y, k0);
+        let head = m.new_block();
+        let exit = m.new_block();
+        m.blocks[entry].term = Some(Term::Br(head));
+
+        // Guarded-write loop: `i32` phi feeds into `select(active, bitcast(f32->i32), phi)`
+        // which feeds back into `phi` — coupled Phi+Select cycle.
+        let iv = m.phi(head, i32t);
+        let acc = m.phi(head, i32t);
+        let acc_f = m.cast(head, Cast::Bitcast, acc, f32t);
+        let x_f = m.cast(head, Cast::Bitcast, x, f32t);
+        let sum_f = m.bin(head, Bin::Add, acc_f, x_f);
+        let sum_i = m.cast(head, Cast::Bitcast, sum_f, i32t);
+        let guarded = m.select(head, active, sum_i, acc);
+        let next_iv = m.bin(head, Bin::Add, iv, k1);
+        let more = m.cmp(head, pred::IULT, next_iv, k4);
+        m.blocks[head].term = Some(Term::CondBr(more, head, exit));
+        m.set_phi(iv, vec![(k0, entry), (next_iv, head)]);
+        m.set_phi(acc, vec![(zero_bits, entry), (guarded, head)]);
+
+        let out_f = m.cast(exit, Cast::Bitcast, guarded, f32t);
+        let out_plus = m.bin(exit, Bin::Add, out_f, f_one);
+        let out_i = m.cast(exit, Cast::Bitcast, out_plus, i32t);
+        m.call(exit, writes, vec![out_i, k0]);
+        m.blocks[exit].term = Some(Term::Ret);
+
+        let inputs = [1.5f32.to_bits(), 1];
+        let before = run(&m, &inputs);
+        m.optimise(ALL);
+        let after = run(&m, &inputs);
+        assert_eq!(after, before, "coupled phi+select unboxing must be bit-exact");
+
+        let V::Inst(acc_id) = acc else { unreachable!() };
+        let V::Inst(sel_id) = guarded else { unreachable!() };
+        assert_eq!(m.insts[acc_id as usize].ty, f32t, "loop phi must unbox to f32");
+        assert_eq!(m.insts[sel_id as usize].ty, f32t, "guarded select must unbox to f32");
         let head_bitcasts = m.blocks[head]
             .body
             .iter()

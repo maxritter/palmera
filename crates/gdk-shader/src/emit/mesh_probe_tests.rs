@@ -582,10 +582,10 @@ mod gpu {
                 }
             }
         }
-        if let Some(drawn) = m.given.drawn {
-            if drawn != (m.given.total.is_none() && m.given.other.is_none()) {
-                write!(m.note, " [drawn {drawn}]").expect("a string");
-            }
+        if let Some(drawn) = m.given.drawn
+            && drawn != (m.given.total.is_none() && m.given.other.is_none())
+        {
+            write!(m.note, " [drawn {drawn}]").expect("a string");
         }
         Ok(m)
     }

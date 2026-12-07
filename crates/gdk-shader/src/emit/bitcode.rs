@@ -248,6 +248,10 @@ pub(crate) struct Module {
     /// Unfilled SSA phis proven to have no constant incoming arms (so
     /// `maybe_constant` does not treat every loop/join value as a constant).
     pub non_const_phis: crate::structure::Set<V>,
+    /// Unfilled SSA phis proven unable to fold to a compile-time f32 denormal
+    /// constant (every constant incoming arm is non-denormal and every other
+    /// arm is non-constant), safe for hardware DAZ compares/adds.
+    pub daz_safe_phis: crate::structure::Set<V>,
 }
 
 impl Module {
@@ -369,6 +373,58 @@ impl Module {
             };
             seen.insert(v, r);
             r
+        }
+        walk(self, v, &mut HashMap::new())
+    }
+
+    /// Whether `v` could fold to a compile-time f32 denormal constant under
+    /// host LLVM constant folding (which evaluates IEEE rather than DAZ).
+    /// Non-denormal 32-bit constants (`±0.0`, normals, `±inf`, `NaN`) and
+    /// runtime values (including loop phis initialized to non-denormal
+    /// constants like `0.0` or `1.0`) return `false`.
+    pub fn maybe_denormal_constant(&self, v: V) -> bool {
+        fn is_denormal_bits(bits: u32) -> bool {
+            bits & 0x7F80_0000 == 0 && bits & 0x7FFF_FFFF != 0
+        }
+        fn walk(m: &Module, v: V, seen: &mut HashMap<V, bool>) -> bool {
+            match v {
+                V::Const(c) => match m.consts[c as usize] {
+                    (ty, Const::Int(k)) if m.types[ty.0 as usize] == TypeDef::Int(32) => {
+                        is_denormal_bits(k as u32)
+                    }
+                    (_, Const::Float(bits)) => is_denormal_bits(bits),
+                    _ => true,
+                },
+                V::Inst(i) => {
+                    if let Some(&r) = seen.get(&v) {
+                        return r;
+                    }
+                    if seen.len() > 1024 {
+                        return true;
+                    }
+                    seen.insert(v, true);
+                    let r = match &m.insts[i as usize].op {
+                        Op::Cast(Cast::Bitcast, a) => walk(m, *a, seen),
+                        Op::Select(_, t, f) => walk(m, *t, seen) || walk(m, *f, seen),
+                        Op::Phi(inc) => {
+                            if inc.is_empty() {
+                                !m.daz_safe_phis.contains(&v) && !m.non_const_phis.contains(&v)
+                            } else {
+                                inc.iter().any(|&(x, _)| walk(m, x, seen))
+                            }
+                        }
+                        Op::Bin(..)
+                        | Op::Cmp(..)
+                        | Op::Cast(..)
+                        | Op::Extract(..)
+                        | Op::Call(..) => m.maybe_constant(v),
+                        _ => false,
+                    };
+                    seen.insert(v, r);
+                    r
+                }
+                _ => true,
+            }
         }
         walk(self, v, &mut HashMap::new())
     }

@@ -250,7 +250,7 @@ impl Title for TitleMemory {
     }
 
     fn dword(&mut self, address: u64) -> Option<u32> {
-        if address % 4 != 0 || address == 0 {
+        if !address.is_multiple_of(4) || address == 0 {
             return None;
         }
         let word = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]);

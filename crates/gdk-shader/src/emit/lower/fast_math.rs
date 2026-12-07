@@ -134,32 +134,43 @@ pub(super) struct Known {
 
 impl Lower<'_> {
     /// Notes that an unfilled DXIL data phi `phi_v` for IR `ir_phi` cannot fold
-    /// to a compile-time constant when every already-lowered incoming arm is
-    /// non-constant and every not-yet-lowered incoming arm is non-constant in
-    /// the IR.
+    /// to a compile-time constant (`non_const_phis`) and/or cannot fold to a
+    /// compile-time f32 denormal constant (`daz_safe_phis`, allowing loop
+    /// accumulators initialized to `0.0`/`1.0`/normal constants to use DAZ).
     pub(super) fn note_phi_non_const(&mut self, phi_v: V, ir_phi: &crate::ir::Phi) {
         if !self.x.mac.fast_flush || ir_phi.args.is_empty() {
             return;
         }
         let mut saw_lowered = false;
+        let mut all_non_const = true;
+        let mut all_daz_safe = true;
         for &arg in &ir_phi.args {
             match self.vals.get(&arg) {
                 Some(&Val::I32(x)) => {
                     if self.s.m.maybe_constant(x) {
-                        return;
+                        all_non_const = false;
+                    }
+                    if self.s.m.maybe_denormal_constant(x) {
+                        all_daz_safe = false;
                     }
                     saw_lowered = true;
                 }
                 Some(_) => return,
                 None => {
                     if self.ir_maybe_const.contains(&arg) {
-                        return;
+                        all_non_const = false;
+                        all_daz_safe = false;
                     }
                 }
             }
         }
         if saw_lowered {
-            self.s.m.non_const_phis.insert(phi_v);
+            if all_non_const {
+                self.s.m.non_const_phis.insert(phi_v);
+            }
+            if all_daz_safe {
+                self.s.m.daz_safe_phis.insert(phi_v);
+            }
         }
     }
 
@@ -526,10 +537,13 @@ impl Lower<'_> {
     }
 
     /// Whether the host compares and adds `operands` with denormals read as
-    /// zeros where it may (Apple GPUs, [`Mac::fast_flush`]): none is a
-    /// constant, which its compiler would fold as IEEE numbers.
+    /// zeros where it may (Apple GPUs, [`Mac::fast_flush`]): none can fold to
+    /// a compile-time f32 denormal constant under host LLVM constant folding.
     pub(super) fn daz(&self, operands: &[V]) -> bool {
-        self.x.mac.fast_flush && !operands.iter().any(|&v| self.s.m.maybe_constant(v))
+        self.x.mac.fast_flush
+            && !operands
+                .iter()
+                .any(|&v| self.s.m.maybe_denormal_constant(v))
     }
 
     /// [`Self::max_min`] of operands without denormals: the host's, except

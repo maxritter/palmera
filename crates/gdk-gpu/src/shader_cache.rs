@@ -767,10 +767,13 @@ fn linked_key(
 }
 
 #[cfg(any(windows, test))]
+type LinkedShaderResult = Result<(HostShader, Option<HostShader>), String>;
+
+#[cfg(any(windows, test))]
 struct TranslateLinked<F> {
     translate: F,
     ran: AtomicBool,
-    made: Mutex<Option<Result<(HostShader, Option<HostShader>), String>>>,
+    made: Mutex<Option<LinkedShaderResult>>,
 }
 
 #[cfg(any(windows, test))]

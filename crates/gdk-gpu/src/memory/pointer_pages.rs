@@ -200,18 +200,15 @@ pub(crate) fn is_never_allocated(missed: Missed) -> bool {
         return false;
     }
     let now = crate::frame::current();
-    let free = {
-        let mut verdicts = VERDICTS.lock().unwrap_or_else(|e| e.into_inner());
-        match verdicts.get(&at) {
-            Some(&(when, free)) if now.saturating_sub(when) < VERDICT_FRAMES => free,
-            _ => {
-                let free = free_span(at, span);
-                verdicts.insert(at, (now, free));
-                free
-            }
+    let mut verdicts = VERDICTS.lock().unwrap_or_else(|e| e.into_inner());
+    match verdicts.get(&at) {
+        Some(&(when, free)) if now.saturating_sub(when) < VERDICT_FRAMES => free,
+        _ => {
+            let free = free_span(at, span);
+            verdicts.insert(at, (now, free));
+            free
         }
-    };
-    free
+    }
 }
 
 /// Whether `[at, at + span)` is free memory in the host's memory map, all
@@ -236,7 +233,7 @@ pub(crate) fn take_unallocated() -> u64 {
 /// block) is the null page: region 0's first page.
 pub(crate) fn is_null_page(blocks: &[usize], entry: usize, block_len: usize) -> bool {
     let block = entry / block_len;
-    block != 0 && blocks.get(block) == Some(&0) && entry % block_len == 0
+    block != 0 && blocks.get(block) == Some(&0) && entry.is_multiple_of(block_len)
 }
 
 #[cfg(test)]

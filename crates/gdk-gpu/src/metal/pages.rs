@@ -384,7 +384,7 @@ pub(crate) fn buffer_released(start: u64, len: u64) {
 /// copies it on first use: the title buffer holding it, else a window of
 /// [`WINDOW`] bytes around it, kept for the run.
 pub(crate) fn name_holding(address: u64, len: u64) {
-    if address < 0x10000 || address >= TOP {
+    if !(0x10000..TOP).contains(&address) {
         return;
     }
     if is_page_covered(address) {
@@ -568,8 +568,8 @@ pub(crate) fn drain_bitmap() -> u64 {
     // 64 KiB aligned; `AtomicU64` shares the layout of `u64`.
     let words = unsafe { std::slice::from_raw_parts(b.at.cast::<AtomicU64>(), total_words) };
     let mut marked = 0u64;
-    for blk in 1..=n_blocks {
-        let region = u64::from(BLOCK_REGION[blk].load(Ordering::Acquire)) << 28;
+    for (blk, blk_region) in BLOCK_REGION.iter().enumerate().take(n_blocks + 1).skip(1) {
+        let region = u64::from(blk_region.load(Ordering::Acquire)) << 28;
         let base_word = blk * WORDS_PER_BLOCK;
         let mut run: Option<(usize, usize)> = None;
         for w in 0..WORDS_PER_BLOCK {

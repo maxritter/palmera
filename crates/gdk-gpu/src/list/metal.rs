@@ -56,6 +56,7 @@ pub(crate) struct RectExpand {
 
 // SAFETY: `dst_ptr` points into the Metal shared buffer `handle`, owned here.
 unsafe impl Send for RectExpand {}
+// SAFETY: `dst_ptr` is written only from the single submission path owning the segment.
 unsafe impl Sync for RectExpand {}
 
 impl Drop for RectExpand {
@@ -92,6 +93,7 @@ pub(crate) struct BufferUpload {
 
 // SAFETY: `dst_ptr` points into the Metal shared buffer `handle`, owned here.
 unsafe impl Send for BufferUpload {}
+// SAFETY: `dst_ptr` is written only from the single submission path owning the segment.
 unsafe impl Sync for BufferUpload {}
 
 impl Drop for BufferUpload {
@@ -115,6 +117,7 @@ pub(crate) struct BufferDownload {
 
 // SAFETY: `src_ptr` points into the Metal shared buffer `handle`, owned here.
 unsafe impl Send for BufferDownload {}
+// SAFETY: `src_ptr` is read only after GPU completion from the owning segment.
 unsafe impl Sync for BufferDownload {}
 
 impl Drop for BufferDownload {
@@ -209,7 +212,7 @@ impl Segment {
                 let idx_stride = if wide { 4 } else { 2 };
                 let mut raw_idx = vec![0u8; count.saturating_mul(idx_stride)];
                 if crate::host::read_into(idx_va as *const u8, &mut raw_idx) {
-                    let max_vtx = if r.stride > 0 { r.src_size / r.stride } else { 0 };
+                    let max_vtx = r.src_size.checked_div(r.stride).unwrap_or(0);
                     for i in 0..count {
                         let raw = if wide {
                             u32::from_le_bytes(raw_idx[i * 4..i * 4 + 4].try_into().unwrap()) as i64
@@ -792,10 +795,8 @@ impl Recording {
                 return Some(p);
             }
             if let Some(p) = caches.wrap_sets[set_idx][1].lookup(stamp, va, end_need) {
-                let e = caches.wrap_sets[set_idx][1];
-                caches.wrap_sets[set_idx][1] = caches.wrap_sets[set_idx][0];
-                caches.wrap_sets[set_idx][0] = e;
-                caches.wrap_mru = e;
+                caches.wrap_sets[set_idx].swap(0, 1);
+                caches.wrap_mru = caches.wrap_sets[set_idx][0];
                 return Some(p);
             }
         }
@@ -1523,17 +1524,16 @@ impl Recording {
                                     let byte = base + u.index as usize * 4;
                                     if u.dword == gdk_shader::emit::ROOT_VIEW_OFFSET {
                                         arg_fixes.push(ArgFix::WrapOffset { byte, va: address });
-                                    } else if u.dword == gdk_shader::emit::ROOT_SRV_VIEW
-                                        || u.dword == gdk_shader::emit::ROOT_UAV_VIEW
+                                    } else if (u.dword == gdk_shader::emit::ROOT_SRV_VIEW
+                                        || u.dword == gdk_shader::emit::ROOT_UAV_VIEW)
+                                        && let Some(first) = self.view_twin().and_then(|tw| tw.pair_first())
                                     {
-                                        if let Some(first) = self.view_twin().and_then(|tw| tw.pair_first()) {
-                                            arg_fixes.push(ArgFix::PairIndex {
-                                                byte,
-                                                va: address,
-                                                first,
-                                                uav: u.dword == gdk_shader::emit::ROOT_UAV_VIEW,
-                                            });
-                                        }
+                                        arg_fixes.push(ArgFix::PairIndex {
+                                            byte,
+                                            va: address,
+                                            first,
+                                            uav: u.dword == gdk_shader::emit::ROOT_UAV_VIEW,
+                                        });
                                     }
                                 }
                             }
@@ -1810,7 +1810,7 @@ impl Recording {
             return true;
         }
         self.end_pass();
-        let mut color_meta: Vec<Option<(Attachment, Arc<MetalTexture>, u32, u64)>> = Vec::with_capacity(self.colors.len());
+        let mut color_meta: Vec<Option<ColorAttachmentMeta>> = Vec::with_capacity(self.colors.len());
         let mut size = (0, 0);
         let mut layers = u32::MAX;
         let mut back_colors = Vec::new();
@@ -1974,7 +1974,7 @@ impl Recording {
     /// Metal staging buffers for a triangle-list draw of `rects * 6` vertices from 0.
     fn bind_draw_rects(
         &mut self,
-        expand: Option<(u32, u32, Option<(u64, bool, i32)>)>,
+        expand: Option<RectExpandArgs>,
     ) -> Option<&'static crate::pipeline::metal::MetalPipeline> {
         let p = crate::pipeline::metal_pipeline(self.pipeline as This).filter(|p| !p.compute)?;
         self.pending_twin_uses.clear();
@@ -1991,8 +1991,8 @@ impl Recording {
         .then(|| p.rect_geometry().map(|(h, _)| h))
         .flatten();
         let use_geo = p.geometry.is_some() || lazy_rect_handle.is_some();
-        for i in 0..n_stages {
-            let stage = match p.stages[i].1 {
+        for (i, (entry, &(_, vis))) in stages.iter_mut().zip(p.stages.iter()).enumerate() {
+            let stage = match vis {
                 Visibility::Pixel => RenderStage::Fragment,
                 Visibility::Mesh => RenderStage::Mesh,
                 // The converter's geometry emulation runs the vertex
@@ -2000,7 +2000,6 @@ impl Recording {
                 _ if use_geo => RenderStage::Object,
                 _ => RenderStage::Vertex,
             };
-            let entry = &mut stages[i];
             entry.0 = stage;
             if !self.arguments_into(p, i, false, &mut entry.1, &mut entry.2) {
                 ok_stages = false;
@@ -2216,7 +2215,11 @@ fn view_level_and_slice(words: &[u32; 7], depth: bool) -> (u32, u32) {
 /// texture has not (a pass with one faults the GPU).
 static OUT_OF_RANGE_VIEWS: AtomicU64 = AtomicU64::new(0);
 
-fn attachment(r: &RtvRecord, depth: bool) -> Option<(Attachment, Arc<MetalTexture>, (u32, u32), u32, u64)> {
+type ColorAttachmentMeta = (Attachment, Arc<MetalTexture>, u32, u64);
+type RectExpandArgs = (u32, u32, Option<(u64, bool, i32)>);
+type ResolvedAttachment = (Attachment, Arc<MetalTexture>, (u32, u32), u32, u64);
+
+fn attachment(r: &RtvRecord, depth: bool) -> Option<ResolvedAttachment> {
     let t = crate::metal::texture::texture(r.resource)?;
     let (_, words) = r.key();
     let (described, format) = (words[0] != 0, words[1]);
@@ -3162,9 +3165,11 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
                     may_affect_indirect = true;
                     all_textures = false;
                     all_buffers = false;
-                    if (gb.sync_before & SYNC_COMPUTE) != 0 && (gb.sync_after & SYNC_COMPUTE) != 0 {
-                        needs_compute_barrier = true;
-                    } else if gb.access_before == 0 || gb.access_after == 0 || ((gb.access_before | gb.access_after) & ACCESS_UAV) != 0 {
+                    if ((gb.sync_before & SYNC_COMPUTE) != 0 && (gb.sync_after & SYNC_COMPUTE) != 0)
+                        || gb.access_before == 0
+                        || gb.access_after == 0
+                        || ((gb.access_before | gb.access_after) & ACCESS_UAV) != 0
+                    {
                         needs_compute_barrier = true;
                     }
                     if (gb.sync_before & SYNC_RENDER) != 0 && (gb.sync_after & SYNC_RENDER) != 0 {

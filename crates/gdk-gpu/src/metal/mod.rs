@@ -307,7 +307,7 @@ impl Metal {
 
     /// A compute pipeline from a DXIL container that carries its root
     /// signature (conservative buffer+texture write/touch masks).
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[allow(dead_code)]
     pub(crate) fn compute_pipeline(&self, dxil: &[u8]) -> Result<ComputePipeline, String> {
         self.compute_pipeline_with_access(dxil, 3, 3)
     }

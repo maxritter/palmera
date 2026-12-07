@@ -765,7 +765,7 @@ struct Picture {
 /// greatest difference of a channel.
 fn differing(a: &[u8], b: &[u8]) -> (usize, u8) {
     let (mut n, mut most) = (0, 0);
-    for (x, y) in a.chunks_exact(3).zip(b.chunks_exact(3)) {
+    for (x, y) in a.as_chunks::<3>().0.iter().zip(b.as_chunks::<3>().0) {
         if x != y {
             n += 1;
             most = most.max(x.iter().zip(y).map(|(p, q)| p.abs_diff(*q)).max().unwrap_or(0));
@@ -1188,8 +1188,8 @@ impl Player {
             plain_made += u32::from(!castable.is_empty() && newer.is_none());
             match (result, made) {
                 (Ok(()), Some(res)) => {
-                    // SAFETY: a live resource.
                     let va = if is_buffer {
+                        // SAFETY: a live resource.
                         unsafe { res.GetGPUVirtualAddress() }
                     } else {
                         0
@@ -1469,7 +1469,7 @@ impl Player {
             }
         }
         let mut kinds: Vec<(&str, u32)> = kinds.into_iter().collect();
-        kinds.sort_by(|a, b| b.1.cmp(&a.1));
+        kinds.sort_by_key(|a| std::cmp::Reverse(a.1));
         let mut text = kinds
             .iter()
             .take(4)
@@ -2245,30 +2245,31 @@ impl Player {
                 }
             })
             .collect();
-        let all = std::sync::Mutex::new(mapped.iter_mut());
-        std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    loop {
-                        let Some(m) = all.lock().unwrap_or_else(|e| e.into_inner()).next() else {
-                            break;
-                        };
-                        for &(at, len, _) in &m.runs {
-                            let (from, to) = (at as usize, ((at + len) as usize).min(m.size));
-                            for page in (from..to).step_by(PAGE) {
-                                let n = PAGE.min(m.size - page);
-                                // SAFETY: a page of the buffer's mapping.
-                                let bytes = unsafe {
-                                    std::slice::from_raw_parts((m.at + page) as *const u8, n)
-                                };
-                                m.pages[page / PAGE] = plain::page_hash(bytes);
+        {
+            let all = std::sync::Mutex::new(mapped.iter_mut());
+            std::thread::scope(|scope| {
+                for _ in 0..8 {
+                    scope.spawn(|| {
+                        loop {
+                            let Some(m) = all.lock().unwrap_or_else(|e| e.into_inner()).next() else {
+                                break;
+                            };
+                            for &(at, len, _) in &m.runs {
+                                let (from, to) = (at as usize, ((at + len) as usize).min(m.size));
+                                for page in (from..to).step_by(PAGE) {
+                                    let n = PAGE.min(m.size - page);
+                                    // SAFETY: a page of the buffer's mapping.
+                                    let bytes = unsafe {
+                                        std::slice::from_raw_parts((m.at + page) as *const u8, n)
+                                    };
+                                    m.pages[page / PAGE] = plain::page_hash(bytes);
+                                }
                             }
                         }
-                    }
-                });
-            }
-        });
-        drop(all);
+                    });
+                }
+            });
+        }
         self.mapped = mapped;
         Ok(())
     }
@@ -4259,7 +4260,8 @@ impl Player {
             .categories
             .sort_by(|a, b| key(b.1, b.3).total_cmp(&key(a.1, a.3)));
         // Pipelines of the same shaders together.
-        let mut groups: Vec<(String, Vec<u32>, f64, u32, Option<f64>)> = Vec::new();
+        type ShaderGroup = (String, Vec<u32>, f64, u32, Option<f64>);
+        let mut groups: Vec<ShaderGroup> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
         for (pso, ms, n, of_frame) in shaders {
             let key = if pso & COPY_TO != 0 {

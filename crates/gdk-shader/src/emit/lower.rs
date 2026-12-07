@@ -251,7 +251,7 @@ thread_local! {
     pub(crate) static MARK_SHOWN: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg(any(test, all(windows, feature = "host")))]
 pub(crate) fn lower(parts: &Parts) -> Result<Lowered, ShaderError> {
     lower_with(parts, None, None)
 }
@@ -3715,12 +3715,18 @@ impl<'a> Lower<'a> {
                 let k = self.s.m.f32(factor.to_bits());
                 let r = self.ftz(f);
                 let r = self.s.m.bin(c, Bin::Mul, r, k);
-                let x = self.as_int(r);
-                let (exp, zero) = (self.s.m.i32(0x7F80_0000), self.s.m.i32(0));
-                let e = self.s.m.bin(c, Bin::And, x, exp);
-                let tiny = self.s.m.cmp(c, pred::EQ, e, zero);
-                let x = self.s.m.select(c, tiny, zero, x);
-                f = self.as_float(x);
+                f = if self.daz(&[r]) {
+                    let fzero = self.s.m.f32(0);
+                    let tiny = self.s.m.cmp(c, pred::OEQ, r, fzero);
+                    self.s.m.select(c, tiny, fzero, r)
+                } else {
+                    let x = self.as_int(r);
+                    let (exp, zero) = (self.s.m.i32(0x7F80_0000), self.s.m.i32(0));
+                    let e = self.s.m.bin(c, Bin::And, x, exp);
+                    let tiny = self.s.m.cmp(c, pred::EQ, e, zero);
+                    let x = self.s.m.select(c, tiny, zero, x);
+                    self.as_float(x)
+                };
                 self.note_flushed(f);
             }
         }
@@ -7478,17 +7484,22 @@ impl<'a> Lower<'a> {
                 int(self, r)
             }
             "v_cvt_f32_u32" => {
-                // WARP can misround a full-width uitofp. Each 16-bit
-                // half and the scaled high half are exact in f32, so the
-                // sum rounds just once, whether the host fuses FMad or not.
                 let a = s(self, 0)?;
-                let (shift, mask) = (self.s.m.i32(16), self.s.m.i32(0xFFFF));
-                let hi = self.s.m.bin(c, Bin::LShr, a, shift);
-                let lo = self.s.m.bin(c, Bin::And, a, mask);
-                let hi = self.s.m.cast(c, Cast::SiToFp, hi, self.s.t.f32);
-                let lo = self.s.m.cast(c, Cast::SiToFp, lo, self.s.t.f32);
-                let scale = self.s.m.f32(65_536.0f32.to_bits());
-                let r = self.fmad(hi, scale, lo);
+                let r = if self.x.mac.fast_flush {
+                    // Apple GPUs round full-width `uitofp` exactly in one op.
+                    self.s.m.cast(c, Cast::UiToFp, a, self.s.t.f32)
+                } else {
+                    // WARP can misround a full-width uitofp. Each 16-bit
+                    // half and the scaled high half are exact in f32, so the
+                    // sum rounds just once, whether the host fuses FMad or not.
+                    let (shift, mask) = (self.s.m.i32(16), self.s.m.i32(0xFFFF));
+                    let hi = self.s.m.bin(c, Bin::LShr, a, shift);
+                    let lo = self.s.m.bin(c, Bin::And, a, mask);
+                    let hi = self.s.m.cast(c, Cast::SiToFp, hi, self.s.t.f32);
+                    let lo = self.s.m.cast(c, Cast::SiToFp, lo, self.s.t.f32);
+                    let scale = self.s.m.f32(65_536.0f32.to_bits());
+                    self.fmad(hi, scale, lo)
+                };
                 self.note_from_int(r);
                 self.note_nonneg(r);
                 float(self, r)
@@ -8191,6 +8202,9 @@ impl<'a> Lower<'a> {
         let f32t = self.s.t.f32;
         if name == "v_cvt_f32_f16" {
             let f = self.half_fsrc(inst, 0)?;
+            // Every IEEE f16 value (including f16 subnormals >= 2^-24) widens
+            // to an exact normal f32 (min normal 2^-126) or zero/inf/NaN.
+            self.note_flushed(f);
             return self.write_f(inst, f, guard);
         }
         let float_result = |l: &mut Self, mut f: V| -> Result<(), Why> {

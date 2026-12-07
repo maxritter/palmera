@@ -554,9 +554,11 @@ pub(crate) fn execute(queue: This, lists: &[This]) {
     if let Some(t0) = t0 {
         COMPLETE_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
-    // Promote any trimmed streamed textures whose leading mips just mapped into
-    // `WRAPS` before `sync_heaps` runs so their descriptor slots re-bind and
-    // upload atomically in this very submission.
+    // Apply any descriptor-slot evictions/refreshes queued by background
+    // `evict_unused` on `macbox metal submit`, and promote any trimmed streamed
+    // textures whose leading mips just mapped into `WRAPS`, before `sync_heaps`
+    // runs so slots re-bind and upload atomically in this very submission.
+    super::texture::drain_pending_descriptor_updates();
     super::texture::promote_trimmed_for_new_wraps();
     // What the title wrote into its heaps as bytes, before the lists that
     // index them run (as the D3D12 path syncs before each submission).
