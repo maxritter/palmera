@@ -318,6 +318,8 @@ mod mark_tests;
 mod mask_flag_tests;
 #[cfg(test)]
 mod mask_join_tests;
+#[cfg(test)]
+mod scalar_pack_tests;
 mod deltas;
 mod rect;
 pub use container::sign as sign_container;

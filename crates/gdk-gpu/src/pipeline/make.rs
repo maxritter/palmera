@@ -15,7 +15,7 @@
 //! is lost.
 
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -23,14 +23,131 @@ use super::Shader;
 use super::host::{GraphicsState, HostPipeline};
 use super::screen;
 
+/// Priority lane in the pipeline worker queues (lower value runs first).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+enum Priority {
+    /// A draw or dispatch is actively waiting for this pipeline right now.
+    Now = 0,
+    /// Known gameplay pipeline (`early-pipelines.txt`) or active prewarm kind.
+    Early = 1,
+    /// Remaining created pipelines queued in background (`MACBOX_PREWARM=all`).
+    Background = 2,
+}
+
+impl Priority {
+    const UNQUEUED: u8 = 3;
+
+    fn lane(self) -> usize {
+        self as usize
+    }
+}
+
+/// Pre-launch / background precompilation policy (`MACBOX_PREWARM`, with
+/// legacy `MACBOX_PREWARM_ALL=1` support).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrewarmMode {
+    /// Normal play / warm refresh: prewarm only `early-pipelines.txt` in Tier 1.
+    Early,
+    /// Fast cold/warm prewarm (`MACBOX_PREWARM=fast` or `active`): prewarm
+    /// `early-pipelines.txt` plus compute, mesh, and screen-pass pipelines in
+    /// Tier 1, skipping tens of thousands of unused graphics permutations.
+    Active,
+    /// Full prewarm (`MACBOX_PREWARM=all` or `MACBOX_PREWARM_ALL=1`): prioritize
+    /// `early-pipelines.txt` in Tier 1, then compile all remaining pipelines in
+    /// Tier 2 (`Background`) so gameplay pipelines are never starved.
+    All,
+}
+
+fn prewarm_mode_for(prewarm: Option<&str>, prewarm_all: Option<&str>) -> PrewarmMode {
+    if let Some(raw) = prewarm.map(str::trim).filter(|s| !s.is_empty()) {
+        if raw.eq_ignore_ascii_case("all") {
+            return PrewarmMode::All;
+        }
+        if raw.eq_ignore_ascii_case("active") || raw.eq_ignore_ascii_case("fast") {
+            return PrewarmMode::Active;
+        }
+        if raw.eq_ignore_ascii_case("early") {
+            return PrewarmMode::Early;
+        }
+        tracing::warn!(
+            value = raw,
+            "unknown MACBOX_PREWARM value (expected early, active, fast, or all); using early"
+        );
+        return PrewarmMode::Early;
+    }
+    if prewarm_all.map(str::trim) == Some("1") {
+        PrewarmMode::All
+    } else {
+        PrewarmMode::Early
+    }
+}
+
+fn prewarm_mode() -> PrewarmMode {
+    static MODE: OnceLock<PrewarmMode> = OnceLock::new();
+    *MODE.get_or_init(|| {
+        let mode = prewarm_mode_for(
+            std::env::var("MACBOX_PREWARM").ok().as_deref(),
+            std::env::var("MACBOX_PREWARM_ALL").ok().as_deref(),
+        );
+        if mode != PrewarmMode::Early {
+            tracing::info!(?mode, "pipeline prewarm mode active");
+        }
+        mode
+    })
+}
+
+fn prewarm_progress_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| {
+        prewarm_mode() != PrewarmMode::Early
+            || std::env::var_os("MACBOX_PREWARM_PROGRESS").is_some_and(|v| v == "1")
+    })
+}
+
+/// Keep background pipeline workers at normal thread priority during dedicated
+/// pre-launch precompilation (`MACBOX_PREWARM_BOOST=1`).
+fn prewarm_boost_on() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("MACBOX_PREWARM_BOOST").is_some_and(|v| v == "1"))
+}
+
+/// Whether `p` is an active-tier pipeline kind (compute, mesh, or screen-pass)
+/// worth prewarming even on a cold cache with no `early-pipelines.txt` yet.
+fn is_active_kind(shaders: &[Arc<Shader>], graphics: Option<&GraphicsState>, screen: bool) -> bool {
+    graphics.is_none() || screen || shaders.iter().any(|s| s.stage == "mesh")
+}
+
+/// Which priority queue a newly created pipeline enters, if any.
+fn creation_priority(
+    mode: PrewarmMode,
+    wanted_early: bool,
+    active_kind: bool,
+) -> Option<Priority> {
+    if wanted_early {
+        return Some(Priority::Early);
+    }
+    match mode {
+        PrewarmMode::Early => None,
+        PrewarmMode::Active => active_kind.then_some(Priority::Early),
+        PrewarmMode::All => Some(if active_kind {
+            Priority::Early
+        } else {
+            Priority::Background
+        }),
+    }
+}
+
 /// What a host pipeline is made from, and the host pipeline once made.
 pub(crate) struct Pending {
     shaders: Vec<Arc<Shader>>,
     pub(crate) graphics: Option<Box<GraphicsState>>,
-    queued: AtomicBool,
-    /// Whether it went into the queue of pipelines a draw waits for, and
-    /// whether a worker took it (it may be in both queues).
-    now: AtomicBool,
+    /// Highest priority lane this pipeline has entered (`Priority::UNQUEUED`
+    /// before queuing, down to `Priority::Now = 0`).
+    priority: AtomicU8,
+    /// Whether this pipeline was counted in `EARLY_QUEUED` (vs `BG_QUEUED`).
+    early_tier: AtomicBool,
+    bg_tier: AtomicBool,
     taken: AtomicBool,
     made: OnceLock<Option<HostPipeline>>,
     /// The Metal pipeline (`MACBOX_GPU=metal`), made where `made` is.
@@ -80,8 +197,9 @@ impl Pending {
             key,
             shaders,
             graphics,
-            queued: AtomicBool::new(false),
-            now: AtomicBool::new(false),
+            priority: AtomicU8::new(Priority::UNQUEUED),
+            early_tier: AtomicBool::new(false),
+            bg_tier: AtomicBool::new(false),
             taken: AtomicBool::new(false),
             made,
             metal: OnceLock::new(),
@@ -285,6 +403,14 @@ fn live_budget(
 /// Pipelines queued and not made yet.
 static WAITING: AtomicU64 = AtomicU64::new(0);
 
+/// Tiered prewarm counters (Tier 1 `Early` and Tier 2 `Background`).
+static EARLY_QUEUED: AtomicU64 = AtomicU64::new(0);
+static EARLY_DONE: AtomicU64 = AtomicU64::new(0);
+static BG_QUEUED: AtomicU64 = AtomicU64::new(0);
+static BG_DONE: AtomicU64 = AtomicU64::new(0);
+static EARLY_LOGGED_AT: AtomicU64 = AtomicU64::new(0);
+static PREWARM_STARTED: OnceLock<Instant> = OnceLock::new();
+
 /// Uses skipped because the pipeline was still compiling when the frame's wait
 /// budget ran out (not refused or explicitly skipped via `MACBOX_SKIP_PIPELINES`).
 static PENDING_SKIPS: AtomicU64 = AtomicU64::new(0);
@@ -310,7 +436,7 @@ pub(crate) fn ready(p: &Arc<Pending>) -> Option<&HostPipeline> {
         log("used", &p.key, String::new);
     }
     if p.made.get().is_none() {
-        start(p, true);
+        start(p, Priority::Now);
         wait(p, crate::frame::current());
         if p.made.get().is_none() {
             PENDING_SKIPS.fetch_add(1, Ordering::Relaxed);
@@ -329,7 +455,7 @@ pub(crate) fn ready_metal(p: &Arc<Pending>) -> Option<&super::metal::MetalPipeli
 /// Starts making `p` now, without waiting for it.
 pub(crate) fn begin(p: &Arc<Pending>) {
     if !p.shaders.is_empty() {
-        start(p, false);
+        start(p, Priority::Early);
     }
 }
 
@@ -342,47 +468,65 @@ pub(crate) fn state(p: &Pending) -> Option<bool> {
     p.made.get().map(Option::is_some)
 }
 
-/// Queues `p` for the workers: once, and once more ahead of the early
-/// starts if a draw waits for it (`now`) while it is still queued.
-fn start(p: &Arc<Pending>, now: bool) {
-    if let Some(now) = enqueue(p, now) {
-        queue(p.clone(), now);
+/// Queues `p` for the workers at `priority`, promoting it into a higher-priority
+/// lane if it is still queued and not yet taken by a worker.
+fn start(p: &Arc<Pending>, priority: Priority) {
+    if let Some(lane) = enqueue(p, priority) {
+        queue(p.clone(), lane);
     }
 }
 
-/// Which queue `p` goes into now (true: the one draws wait for), if any.
-fn enqueue(p: &Pending, now: bool) -> Option<bool> {
-    let first = !p.queued.swap(true, Ordering::Relaxed);
+/// Which priority lane `p` goes into now, if any. Promotes monotonically
+/// (`Background` -> `Early` -> `Now`) without double-counting `WAITING`.
+fn enqueue(p: &Pending, priority: Priority) -> Option<Priority> {
+    let prev = p.priority.fetch_min(priority as u8, Ordering::Relaxed);
+    let first = prev == Priority::UNQUEUED;
     if first {
         PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         if p.screen {
             screen::queued();
         }
     }
-    let ahead = now && !p.now.swap(true, Ordering::Relaxed);
-    (first || ahead && !p.taken.load(Ordering::Relaxed)).then_some(ahead)
+    let promoted = (priority as u8) < prev;
+    (first || (promoted && !p.taken.load(Ordering::Relaxed))).then_some(priority)
 }
 
-/// `MACBOX_PREWARM_ALL=1`: queue every created pipeline for background
-/// translation and Metal binary-archive compilation at creation time (used by
-/// `tools/macos/prewarm.sh` to populate the on-disk caches before playing).
-fn prewarm_all() -> bool {
-    static ON: OnceLock<bool> = OnceLock::new();
-    *ON.get_or_init(|| std::env::var("MACBOX_PREWARM_ALL").is_ok_and(|v| v == "1"))
-}
-
-/// At the title's creation of a pipeline: starts it at once if an earlier
-/// run drew with it (during loading, so the world's first frames find it),
-/// or whenever `MACBOX_PREWARM_ALL=1` is set.
+/// At the title's creation of a pipeline: starts it at once according to the
+/// active prewarm policy (`MACBOX_PREWARM` / `MACBOX_PREWARM_ALL`), always
+/// placing `early-pipelines.txt` gameplay pipelines in Tier 1 (`Early`) ahead
+/// of any Tier 2 (`Background`) pipelines.
 pub(crate) fn early(p: &Arc<Pending>) {
     super::library::note_created(&p.key);
-    if p.made.get().is_none()
-        && !p.shaders.is_empty()
-        && (prewarm_all() || super::library::wanted_early(&p.key))
-    {
-        super::library::EARLY.fetch_add(1, Ordering::Relaxed);
-        start(p, false);
+    if p.made.get().is_some() || p.shaders.is_empty() {
+        return;
     }
+    let mode = prewarm_mode();
+    let wanted = super::library::wanted_early(&p.key);
+    let active = mode != PrewarmMode::Early
+        && is_active_kind(
+            &p.shaders,
+            p.graphics.as_deref(),
+            p.screen || screen_pass(&p.shaders, p.graphics.as_deref()),
+        );
+    let Some(priority) = creation_priority(mode, wanted, active) else {
+        return;
+    };
+    let _ = PREWARM_STARTED.get_or_init(Instant::now);
+    match priority {
+        Priority::Early => {
+            if !p.early_tier.swap(true, Ordering::Relaxed) {
+                EARLY_QUEUED.fetch_add(1, Ordering::Relaxed);
+                super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Priority::Background => {
+            if !p.bg_tier.swap(true, Ordering::Relaxed) {
+                BG_QUEUED.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+        Priority::Now => {}
+    }
+    start(p, priority);
 }
 
 /// Waits for `p` while frame `frame` has budget left.
@@ -459,17 +603,24 @@ fn wait_long(p: &Pending) -> bool {
     true
 }
 
-/// Pipelines for the workers: those draws wait for, then those started
-/// early. The second pair is the screen passes' (see [`screen`]).
-type Queues = (Mutex<[VecDeque<Arc<Pending>>; 2]>, Condvar);
+/// Pipelines for the workers: live draws (`Now`), early/active gameplay
+/// pipelines (`Early`), then remaining prewarm pipelines (`Background`).
+/// The second group is the screen passes' (see [`screen`]).
+type Queues = (Mutex<[VecDeque<Arc<Pending>>; 3]>, Condvar);
 static QUEUES: [Queues; 2] = [
-    (Mutex::new([VecDeque::new(), VecDeque::new()]), Condvar::new()),
-    (Mutex::new([VecDeque::new(), VecDeque::new()]), Condvar::new()),
+    (
+        Mutex::new([VecDeque::new(), VecDeque::new(), VecDeque::new()]),
+        Condvar::new(),
+    ),
+    (
+        Mutex::new([VecDeque::new(), VecDeque::new(), VecDeque::new()]),
+        Condvar::new(),
+    ),
 ];
 
 /// Hands `p` to the workers (half the logical processors, 2 to 8, and
 /// [`screen::WORKERS`] for screen passes), started on first use.
-fn queue(p: Arc<Pending>, now: bool) {
+fn queue(p: Arc<Pending>, priority: Priority) {
     static WORKERS: [OnceLock<usize>; 2] = [const { OnceLock::new() }; 2];
     let kind = usize::from(p.screen);
     let workers = *WORKERS[kind].get_or_init(|| {
@@ -506,26 +657,24 @@ fn queue(p: Arc<Pending>, now: bool) {
         // No worker: made here instead.
         if !p.taken.swap(true, Ordering::Relaxed) {
             p.make();
-            WAITING.fetch_sub(1, Ordering::Relaxed);
-            if p.screen {
-                screen::made();
-            }
+            finish_pipeline(&p);
         }
         return;
     }
     let (lock, work) = &QUEUES[kind];
-    lock.lock().unwrap_or_else(|e| e.into_inner())[usize::from(!now)].push_back(p);
+    lock.lock().unwrap_or_else(|e| e.into_inner())[priority.lane()].push_back(p);
     work.notify_one();
 }
 
 /// A worker: makes queued pipelines (the screen passes if `kind` is 1, else
-/// the others), those draws wait for first, and saves the cache when idle
-/// (first uses of pipelines made before).
+/// the others), live draws first, then early/active pipelines, then background
+/// prewarm, and saves the cache when idle.
 fn work(kind: usize) {
-    // Keep non-screen background workers below the title's threads, but leave
-    // screen-pass workers (kind == 1) at normal priority on Metal to prevent
+    // Keep non-screen background workers below the title's threads during play,
+    // unless `MACBOX_PREWARM_BOOST=1` asks for full-speed pre-launch compilation;
+    // leave screen-pass workers (kind == 1) at normal priority on Metal to prevent
     // priority inversion while the render thread waits for a pipeline.
-    if kind == 0 || !crate::metal::on() {
+    if (kind == 0 && !prewarm_boost_on()) || !crate::metal::on() {
         // SAFETY: a plain call on our own thread.
         unsafe {
             use windows::Win32::System::Threading::*;
@@ -555,15 +704,78 @@ fn work(kind: usize) {
             continue; // its other queue entry
         }
         p.make();
-        if p.screen {
-            screen::made();
-        }
-        if WAITING.fetch_sub(1, Ordering::Relaxed) == 1 {
-            drained();
-        } else {
-            super::library::save(false);
-        }
+        finish_pipeline(&p);
     }
+}
+
+/// Updates counters, emits periodic prewarm progress, and saves when drained.
+fn finish_pipeline(p: &Pending) {
+    if p.screen {
+        screen::made();
+    }
+    if p.early_tier.load(Ordering::Relaxed) {
+        let done = EARLY_DONE.fetch_add(1, Ordering::Relaxed) + 1;
+        let queued = EARLY_QUEUED.load(Ordering::Relaxed);
+        if queued >= 10 && done == queued && EARLY_LOGGED_AT.swap(queued, Ordering::Relaxed) != queued {
+            let bg_waiting = BG_QUEUED
+                .load(Ordering::Relaxed)
+                .saturating_sub(BG_DONE.load(Ordering::Relaxed));
+            tracing::info!(
+                early_done = done,
+                early_queued = queued,
+                bg_waiting,
+                "prewarm early pipelines complete"
+            );
+        }
+    } else if p.bg_tier.load(Ordering::Relaxed) {
+        BG_DONE.fetch_add(1, Ordering::Relaxed);
+    }
+    let left = WAITING.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
+    if prewarm_progress_on() {
+        maybe_log_prewarm_progress(left);
+    }
+    if left == 0 {
+        drained();
+    } else {
+        super::library::save(false);
+    }
+}
+
+fn maybe_log_prewarm_progress(waiting: u64) {
+    static LAST_LOG: Mutex<Option<Instant>> = Mutex::new(None);
+    let now = Instant::now();
+    let should_log = {
+        let Ok(mut last) = LAST_LOG.try_lock() else {
+            return;
+        };
+        let due = last.is_none_or(|t| now.duration_since(t) >= Duration::from_secs(5));
+        if due {
+            *last = Some(now);
+        }
+        due
+    };
+    if !should_log {
+        return;
+    }
+    let early_done = EARLY_DONE.load(Ordering::Relaxed);
+    let early_queued = EARLY_QUEUED.load(Ordering::Relaxed);
+    let bg_done = BG_DONE.load(Ordering::Relaxed);
+    let bg_queued = BG_QUEUED.load(Ordering::Relaxed);
+    let total_done = early_done + bg_done;
+    let secs = PREWARM_STARTED
+        .get()
+        .map_or(0.0, |t| t.elapsed().as_secs_f64())
+        .max(0.1);
+    let rate = total_done as f64 / secs;
+    tracing::info!(
+        early_done,
+        early_queued,
+        bg_done,
+        bg_queued,
+        waiting,
+        rate = format_args!("{rate:.1}/s"),
+        "prewarm progress"
+    );
 }
 
 /// The most pipelines waiting at once since the workers last ran out.
@@ -578,6 +790,8 @@ fn drained() {
             made = MADE.load(Ordering::Relaxed),
             loaded = LOADED.load(Ordering::Relaxed),
             started_early = EARLY.load(Ordering::Relaxed),
+            early_done = EARLY_DONE.load(Ordering::Relaxed),
+            bg_done = BG_DONE.load(Ordering::Relaxed),
             screen_passes = screen::total(),
             "host pipelines all made"
         );
@@ -589,36 +803,55 @@ fn drained() {
 mod tests {
     use super::*;
 
-    /// An early start is queued once; a draw waiting for it puts it ahead,
-    /// once, unless a worker has taken it.
+    /// An early or background start is queued once; promoting to a higher tier
+    /// (`Background` -> `Early` -> `Now`) re-enqueues once per higher tier
+    /// without double-counting `WAITING`, unless a worker has already taken it.
     #[test]
     fn draws_go_ahead_of_early_starts() {
-        let p = Pending::new(
-            Vec::new(),
-            None,
-            &[],
-        );
-        assert_eq!(enqueue(&p, false), Some(false));
-        assert_eq!(enqueue(&p, false), None);
-        assert_eq!(enqueue(&p, true), Some(true));
-        assert_eq!(enqueue(&p, true), None);
-        let q = Pending::new(
-            Vec::new(),
-            None,
-            &[],
-        );
-        assert_eq!(enqueue(&q, false), Some(false));
+        let p = Pending::new(Vec::new(), None, &[]);
+        assert_eq!(enqueue(&p, Priority::Background), Some(Priority::Background));
+        assert_eq!(enqueue(&p, Priority::Background), None);
+        assert_eq!(enqueue(&p, Priority::Early), Some(Priority::Early));
+        assert_eq!(enqueue(&p, Priority::Early), None);
+        assert_eq!(enqueue(&p, Priority::Now), Some(Priority::Now));
+        assert_eq!(enqueue(&p, Priority::Now), None);
+        assert_eq!(enqueue(&p, Priority::Background), None);
+        let q = Pending::new(Vec::new(), None, &[]);
+        assert_eq!(enqueue(&q, Priority::Early), Some(Priority::Early));
         q.taken.store(true, Ordering::Relaxed);
-        assert_eq!(enqueue(&q, true), None);
-        let r = Pending::new(
-            Vec::new(),
-            None,
-            &[],
-        );
-        assert_eq!(enqueue(&r, true), Some(true));
-        assert_eq!(enqueue(&r, false), None);
-        // Counted as waiting by `enqueue`, never handed to a worker.
+        assert_eq!(enqueue(&q, Priority::Now), None);
+        let r = Pending::new(Vec::new(), None, &[]);
+        assert_eq!(enqueue(&r, Priority::Now), Some(Priority::Now));
+        assert_eq!(enqueue(&r, Priority::Early), None);
+        // Counted as waiting once per pipeline by `enqueue`, never handed to a worker.
         WAITING.fetch_sub(3, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn prewarm_mode_selection_and_tier_priorities() {
+        assert_eq!(prewarm_mode_for(None, None), PrewarmMode::Early);
+        assert_eq!(prewarm_mode_for(Some("early"), None), PrewarmMode::Early);
+        assert_eq!(prewarm_mode_for(Some("fast"), None), PrewarmMode::Active);
+        assert_eq!(prewarm_mode_for(Some("ACTIVE"), None), PrewarmMode::Active);
+        assert_eq!(prewarm_mode_for(Some("all"), None), PrewarmMode::All);
+        // Legacy `MACBOX_PREWARM_ALL=1` maps to `All` when `MACBOX_PREWARM` is unset.
+        assert_eq!(prewarm_mode_for(None, Some("1")), PrewarmMode::All);
+        // Explicit `MACBOX_PREWARM` takes precedence over `MACBOX_PREWARM_ALL`.
+        assert_eq!(prewarm_mode_for(Some("fast"), Some("1")), PrewarmMode::Active);
+
+        // `Early` mode only queues recorded `early-pipelines.txt` entries.
+        assert_eq!(creation_priority(PrewarmMode::Early, true, false), Some(Priority::Early));
+        assert_eq!(creation_priority(PrewarmMode::Early, false, true), None);
+
+        // `Active` mode queues `early` plus compute/mesh/screen, skipping unused graphics.
+        assert_eq!(creation_priority(PrewarmMode::Active, true, false), Some(Priority::Early));
+        assert_eq!(creation_priority(PrewarmMode::Active, false, true), Some(Priority::Early));
+        assert_eq!(creation_priority(PrewarmMode::Active, false, false), None);
+
+        // `All` mode places `early` and active kinds in Tier 1 ahead of Tier 2 background pipelines.
+        assert_eq!(creation_priority(PrewarmMode::All, true, false), Some(Priority::Early));
+        assert_eq!(creation_priority(PrewarmMode::All, false, true), Some(Priority::Early));
+        assert_eq!(creation_priority(PrewarmMode::All, false, false), Some(Priority::Background));
     }
 
     /// A first use queues the pipeline and, within the budget, gets the
@@ -631,7 +864,7 @@ mod tests {
             &[],
         ));
         assert!(ready(&p).is_none());
-        assert!(p.queued.load(Ordering::Relaxed));
+        assert_ne!(p.priority.load(Ordering::Relaxed), Priority::UNQUEUED);
         let started = Instant::now();
         while p.made.get().is_none() && started.elapsed() < Duration::from_secs(10) {
             std::thread::yield_now();
@@ -666,6 +899,12 @@ mod tests {
         assert!(!screen_pass(&[shader("mesh"), shader("pixel")], Some(&state)));
         assert!(!screen_pass(&[shader("vertex"), shader("pixel")], None));
         assert!(!screen_pass(&[shader("compute")], None));
+
+        // Active-kind prewarm selects compute, mesh, and screen passes, not generic VS+PS.
+        assert!(is_active_kind(&[shader("compute")], None, false));
+        assert!(is_active_kind(&[shader("mesh"), shader("pixel")], Some(&state), false));
+        assert!(is_active_kind(&[shader("vertex"), shader("pixel")], Some(&state), true));
+        assert!(!is_active_kind(&[shader("vertex"), shader("pixel")], Some(&state), false));
     }
 
     /// In every build, not only with diagnostics.
@@ -691,10 +930,10 @@ mod tests {
         early(&warm);
         assert_eq!(
             (
-                cold.queued.load(Ordering::Relaxed),
-                warm.queued.load(Ordering::Relaxed)
+                cold.priority.load(Ordering::Relaxed),
+                warm.priority.load(Ordering::Relaxed)
             ),
-            (false, false)
+            (Priority::UNQUEUED, Priority::UNQUEUED)
         );
         assert!(matches!(cold.made.get(), Some(None)));
         assert!(matches!(warm.made.get(), Some(None)));

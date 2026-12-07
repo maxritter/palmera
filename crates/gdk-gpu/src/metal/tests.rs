@@ -2163,3 +2163,274 @@ fn metal_layer_caps_drawable_to_native_display_pixels() {
         assert!((w as i64 - 2 * h as i64).abs() <= 1, "drawable aspect drifted: {w}x{h}");
     }
 }
+
+/// Promotes the calling thread's macOS QoS class via `Call::ThreadQos`.
+#[test]
+fn thread_qos_promotion_succeeds() {
+    let Some(m) = bridge("thread_qos_promotion_succeeds") else { return };
+    assert!(m.set_thread_qos(0, false, 0, 0, 0), "USER_INTERACTIVE QoS promotion failed");
+    assert!(m.set_thread_qos(1, false, 0, 0, 0), "USER_INITIATED QoS promotion failed");
+    assert!(promote_current_thread_qos(true, false), "public helper failed");
+}
+
+/// Consecutive disjoint `K_CLEAR_UAV` (buffer and texture) and `K_FILL` calls
+/// plus a `K_BARRIER` immediately before `K_PASS` / `K_DOWNLOAD` must preserve
+/// exact data with zero GPU errors when barriers are elided/narrowed.
+#[test]
+fn compute_barrier_elision_preserves_clear_uav_and_fill_hazards() {
+    let Some(m) = bridge("compute_barrier_elision_preserves_clear_uav_and_fill_hazards") else { return };
+    let b0 = m.new_buffer(65536).expect("b0");
+    let b1 = m.new_buffer(65536).expect("b1");
+    let t0 = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::R32_UINT, width: 16, height: 16,
+        usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("t0");
+    let t1 = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::R32_UINT, width: 16, height: 16,
+        usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("t1");
+    let rb0 = m.new_buffer(65536).expect("rb0");
+    let rb1 = m.new_buffer(65536).expect("rb1");
+
+    let errors_before = m.errors();
+    let mut s = Stream::default();
+    // Two disjoint buffer clears, then two disjoint texture clears, then two
+    // disjoint inline fills, then a barrier right before blit downloads.
+    s.clear_uav(0, b0.handle, 0, 16 | (1 << 32), 0, [0xdead_beef, 0, 0, 0]);
+    s.clear_uav(0, b1.handle, 0, 16 | (1 << 32), 0, [0xcafe_babe, 0, 0, 0]);
+    s.clear_uav(2, t0.handle, 0, 16 | (16 << 32), 1, [0x1234_5678, 0, 0, 0]);
+    s.clear_uav(2, t1.handle, 0, 16 | (16 << 32), 1, [0x8765_4321, 0, 0, 0]);
+    s.fill(b0.handle, 256, 64, 0x33);
+    s.fill(b1.handle, 256, 64, 0x77);
+    s.barrier();
+    s.download(t0.handle, 0, 0, [0; 3], [16, 16, 1], rb0.handle, 0, 256, 256 * 16);
+    s.download(t1.handle, 0, 0, [0; 3], [16, 16, 1], rb1.handle, 0, 256, 256 * 16);
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), errors_before, "GPU error during barrier elision test");
+
+    // SAFETY: GPU finished; inspect written words.
+    unsafe {
+        let w0 = std::slice::from_raw_parts(b0.cpu as *const u32, 128);
+        let w1 = std::slice::from_raw_parts(b1.cpu as *const u32, 128);
+        assert!(w0[..16].iter().all(|&x| x == 0xdead_beef), "b0 clear_uav");
+        assert!(w1[..16].iter().all(|&x| x == 0xcafe_babe), "b1 clear_uav");
+        assert!(w0[64..80].iter().all(|&x| x == 0x3333_3333), "b0 fill");
+        assert!(w1[64..80].iter().all(|&x| x == 0x7777_7777), "b1 fill");
+        assert_eq!(*(rb0.cpu as *const u32), 0x1234_5678, "t0 clear_uav");
+        assert_eq!(*(rb1.cpu as *const u32), 0x8765_4321, "t1 clear_uav");
+    }
+    for h in [b0.handle, b1.handle, t0.handle, t1.handle, rb0.handle, rb1.handle] {
+        m.release(h);
+    }
+}
+
+/// Consecutive same-target render passes separated by a buffer-only `K_BARRIER`
+/// merge into one Metal render encoder (`K_END_PASS` peeking), while a render
+/// texture/target `K_BARRIER` splits the pass so depth/color attachments flush
+/// cleanly before bindless sampling — both without losing tile contents.
+#[test]
+fn merged_render_passes_preserve_tile_content_across_barrier() {
+    let Some(m) = bridge("merged_render_passes_preserve_tile_content_across_barrier") else { return };
+    let rt = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::RGBA8_UNORM, width: 32, height: 32,
+        usage: 1 | 4, storage: 2, ..Default::default()
+    }).expect("rt");
+    let rb = m.new_buffer(65536).expect("rb");
+    let errors_before = m.errors();
+    let mut s = Stream::default();
+    let clear_att = stream::Attachment { texture: rt.handle, load: 1, store: 0, ..Default::default() };
+    let load_att = stream::Attachment { texture: rt.handle, load: 0, store: 0, ..Default::default() };
+    s.pass(&[(clear_att, [0.25, 0.5, 0.75, 1.0])], None, None, (32, 32), 1, 1);
+    s.end_pass();
+    // Buffer-only barrier: eligible for `K_END_PASS` merging.
+    s.barrier_scoped(Stream::BARRIER_NO_INDIRECT_BIT | Stream::BARRIER_SCOPE_BUF_ONLY_BIT);
+    s.pass(&[(load_att, [0.0; 4])], None, None, (32, 32), 1, 1);
+    s.end_pass();
+    // Render texture/target barrier: must split the encoder to flush tiles.
+    s.barrier_scoped(Stream::BARRIER_NO_INDIRECT_BIT | Stream::BARRIER_SCOPE_TEX_ONLY_BIT);
+    s.pass(&[(load_att, [0.0; 4])], None, None, (32, 32), 1, 1);
+    s.end_pass();
+    s.barrier();
+    s.download(rt.handle, 0, 0, [0; 3], [32, 32, 1], rb.handle, 0, 256, 256 * 32);
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), errors_before, "GPU error on merged/split render pass");
+    // SAFETY: GPU finished; first texel should still hold the cleared colour.
+    let px = unsafe { std::slice::from_raw_parts(rb.cpu as *const u8, 4) };
+    assert!((i32::from(px[0]) - 64).abs() <= 2 && (i32::from(px[1]) - 128).abs() <= 2 && (i32::from(px[2]) - 191).abs() <= 2, "px={px:?}");
+    m.release(rt.handle);
+    m.release(rb.handle);
+}
+
+/// Coalesced Metal command buffers can carry many title lists' indirect draws
+/// in one submission. Verify that `clamp_batch`'s raised `1 << 29` budget does
+/// not silently zero a late draw after > `1 << 27` (134M) earlier indirect
+/// vertex-instances in the same command buffer.
+#[cfg(macbox_dxc_metal)]
+#[test]
+fn indirect_clamp_budget_handles_coalesced_workload_past_134m() {
+    use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
+    let name = "indirect_clamp_budget_handles_coalesced_workload_past_134m";
+    let Some(m) = bridge(name) else { return };
+    let layout = RootLayout {
+        params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
+        samplers: Vec::new(),
+        flags: RootLayout::flags_for(false),
+    };
+    let vertex = with_root_signature(DRAW_VS, &layout.for_stage(Visibility::Vertex).serialize()).unwrap();
+    let pixel = with_root_signature(DRAW_PS, &layout.for_stage(Visibility::Pixel).serialize()).unwrap();
+    const RGBA8_UNORM: u64 = 70;
+    let mut targets = RenderTargets { samples: 1, topology: 3, ..Default::default() };
+    targets.colors[0] = RGBA8_UNORM;
+    targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
+    let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[]) {
+        Ok(p) => p,
+        Err(e) if e.contains("MACBOX_MSC_LIB") => {
+            println!("SKIPPED {name}: {e}");
+            return;
+        }
+        Err(e) => panic!("pipeline: {e}"),
+    };
+    let memory = Memory::new(1 << 16);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    let words = memory.words();
+    // First 3 indirect draws consume 3 * (600_000 * 80) = 144,000,000 > (1 << 27)
+    // vertex-instances (culled by empty scissor), followed by a visible 3-vertex draw.
+    for i in 0..3 {
+        words[i * 4..i * 4 + 4].copy_from_slice(&[600_000, 80, 0, 0]);
+    }
+    words[12..16].copy_from_slice(&[3, 1, 0, 0]);
+    let target = m
+        .texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: 32, height: 32, usage: 1 | 4, storage: 0, ..Default::default() })
+        .expect("target");
+    let colour = [0.25f32, 0.5, 0.75, 1.0];
+    let arguments: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
+    let mut s = Stream::default();
+    let attachment = stream::Attachment { texture: target.handle, load: 1, ..Default::default() };
+    s.pass(&[(attachment, [0.0; 4])], None, None, (32, 32), 1, 1);
+    s.render_pipeline(pipeline.handle, 0);
+    s.raster(0, 0, 0, [0.0; 3], 0);
+    s.viewports(&[[0.0, 0.0, 32.0, 32.0, 0.0, 1.0]]);
+    s.scissors(&[[0, 0, 0, 0]]);
+    s.args(stream::RenderStage::Fragment, (0, 0), &arguments);
+    const TRIANGLE: u64 = 3;
+    s.indirect(stream::Indirect::Draw { primitive: TRIANGLE }, (w.handle, 0), 16, 3, None, 1 << 20);
+    s.scissors(&[[0, 0, 32, 32]]);
+    s.indirect(stream::Indirect::Draw { primitive: TRIANGLE }, (w.handle, 48), 16, 1, None, 1 << 20);
+    s.end_pass();
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(10)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), 0, "GPU error on >134M indirect budget test");
+    let mut pixels = vec![0u8; 32 * 32 * 4];
+    m.texture_region(target.handle, false, (32, 32), pixels.as_mut_ptr(), 128);
+    let want = [64u8, 128, 191, 255];
+    assert!(
+        pixels[..4].iter().zip(want).all(|(&a, b)| a.abs_diff(b) <= 1),
+        "late draw after >134M indirect cost was zeroed: got {:?}, want {want:?}",
+        &pixels[..4]
+    );
+    for h in [target.handle, w.handle, pipeline.handle] {
+        m.release(h);
+    }
+}
+
+/// Sentinel motion vectors (e.g. `-10000.0`) on non-sky foreground pixels must
+/// be sanitized by `fg_snap_r32f_mv` before `MTLFXFrameInterpolator` so
+/// interpolated frames stay finite and free of NaN/black blocks.
+#[test]
+fn metalfx_frame_interpolator_sanitizes_sentinel_motion_vectors() {
+    let Some(m) = bridge("metalfx_frame_interpolator_sanitizes_sentinel_motion_vectors") else { return };
+    let (w, h) = (128u32, 128u32);
+    let make_col = || {
+        m.texture(TextureArgs {
+            kind: texture::kind::TWO, format: format::mtl::RGBA16_FLOAT,
+            width: u64::from(w), height: u64::from(h), usage: 1 | 4, storage: 0, ..Default::default()
+        }).expect("col")
+    };
+    let prev = make_col();
+    let curr = make_col();
+    let depth = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::R32_FLOAT,
+        width: u64::from(w), height: u64::from(h), usage: 1, storage: 0, ..Default::default()
+    }).expect("depth");
+    let motion = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::RG16_FLOAT,
+        width: u64::from(w), height: u64::from(h), usage: 1, storage: 0, ..Default::default()
+    }).expect("motion");
+    let out = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::RGBA16_FLOAT,
+        width: u64::from(w), height: u64::from(h), usage: 1 | 2 | 4, storage: 2, ..Default::default()
+    }).expect("out");
+    let rb = m.new_buffer((w * h * 8).next_multiple_of(65536) as usize).expect("rb");
+
+    let mut col_px = vec![0u16; (w * h * 4) as usize];
+    for px in col_px.chunks_exact_mut(4) {
+        px.copy_from_slice(&[0x3c00, 0x3800, 0x3400, 0x3c00]); // (1.0, 0.5, 0.25, 1.0)
+    }
+    let mut depth_px = vec![0.5f32; (w * h) as usize];
+    let mut mv_px = vec![0u16; (w * h * 2) as usize];
+    // Inject -10000.0 (approx -9984.0 in f16 = 0xf0e0) sentinel in a 16x16 patch.
+    for y in 48..64 {
+        for x in 48..64 {
+            let idx = ((y * w + x) * 2) as usize;
+            mv_px[idx] = 0xf0e0;
+            mv_px[idx + 1] = 0xf0e0;
+        }
+    }
+    m.texture_region(prev.handle, true, (w, h), col_px.as_mut_ptr().cast(), (w * 8) as usize);
+    m.texture_region(curr.handle, true, (w, h), col_px.as_mut_ptr().cast(), (w * 8) as usize);
+    m.texture_region(depth.handle, true, (w, h), depth_px.as_mut_ptr().cast(), (w * 4) as usize);
+    m.texture_region(motion.handle, true, (w, h), mv_px.as_mut_ptr().cast(), (w * 4) as usize);
+
+    let errors_before = m.errors();
+    let mut s = Stream::default();
+    s.metalfx_interpolate(&stream::MetalfxInterpolate {
+        color: curr.handle,
+        prev_color: prev.handle,
+        depth: depth.handle,
+        motion: motion.handle,
+        ui: 0,
+        output: out.handle,
+        motion_scale: [1.0, 1.0],
+        jitter: [0.0, 0.0],
+        delta_time: 1.0 / 30.0,
+        near_plane: 0.1,
+        far_plane: 1000.0,
+        fov_deg: 60.0,
+        aspect_ratio: 1.0,
+        reset_history: true,
+        depth_reversed: true,
+        ui_composited: false,
+    });
+    s.barrier();
+    s.download(out.handle, 0, 0, [0; 3], [w, h, 1], rb.handle, 0, u64::from(w) * 8, u64::from(w * h) * 8);
+    let serial = m.submit(&mut s).expect("submit fg");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "FG timed out");
+    assert_eq!(m.errors(), errors_before, "FG produced GPU errors");
+
+    // Verify center of sentinel patch stays finite and close to input colour.
+    // SAFETY: GPU finished; `rb` holds `w * h * 4` f16 channels.
+    let f16_to_f32 = |h: u16| -> f32 {
+        let sign = ((h >> 15) as u32) << 31;
+        let exp = (h >> 10) & 0x1f;
+        let mant = (h & 0x3ff) as u32;
+        if exp == 0 {
+            f32::from_bits(sign)
+        } else if exp == 31 {
+            f32::from_bits(sign | 0x7f80_0000 | (mant << 13))
+        } else {
+            f32::from_bits(sign | (((exp as u32) + 112) << 23) | (mant << 13))
+        }
+    };
+    let out_h = unsafe { std::slice::from_raw_parts(rb.cpu as *const u16, (w * h * 4) as usize) };
+    let cidx = ((56 * w + 56) * 4) as usize;
+    let r = f16_to_f32(out_h[cidx]);
+    let g = f16_to_f32(out_h[cidx + 1]);
+    let b = f16_to_f32(out_h[cidx + 2]);
+    assert!(r.is_finite() && g.is_finite() && b.is_finite(), "non-finite FG pixel ({r}, {g}, {b})");
+    assert!((r - 1.0).abs() < 0.2 && (g - 0.5).abs() < 0.2 && (b - 0.25).abs() < 0.2, "unexpected FG pixel ({r}, {g}, {b})");
+    for hnd in [prev.handle, curr.handle, depth.handle, motion.handle, out.handle, rb.handle] {
+        m.release(hnd);
+    }
+}

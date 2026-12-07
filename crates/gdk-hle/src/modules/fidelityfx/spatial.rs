@@ -59,6 +59,43 @@ fn ratio(quality: u32) -> Option<f32> {
     [1.0, 1.5, 1.7, 2.0, 3.0].get(quality as usize).copied()
 }
 
+fn scale_override_for(value: Option<&str>) -> Option<f32> {
+    let raw = value?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    match raw.parse::<f32>() {
+        Ok(v) if v.is_finite() && (1.0..=3.0).contains(&v) => Some(v),
+        _ => {
+            tracing::warn!(
+                value = raw,
+                "MACBOX_FIDELITYFX_SCALE must be a finite ratio in 1.0..=3.0; ignoring"
+            );
+            None
+        }
+    }
+}
+
+fn scale_override() -> Option<f32> {
+    static OVERRIDE: OnceLock<Option<f32>> = OnceLock::new();
+    *OVERRIDE.get_or_init(|| {
+        let ratio = scale_override_for(std::env::var("MACBOX_FIDELITYFX_SCALE").ok().as_deref());
+        if let Some(ratio) = ratio {
+            tracing::info!(ratio, "MACBOX_FIDELITYFX_SCALE overriding FidelityFX quality ratio");
+        }
+        ratio
+    })
+}
+
+fn effective_ratio(quality: u32, override_ratio: Option<f32>) -> Option<f32> {
+    let base = ratio(quality)?;
+    Some(override_ratio.unwrap_or(base))
+}
+
+fn render_dimension(display: u32, ratio: f32) -> u32 {
+    (display as f32 / ratio).clamp(1.0, display as f32) as u32
+}
+
 fn halton(mut index: i32, base: i32) -> f32 {
     let mut f = 1.0f32;
     let mut r = 0.0f32;
@@ -148,16 +185,16 @@ extern "C" fn ffxQuery(_: *mut *mut c_void, desc: *mut Header) -> u32 {
             }
             0x1_0002 => {
                 let q = &*desc.cast::<Ratio>();
-                let Some(r) = ratio(q.quality) else { return PARAMETER };
+                let Some(r) = effective_ratio(q.quality, scale_override()) else { return PARAMETER };
                 if q.out.is_null() { return PARAMETER; }
                 *q.out = r;
             }
             0x1_0003 => {
                 let q = &*desc.cast::<Resolution>();
-                let Some(r) = ratio(q.quality) else { return PARAMETER };
+                let Some(r) = effective_ratio(q.quality, scale_override()) else { return PARAMETER };
                 if q.w.is_null() || q.h.is_null() || q.width == 0 || q.height == 0 { return PARAMETER; }
-                *q.w = (q.width as f32 / r).max(1.0) as u32;
-                *q.h = (q.height as f32 / r).max(1.0) as u32;
+                *q.w = render_dimension(q.width, r);
+                *q.h = render_dimension(q.height, r);
             }
             0x1_0004 => {
                 let q = &*desc.cast::<Phase>();
@@ -186,8 +223,14 @@ extern "C" fn ffxDispatch(context: *mut *mut c_void, desc: *mut Header) -> u32 {
         let d = &*desc.cast::<DispatchUpscale>();
         let input = [d.rest[4], d.rest[5]];
         let mut output = [d.rest[6], d.rest[7]];
-        if output == [0; 2] { output = ctx.max_output; }
-        if (0..2).any(|i| input[i] > ctx.max_render[i] || output[i] > ctx.max_output[i]) { return PARAMETER; }
+        if output[0] == 0 { output[0] = ctx.max_output[0]; }
+        if output[1] == 0 { output[1] = ctx.max_output[1]; }
+        if input.contains(&0)
+            || output.contains(&0)
+            || (0..2).any(|i| input[i] > ctx.max_render[i] || output[i] > ctx.max_output[i])
+        {
+            return PARAMETER;
+        }
         let m = mode();
         if m == UpscaleMode::Bilinear {
             if !gdk_gpu::external::spatial_upscale(d.list.cast(), d.resources[0].resource.cast(), d.resources[6].resource.cast(), input, output) {
@@ -238,7 +281,10 @@ pub(super) fn module() -> HleModule {
 
 #[cfg(test)]
 mod tests {
-    use super::{UpscaleMode, jitter_offset, jitter_phases, mode_for, selected_for};
+    use super::{
+        UpscaleMode, effective_ratio, jitter_offset, jitter_phases, mode_for, render_dimension,
+        scale_override_for, selected_for,
+    };
 
     #[test]
     fn metal_spatial_upscaler_defaults_on_for_metal() {
@@ -247,6 +293,41 @@ mod tests {
         assert!(selected_for(Some("metal"), Some("1")));
         assert!(!selected_for(Some("metal"), Some("0")));
         assert!(!selected_for(None, Some("1")));
+    }
+
+    #[test]
+    fn fidelityfx_scale_override_preserves_default_and_clamps_valid_range() {
+        assert_eq!(scale_override_for(None), None);
+        assert_eq!(scale_override_for(Some("")), None);
+        assert_eq!(scale_override_for(Some("   ")), None);
+        assert_eq!(scale_override_for(Some("1.0")), Some(1.0));
+        assert_eq!(scale_override_for(Some(" 1.25 ")), Some(1.25));
+        assert_eq!(scale_override_for(Some("3.0")), Some(3.0));
+        // Out-of-range or non-finite values are ignored cleanly.
+        assert_eq!(scale_override_for(Some("0.5")), None);
+        assert_eq!(scale_override_for(Some("3.5")), None);
+        assert_eq!(scale_override_for(Some("NaN")), None);
+        assert_eq!(scale_override_for(Some("inf")), None);
+        assert_eq!(scale_override_for(Some("bad")), None);
+
+        // Unset preserves standard FidelityFX ratios.
+        assert_eq!(effective_ratio(0, None), Some(1.0));
+        assert_eq!(effective_ratio(1, None), Some(1.5));
+        assert_eq!(effective_ratio(2, None), Some(1.7));
+        assert_eq!(effective_ratio(3, None), Some(2.0));
+        assert_eq!(effective_ratio(4, None), Some(3.0));
+        assert_eq!(effective_ratio(5, None), None);
+
+        // Override replaces valid quality modes while still rejecting invalid ones.
+        assert_eq!(effective_ratio(1, Some(1.25)), Some(1.25));
+        assert_eq!(effective_ratio(3, Some(1.0)), Some(1.0));
+        assert_eq!(effective_ratio(99, Some(1.5)), None);
+
+        assert_eq!(render_dimension(1920, 1.5), 1280);
+        assert_eq!(render_dimension(1080, 1.5), 720);
+        assert_eq!(render_dimension(3440, 1.0), 3440);
+        assert_eq!(render_dimension(3440, 1.5), 2293);
+        assert_eq!(render_dimension(1440, 1.5), 960);
     }
 
     #[test]

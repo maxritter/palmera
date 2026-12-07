@@ -566,11 +566,21 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                     lanes += 1;
                     hash(seed, &[9, old, u64::from(old == args[1])])
                 }
-                Op::Call(f, _) => {
+                Op::Call(f, raw_args) => {
                     let func = &m.funcs[*f as usize];
                     let mut w = vec![10, name_word(&func.name)];
                     w.extend(&args);
-                    match effects[*f as usize] {
+                    let eff = match effects[*f as usize] {
+                        Effect::Reads
+                            if raw_args
+                                .get(1)
+                                .is_some_and(|h| m.immutable_handles.contains(h)) =>
+                        {
+                            Effect::Pure
+                        }
+                        e => e,
+                    };
+                    match eff {
                         Effect::Pure => {}
                         Effect::Reads => w.push(writes),
                         Effect::Lanes => w.push(lanes),

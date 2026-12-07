@@ -1902,6 +1902,14 @@ fn the_null_pair_is_read_once_in_the_entry_block() {
     assert_eq!(loads.len(), 1 + 2 * 3, "{loads:?}");
     assert_eq!(table.iter().filter(|&&b| b == 0).count(), 1, "{table:?}");
     assert_eq!(loads.iter().filter(|&&b| b == 0).count(), 1, "{loads:?}");
+    // The second access guards its L1+L2 page-table lookup behind the same-page
+    // cache branch (a later block than the first access's lookup).
+    assert_eq!(table[1], table[2], "first lookup L1+L2 share a block: {table:?}");
+    assert_eq!(table[3], table[4], "second lookup L1+L2 share a guarded block: {table:?}");
+    assert!(
+        table[3] > table[1],
+        "second lookup should sit inside the PageCache miss guard: {table:?}"
+    );
 }
 
 /// A box32 node's last 48 bytes are read through its first 64 bytes'
@@ -1928,15 +1936,140 @@ fn a_box32_nodes_tail_reuses_its_heads_lookup() {
     // buffer_store_dwordx4 v[20:23], off, s[8:11], 0
     w.extend([0xE078_0000, 0x8002_1400]);
     let l = lower_memory(&w);
+    // Packed bounds are widened only on the box16 branch.
+    assert_eq!(l.guarded_half_decodes, 24);
     let [loads, table] = &l.raw_loads;
     let at = |b: usize| loads.iter().filter(|&&x| x == b).count();
     assert_eq!(table.len(), 1 + 2 + 2, "{table:?}");
     assert_eq!(loads.len(), 1 + (2 + 4) + 3 + (2 + 3), "{loads:?}");
-    assert_eq!(table[..3], [0; 3], "{table:?}");
+    // Entry block holds the null pair's view; the head lookup runs only inside
+    // the `ty < 6` guard so instance/procedural/invalid nodes skip node loads.
+    let head = table[1];
+    assert_eq!(table[0], 0, "{table:?}");
+    assert!(head > 0 && table[2] == head, "{table:?}");
     let again = table[3];
     assert!(table[4] == again && at(again) == 2, "{loads:?} {table:?}");
-    let through_head = loads.iter().filter(|&&b| b != 0 && b < again);
-    assert_eq!(through_head.count(), 4 + 3, "{loads:?} {table:?}");
+    let through_head = loads.iter().filter(|&&b| b >= head && b < again);
+    // 2 head page-table lookups + 4 head dwords + 3 reused box32 tail dwords.
+    assert_eq!(through_head.count(), 2 + 4 + 3, "{loads:?} {table:?}");
+}
+
+/// CPU equivalence check of the optimized `bvh_box` math (hoisted `pos`/`far_init`,
+/// IEEE `maxNum`/`minNum` ignoring `0 * inf` NaNs, u32 order-preserving sort keys)
+/// against the reference slab test over edge cases: hits, misses, empty boxes,
+/// parallel rays (`0 * inf`), negative zero, NaN bounds, NaN extent, `+inf` hits,
+/// `INVALID` child pointers, and equal distances.
+#[test]
+fn bvh_box_optimized_slab_and_sort_match_reference() {
+    const INVALID: u32 = u32::MAX;
+    let ref_boxes = |children: [u32; 4], bounds: [[f32; 6]; 4], origin: [f32; 3], inv: [f32; 3], extent: f32| -> [u32; 4] {
+        let mut child = [INVALID; 4];
+        let mut key = [0f32; 4];
+        for i in 0..4 {
+            let b = bounds[i];
+            let (mut nan, mut near, mut far) = (false, 0f32, f32::INFINITY);
+            for a in 0..3 {
+                let (dlo, dhi) = (b[a] - origin[a], b[3 + a] - origin[a]);
+                let (tlo, thi) = (dlo * inv[a], dhi * inv[a]);
+                let pos = inv[a] >= 0.0;
+                let (mut n, mut x) = if pos { (tlo, thi) } else { (thi, tlo) };
+                let (dn, dx) = if pos { (dlo, dhi) } else { (dhi, dlo) };
+                if dn == 0.0 && n.is_nan() {
+                    n = f32::NEG_INFINITY;
+                }
+                if dx == 0.0 && x.is_nan() {
+                    x = f32::INFINITY;
+                }
+                nan |= n.is_nan() || x.is_nan();
+                if n > near {
+                    near = n;
+                }
+                if x < far {
+                    far = x;
+                }
+            }
+            if extent < far {
+                far = extent;
+            }
+            if !nan && near <= far {
+                child[i] = children[i];
+            }
+            key[i] = near;
+        }
+        for (a, b) in [(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)] {
+            if child[b] != INVALID && key[b] < key[a] || child[a] == INVALID {
+                child.swap(a, b);
+                key.swap(a, b);
+            }
+        }
+        child
+    };
+    let opt_boxes = |children: [u32; 4], bounds: [[f32; 6]; 4], origin: [f32; 3], inv: [f32; 3], extent: f32| -> [u32; 4] {
+        let pos = [inv[0] >= 0.0, inv[1] >= 0.0, inv[2] >= 0.0];
+        let far_init = f32::INFINITY.min(extent); // IEEE minNum
+        let mut child = [INVALID; 4];
+        let mut key = [INVALID; 4];
+        for i in 0..4 {
+            let b = bounds[i];
+            let (mut nan, mut near, mut far) = (false, 0f32, far_init);
+            for a in 0..3 {
+                let (dlo, dhi) = (b[a] - origin[a], b[3 + a] - origin[a]);
+                let (tlo, thi) = (dlo * inv[a], dhi * inv[a]);
+                let (n, x) = if pos[a] { (tlo, thi) } else { (thi, tlo) };
+                let bad_lo = tlo.is_nan() && !(dlo == 0.0);
+                let bad_hi = thi.is_nan() && !(dhi == 0.0);
+                nan |= bad_lo || bad_hi;
+                near = n.max(near); // IEEE maxNum
+                far = x.min(far);   // IEEE minNum
+            }
+            if !nan && near <= far {
+                child[i] = children[i];
+            }
+            if child[i] != INVALID {
+                key[i] = near.to_bits() & 0x7FFF_FFFF;
+            }
+        }
+        for (step, (a, b)) in [(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)].into_iter().enumerate() {
+            if key[b] < key[a] {
+                child.swap(a, b);
+                if step < 2 {
+                    key.swap(a, b);
+                } else if step == 2 {
+                    key[1] = key[0];
+                } else if step == 3 {
+                    key[2] = key[3];
+                }
+            }
+        }
+        child
+    };
+    let unit = |x: f32| [x, -1.0, -1.0, x + 1.0, 1.0, 1.0];
+    let empty = [1.0, 1.0, 1.0, -1.0, -1.0, -1.0];
+    let nan_min = [f32::NAN, -1.0, -1.0, 2.0, 1.0, 1.0];
+    let nan_max = [1.0, -1.0, -1.0, 2.0, 1.0, f32::NAN];
+    let on_min = [2.0, 0.0, -1.0, 3.0, 1.0, 1.0];
+    let on_max = [2.0, -1.0, -1.0, 3.0, 1.0, 0.0];
+    let inf_box = [f32::INFINITY, -1.0, -1.0, f32::INFINITY, 1.0, 1.0];
+    type BoxCase = ([u32; 4], [[f32; 6]; 4], [f32; 3], [f32; 3], f32);
+    let cases: &[BoxCase] = &[
+        ([1, 2, 3, 4], [unit(30.0), empty, unit(10.0), unit(-5.0)], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], 100.0),
+        ([1, 2, 3, 4], [unit(5.0); 4], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], 100.0),
+        ([1, 2, 3, 4], [empty, unit(5.0), unit(5.0), unit(5.0)], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], 100.0),
+        ([1, INVALID, 3, 4], [unit(5.0), unit(1.0), unit(2.0), unit(3.0)], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], 100.0),
+        ([1, 2, 3, 4], [unit(2.0), [2.0, 0.5, -1.0, 3.0, 1.0, 1.0], on_min, on_max], [0.0; 3], [1.0, f32::NEG_INFINITY, f32::NEG_INFINITY], 100.0),
+        ([1, 2, 3, 4], [nan_min, nan_max, unit(3.0), empty], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], 100.0),
+        ([1, 2, 3, 4], [unit(1e30), inf_box, empty, unit(0.0)], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], f32::NAN),
+        ([1, 2, 3, 4], [unit(-1.0), unit(10.0), unit(10.5), [0.0; 6]], [0.0; 3], [1.0, f32::INFINITY, f32::INFINITY], 10.0),
+        ([1, 2, 3, 4], [unit(1.0), unit(2.0), unit(3.0), unit(4.0)], [5.0, 0.0, 0.0], [-1.0, f32::INFINITY, f32::INFINITY], 100.0),
+        ([1, 2, 3, 4], [unit(1.0), unit(2.0), unit(3.0), unit(4.0)], [0.0, f32::NAN, 0.0], [1.0, 1.0, 1.0], 100.0),
+    ];
+    for (idx, &(children, bounds, origin, inv, extent)) in cases.iter().enumerate() {
+        assert_eq!(
+            opt_boxes(children, bounds, origin, inv, extent),
+            ref_boxes(children, bounds, origin, inv, extent),
+            "case {idx} diverged"
+        );
+    }
 }
 
 /// Mac: `s_buffer_load_dword<x4|x8|x16>` (by `count`) at byte `offset` (the

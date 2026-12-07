@@ -627,6 +627,10 @@ fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_
 ///    for at least 4 frames (owned) or 30 frames (virtual).
 /// 2. Cold owned spans unused for at least `min_age` frames when total
 ///    remaining owned spans exceed `owned_bytes_limit` or `owned_count_limit`.
+///
+/// `is_pinned` names spans a live descriptor still uses. They are never
+/// picked, so they cannot spend `max_evict` on calls that cannot evict them.
+/// They still count as live owned bytes and entries.
 fn select_evictable_spans(
     entries: &[(usize, usize, bool, u64)],
     frame: u64,
@@ -634,6 +638,7 @@ fn select_evictable_spans(
     owned_bytes_limit: u64,
     owned_count_limit: usize,
     max_evict: usize,
+    is_pinned: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Vec<(usize, usize)> {
     if entries.is_empty() || max_evict == 0 {
         return Vec::new();
@@ -647,12 +652,11 @@ fn select_evictable_spans(
     for &(s, l, owned, last_used) in &sorted {
         let end = s.saturating_add(l);
         let age = frame.saturating_sub(last_used);
-        if end <= max_end && age >= if owned { 4 } else { 30 } {
-            if out.len() < max_evict {
-                out.push((s, l));
-                continue;
-            }
-        } else if end > max_end {
+        if end <= max_end && age >= if owned { 4 } else { 30 } && out.len() < max_evict && !is_pinned(s, l) {
+            out.push((s, l));
+            continue;
+        }
+        if end > max_end {
             max_end = end;
         }
         if owned {
@@ -667,7 +671,7 @@ fn select_evictable_spans(
             if out.len() >= max_evict || (owned_bytes <= owned_bytes_limit && rem_count <= owned_count_limit) {
                 break;
             }
-            if frame.saturating_sub(lu) >= min_age {
+            if frame.saturating_sub(lu) >= min_age && !is_pinned(s, l) {
                 out.push((s, l));
                 owned_bytes = owned_bytes.saturating_sub(l as u64);
                 rem_count -= 1;
@@ -695,7 +699,10 @@ fn evict_cold_spans(frame: u64) {
             .collect();
         let owned_cnt = snap.iter().filter(|x| x.2).count();
         let min_age = if owned_cnt > 128 { 30 } else { 60 };
-        select_evictable_spans(&snap, frame, min_age, OWNED_BYTES_LIMIT, OWNED_COUNT_LIMIT, MAX_EVICT)
+        let mut is_pinned = |s: usize, l: usize| {
+            spans.get(&(s, l)).is_some_and(|w| crate::descriptor::metal::has_live_uses(w.wrap_id))
+        };
+        select_evictable_spans(&snap, frame, min_age, OWNED_BYTES_LIMIT, OWNED_COUNT_LIMIT, MAX_EVICT, &mut is_pinned)
     };
     if candidates.is_empty() {
         return;
@@ -1410,15 +1417,51 @@ pub(crate) fn wrap(at: usize, len: usize) {
 /// through the wrap, which the title may map elsewhere next for its own
 /// data. So everything submitted runs first. On the D3D12 path such writes
 /// land in copies of title memory instead.
+/// Hashes one 64 KiB page at `page * PAGE`, reading directly when inside a live
+/// Metal physical reservation or via `host::read_into` otherwise. Returns `None`
+/// if the page cannot be read (conservatively treated as changed).
+fn hash_watched_page(page: usize, direct: bool, scratch: &mut [u8]) -> Option<u64> {
+    const PAGE: usize = crate::watch::PAGE;
+    let addr = page * PAGE;
+    if direct {
+        // SAFETY: caller holds `with_metal_physical_read` confirming `[addr, addr + PAGE)`
+        // lies inside a live committed direct-mapped Metal physical reservation.
+        let slice = unsafe { std::slice::from_raw_parts(addr as *const u8, PAGE) };
+        Some(super::texture::hash_bytes(slice))
+    } else if crate::host::read_into(addr as *const u8, &mut scratch[..PAGE]) {
+        Some(super::texture::hash_bytes(&scratch[..PAGE]))
+    } else {
+        None
+    }
+}
+
 /// Wraps `[at, at + len)` of title memory for the GPU with every page
 /// temporarily writable so Metal maps the pages read-write in the GPU MMU
 /// even when the write watch currently guards them read-only.
+///
+/// Coordinates watch-protected pages through `watch::open_for_wrap` /
+/// `watch::close_for_wrap` (stripe-locked hash-on-open / compare-on-close),
+/// so unchanged static textures sharing a 4-8 MiB wrapped span are never
+/// falsely dirtied and active `watch::writing` kernel I/O can never have its
+/// pages flipped back to `PAGE_READONLY` underneath it.
 fn wrap_writable(m: &super::Metal, at: usize, len: usize) -> Option<super::Wrapped> {
     use windows_sys::Win32::System::Memory::{
         MEM_COMMIT, MEMORY_BASIC_INFORMATION, PAGE_EXECUTE_READWRITE, PAGE_READWRITE, VirtualProtect, VirtualQuery,
     };
+    const PAGE: usize = crate::watch::PAGE;
+    let mut scratch: Vec<u8> = Vec::new();
+    let watch_opened = crate::watch::open_for_wrap(at, len, |p| {
+        crate::watch::with_metal_physical_read(p * PAGE, PAGE, |direct| {
+            if !direct && scratch.is_empty() {
+                scratch.resize(PAGE, 0);
+            }
+            hash_watched_page(p, direct, &mut scratch)
+        })
+    });
+    // Handle any remaining non-watch read-only committed regions (e.g. direct
+    // title/test `VirtualProtect(PAGE_READONLY)` outside `watch`).
     let end = at.saturating_add(len);
-    let mut changed = Vec::new();
+    let mut non_watch_changed: Vec<(usize, usize, u32)> = Vec::new();
     let mut here = at;
     while here < end {
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
@@ -1427,23 +1470,43 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize) -> Option<super::Wrapp
             break;
         }
         let region_end = (info.BaseAddress as usize + info.RegionSize).min(end);
-        if info.State == MEM_COMMIT && info.Protect != PAGE_READWRITE && info.Protect != PAGE_EXECUTE_READWRITE {
+        if info.State == MEM_COMMIT
+            && info.Protect != PAGE_READWRITE
+            && info.Protect != PAGE_EXECUTE_READWRITE
+            && !crate::watch::any_watched_or_busy(here, region_end - here)
+        {
             let mut old = 0;
-            // SAFETY: committed title memory, given its protection back below.
-            if unsafe { VirtualProtect(here as *const _, region_end - here, PAGE_READWRITE, &mut old) } != 0 {
-                changed.push((here, region_end - here, old));
+            // SAFETY: committed non-watch memory, given its protection back below.
+            if unsafe { VirtualProtect(here as *const _, region_end - here, PAGE_READWRITE, &mut old) } != 0
+                && old != PAGE_READWRITE
+                && old != PAGE_EXECUTE_READWRITE
+            {
+                non_watch_changed.push((here, region_end - here, old));
             }
         }
         here = region_end.max(here + 1);
     }
     let made = m.wrap(at as *const u8, len);
-    for (from, bytes, old) in changed {
-        let mut was = 0;
-        // SAFETY: as above.
-        unsafe { VirtualProtect(from as *const _, bytes, old, &mut was) };
-        // Any CPU write that landed while the page was temporarily read-write
-        // did not fault into `watch`; mark trackers over the range dirty.
-        crate::watch::notify_written(from, bytes);
+    for (from, bytes, old) in non_watch_changed {
+        // Never restore `PAGE_READONLY` if a tracker or `watch::writing` started
+        // managing this range during `m.wrap`.
+        if crate::watch::any_watched_or_busy(from, bytes) {
+            crate::watch::notify_written(from, bytes);
+        } else {
+            let mut was = 0;
+            // SAFETY: non-watch memory opened above.
+            unsafe { VirtualProtect(from as *const _, bytes, old, &mut was) };
+        }
+    }
+    if !watch_opened.is_empty() {
+        crate::watch::close_for_wrap(&watch_opened, |p| {
+            crate::watch::with_metal_physical_read(p * PAGE, PAGE, |direct| {
+                if !direct && scratch.is_empty() {
+                    scratch.resize(PAGE, 0);
+                }
+                hash_watched_page(p, direct, &mut scratch)
+            })
+        });
     }
     made
 }
@@ -1702,8 +1765,9 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
     if frame > 0 {
         if frame.is_multiple_of(30) {
             super::texture::evict_unused(frame);
+        } else if frame % 30 == 15 {
             evict_cold_spans(frame);
-        } else if super::texture::under_memory_pressure() {
+        } else if frame.is_multiple_of(10) && super::texture::under_memory_pressure() {
             super::texture::evict_unused(frame);
         }
     }
@@ -1720,10 +1784,18 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
         }
     }
     let Some(finished) = finished else { return };
+    // Pace normal grave reaping so hundreds of expiring objects/buffers never
+    // stall a single gameplay frame; drain without cap under memory pressure or
+    // large backlogs.
+    const MAX_REAP_PER_FRAME: usize = 128;
     let mut popped = Vec::new();
     {
         let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
+        let paced = !super::texture::under_memory_pressure() && grave.len() <= 2048;
         while grave.front().is_some_and(|&(at, _)| at + GRAVE_FRAMES <= finished) {
+            if paced && popped.len() >= MAX_REAP_PER_FRAME {
+                break;
+            }
             if let Some((_, item)) = grave.pop_front() {
                 popped.push(item);
             }
@@ -2070,20 +2142,21 @@ pub(crate) fn range_unwrapped(lo: usize, hi: usize) -> bool {
     !has_overlap(&map, lo, hi - lo)
 }
 
-/// Returns merged, sorted `[start, end)` intervals of live wraps overlapping
-/// `[lo, hi)` under a single `WRAPS.read()` hold so texture refresh can test
-/// many pages and subresources without repeated lock acquisitions.
-pub(crate) fn wrapped_spans_in(lo: usize, hi: usize) -> Vec<(usize, usize)> {
+/// Returns `true` when `[lo, hi)` is wholly covered by a single live wrap in
+/// `WRAPS` (leaving `out` empty with zero allocation/iteration), otherwise
+/// populates `out` with merged, sorted `[start, end)` intervals of live wraps
+/// overlapping `[lo, hi)` under a single `WRAPS.read()` hold and returns `false`.
+pub(crate) fn wrapped_spans_in_into(lo: usize, hi: usize, out: &mut Vec<(usize, usize)>) -> bool {
+    out.clear();
     if lo >= hi {
-        return Vec::new();
+        return true;
     }
     let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
-    let mut out: Vec<(usize, usize)> = Vec::new();
-    let start_key = map
-        .range(..=lo)
-        .next_back()
-        .filter(|&(s, w)| s.saturating_add(w.len) > lo)
-        .map_or(lo, |(&s, _)| s);
+    let start_key = match map.range(..=lo).next_back() {
+        Some((&s, w)) if s.saturating_add(w.len) >= hi => return true,
+        Some((&s, w)) if s.saturating_add(w.len) > lo => s,
+        _ => lo,
+    };
     for (&s, w) in map.range(start_key..hi) {
         let a = s.max(lo);
         let b = s.saturating_add(w.len).min(hi);
@@ -2095,7 +2168,7 @@ pub(crate) fn wrapped_spans_in(lo: usize, hi: usize) -> Vec<(usize, usize)> {
             _ => out.push((a, b)),
         }
     }
-    out
+    false
 }
 
 /// Diagnostic breakdown of `WRAPS` and `SPANS` (called only when `MACBOX_METAL_STATS` is set).
@@ -2418,8 +2491,20 @@ mod tests {
             (0x20_0000, 0x2000, true, 15),
             (0x30_0000, 0x2000, true, 195), // fresh (< min_age 180) -> keep
         ];
-        let picked = select_evictable_spans(&entries, 200, 180, 0x5000, 10, 64);
+        let picked = select_evictable_spans(&entries, 200, 180, 0x5000, 10, 64, &mut |_, _| false);
         assert_eq!(picked, vec![(0x1000, 0x2000), (0x3000, 0x1000), (0x10_0000, 0x2000), (0x20_0000, 0x2000)]);
+    }
+
+    #[test]
+    fn select_evictable_spans_pinned_spans_do_not_use_the_eviction_quota() {
+        let mut entries = vec![(0x1000, 0x100_0000, true, 199)];
+        let pinned_range = 0x1100..=0x1000 + 300 * 0x100;
+        for i in 1..=300 {
+            entries.push((0x1000 + i * 0x100, 0x100, true, 10));
+        }
+        entries.push((0x2000_0000, 0x2000, true, 10));
+        let picked = select_evictable_spans(&entries, 200, 180, 0x1000, 0, 64, &mut |s, _| pinned_range.contains(&s));
+        assert_eq!(picked, vec![(0x2000_0000, 0x2000)]);
     }
 
     #[test]
@@ -2450,5 +2535,76 @@ mod tests {
         assert!(segment_valid(&pins, u1, g1));
         note_removed_wraps(&[202]);
         assert!(!segment_valid(&pins, u1, g1), "removing a pinned wrap invalidates segment");
+    }
+
+    #[test]
+    fn wrap_writable_leaves_unchanged_guarded_pages_clean_and_notifies_changed_pages() {
+        use windows_sys::Win32::System::Memory::{
+            MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree,
+        };
+        const MEM_WRITE_WATCH: u32 = 0x20_0000;
+        let Some(_m) = super::super::metal() else {
+            println!("SKIPPED wrap_writable_leaves_unchanged_guarded_pages_clean_and_notifies_changed_pages: no Metal bridge");
+            return;
+        };
+        const PAGE: usize = crate::watch::PAGE;
+        // SAFETY: fresh write-watched pool owned by this test.
+        let mem = unsafe { VirtualAlloc(std::ptr::null(), 2 * PAGE, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE) }
+            .cast::<u8>();
+        assert!(!mem.is_null());
+        // SAFETY: inside our 2-page pool.
+        unsafe {
+            std::ptr::write_bytes(mem, 0x3a, PAGE);
+            std::ptr::write_bytes(mem.add(PAGE), 0x7c, PAGE);
+        }
+        let base = mem as usize;
+        let t0 = crate::watch::track(base, PAGE, true).expect("page 0 tracked");
+        let t1 = crate::watch::track(base + PAGE, PAGE, true).expect("page 1 tracked");
+        assert_eq!(t0.take(base, base + PAGE), [(base, base + PAGE)]);
+        assert_eq!(t1.take(base + PAGE, base + 2 * PAGE), [(base + PAGE, base + 2 * PAGE)]);
+        assert!(t0.clean() && t1.clean());
+
+        // Wrapping over already-guarded unchanged pages must NOT falsely dirty either tracker.
+        wrap(base, 2 * PAGE);
+        assert!(t0.clean(), "unchanged guarded page 0 must stay clean across wrap_writable");
+        assert!(t1.clean(), "unchanged guarded page 1 must stay clean across wrap_writable");
+
+        // Verify `open_for_wrap` + modification + `close_for_wrap` dirties only the modified page,
+        // AND an active `watch::writing` guard prevents `close_for_wrap` from restoring PAGE_READONLY.
+        let mut scratch = vec![0u8; PAGE];
+        let opened = crate::watch::open_for_wrap(base, 2 * PAGE, |p| hash_watched_page(p, false, &mut scratch));
+        assert_eq!(opened.len(), 2);
+        // Modify page 1 while open; keep page 0 unchanged.
+        // SAFETY: page 1 was opened read-write by `open_for_wrap`.
+        unsafe { mem.add(PAGE).write_volatile(0x99) };
+        // Hold `watch::writing` on page 0 across `close_for_wrap` -> page 0 must stay writable!
+        let _w0 = crate::watch::writing(base, PAGE);
+        crate::watch::close_for_wrap(&opened, |p| hash_watched_page(p, false, &mut scratch));
+        // Verify page 0 stayed writable (WriteProcessMemory / write_mapped succeeds without failing on PAGE_READONLY).
+        crate::host::write_mapped(mem, [0x44u8; 16].as_ptr(), 16);
+        let mut check = [0u8; 16];
+        assert!(crate::host::read_into(mem as *const u8, &mut check));
+        assert_eq!(check, [0x44u8; 16], "busy page 0 must stay writable");
+        drop(_w0);
+        assert!(!t0.clean(), "busy page 0 marked dirty");
+        assert!(!t1.clean(), "modified page 1 marked dirty");
+
+        // Re-take both pages clean, then open/close with only page 1 modified (no `writing` on page 0):
+        // page 0 MUST stay clean and guarded while page 1 is marked dirty.
+        let _ = t0.take(base, base + PAGE);
+        let _ = t1.take(base + PAGE, base + 2 * PAGE);
+        assert!(t0.clean() && t1.clean());
+        let opened2 = crate::watch::open_for_wrap(base, 2 * PAGE, |p| hash_watched_page(p, false, &mut scratch));
+        // SAFETY: page 1 was opened read-write by `open_for_wrap`.
+        unsafe { mem.add(PAGE).write_volatile(0xaa) };
+        crate::watch::close_for_wrap(&opened2, |p| hash_watched_page(p, false, &mut scratch));
+        assert!(t0.clean(), "untouched page 0 stays clean");
+        assert!(!t1.clean(), "modified page 1 is marked dirty");
+
+        unwrap(base, 2 * PAGE);
+        drop(t0);
+        drop(t1);
+        // SAFETY: ours, no longer tracked or wrapped.
+        unsafe { VirtualFree(mem.cast(), 0, MEM_RELEASE) };
     }
 }

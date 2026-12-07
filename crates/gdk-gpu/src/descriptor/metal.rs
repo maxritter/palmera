@@ -74,10 +74,10 @@ const FORGOTTEN_KEY: u64 = u64::MAX;
 /// Stripes of per-slot locks on [`MetalHeap`]: concurrent `mirror` calls
 /// cannot tear `entries[index]` against `keys[index]`.
 const SLOT_LOCKS: usize = 256;
-/// Precomputed immutable metadata for non-typed inline `View::Placed` buffer
-/// shapes (`resource[0] == 1 && !typed`), cached per-thread by `shape_id` so
-/// `sync_changed` mirrors placed buffer views without constructing `ViewPin`
-/// or re-parsing `D3D12_*_DESC` fields.
+/// Precomputed immutable metadata for inline `View::Placed` buffer shapes
+/// (`resource[0] == 1`, both raw/structured and typed), cached per-thread by
+/// `shape_id` so `sync_changed` mirrors placed buffer views without
+/// constructing `ViewPin` or re-parsing `D3D12_*_DESC` fields.
 #[derive(Clone, Copy)]
 struct PlacedBufMeta {
     buf_offset: u64,
@@ -87,12 +87,15 @@ struct PlacedBufMeta {
     host_offset: u64,
     records_word: u32,
     stride_val: u32,
+    is_typed: bool,
+    dxgi: u32,
+    unordered: bool,
 }
 
-const PLACED_META_CACHE_LEN: usize = 256;
+const PLACED_META_CACHE_LEN: usize = 1024;
 thread_local! {
     /// Direct-mapped cache from `shape_id` to `Option<PlacedBufMeta>` (`None`
-    /// means texture or typed buffer shape: use full `write_view_in_stripe`).
+    /// means texture shape: use `PLACED_TEX_CACHE` / `write_view_in_stripe`).
     static PLACED_META_CACHE: std::cell::RefCell<Box<[Option<(u32, Option<PlacedBufMeta>)>; PLACED_META_CACHE_LEN]>> =
         std::cell::RefCell::new(Box::new([None; PLACED_META_CACHE_LEN]));
 }
@@ -105,9 +108,6 @@ fn placed_buf_meta_from_shape(shape: super::inline::Shape) -> Option<PlacedBufMe
     let desc10: [u32; 10] = rest[..10].try_into().ok()?;
     let words_at = if unordered { 2 } else { 4 };
     let is_typed = desc10[1] == 1 && desc10[0] != 0 && (desc10[8] & 1) == 0 && desc10[words_at + 3] == 0;
-    if is_typed {
-        return None;
-    }
     let len = u64::from(resource[4]) | u64::from(resource[5]) << 32;
     let (buf_offset, buf_size) = buffer_range(&desc10, unordered, len);
     let mut desc16 = [0u32; 16];
@@ -129,6 +129,9 @@ fn placed_buf_meta_from_shape(shape: super::inline::Shape) -> Option<PlacedBufMe
         host_offset,
         records_word,
         stride_val,
+        is_typed,
+        dxgi: desc10[0],
+        unordered,
     })
 }
 
@@ -209,7 +212,36 @@ static VIEW_CACHE: [RwLock<Vec<Option<CachedMetalView>>>; VIEW_CACHE_SHARDS] =
 /// Holds only `Weak<MetalTexture>` checked via `!t.is_evicted()` and prunes
 /// dead entries when a shard grows past `PLACED_TEX_CACHE_CAP`.
 const PLACED_TEX_CACHE_CAP: usize = 2048;
-static PLACED_TEX_CACHE: [RwLock<Option<HashMap<u64, CachedMetalView>>>; VIEW_CACHE_SHARDS] =
+struct PlacedTexShard {
+    entries: HashMap<u64, CachedMetalView>,
+    prune_above: usize,
+}
+
+impl PlacedTexShard {
+    fn new() -> Self {
+        Self { entries: HashMap::new(), prune_above: PLACED_TEX_CACHE_CAP }
+    }
+
+    fn trim(&mut self, amortize: bool) {
+        if self.entries.len() <= self.prune_above {
+            return;
+        }
+        self.entries.retain(|_, v| {
+            v.owner.as_ref().is_none_or(|w| w.upgrade().is_some_and(|t| !t.is_evicted()))
+        });
+        if self.entries.len() > PLACED_TEX_CACHE_CAP * 2 {
+            self.entries.clear();
+        }
+        // When most owners are still live, wait for the shard to grow before
+        // walking it again. Lookups always validate their own weak owner.
+        if amortize {
+            self.prune_above = (self.entries.len() + PLACED_TEX_CACHE_CAP / 4)
+                .clamp(PLACED_TEX_CACHE_CAP, PLACED_TEX_CACHE_CAP * 2);
+        }
+    }
+}
+
+static PLACED_TEX_CACHE: [RwLock<Option<PlacedTexShard>>; VIEW_CACHE_SHARDS] =
     [const { RwLock::new(None) }; VIEW_CACHE_SHARDS];
 
 #[inline]
@@ -221,29 +253,39 @@ fn resolve_cached_entry(cached: &CachedMetalView, sampler: bool, frame: u64) -> 
     if cached.sampler != sampler {
         return None;
     }
-    if let Some(w) = &cached.owner {
+    let owner_arc = if let Some(w) = &cached.owner {
         let t = w.upgrade()?;
         if t.is_evicted() {
             return None;
         }
         t.touch(frame);
-    }
-    let texture = match &cached.texture {
-        Some(w) => {
+        Some(t)
+    } else {
+        None
+    };
+    let texture = match (&cached.texture, &cached.owner, owner_arc) {
+        (Some(tw), Some(ow), Some(t)) if Weak::ptr_eq(tw, ow) => Some(t),
+        (Some(w), _, _) => {
             let t = w.upgrade()?;
             if t.is_evicted() {
                 return None;
             }
             Some(t)
         }
-        None => None,
+        (None, _, _) => None,
     };
     let depth = match &cached.depth {
         Some((w, u)) => {
-            let t = w.upgrade()?;
-            if t.is_evicted() {
-                return None;
-            }
+            let t = match (&texture, &cached.texture) {
+                (Some(t), Some(tw)) if Weak::ptr_eq(w, tw) => t.clone(),
+                _ => {
+                    let t = w.upgrade()?;
+                    if t.is_evicted() {
+                        return None;
+                    }
+                    t
+                }
+            };
             Some((t, *u))
         }
         None => None,
@@ -272,7 +314,7 @@ fn lookup_view_cache(i: u32, generation: u32, sampler: bool, frame: u64) -> Opti
 fn lookup_placed_tex_cache(key: u64, sampler: bool, frame: u64) -> Option<ResolvedCachedView> {
     let shard = &PLACED_TEX_CACHE[placed_tex_shard(key)];
     let guard = shard.read().unwrap_or_else(|e| e.into_inner());
-    let cached = guard.as_ref()?.get(&key)?;
+    let cached = guard.as_ref()?.entries.get(&key)?;
     resolve_cached_entry(cached, sampler, frame)
 }
 
@@ -286,24 +328,16 @@ fn insert_placed_tex_cache_batch(entries: &mut Vec<(u64, CachedMetalView)>) {
     while let Some(&(first_k, _)) = it.peek() {
         let s = placed_tex_shard(first_k);
         let mut guard = PLACED_TEX_CACHE[s].write().unwrap_or_else(|e| e.into_inner());
-        let map = guard.get_or_insert_with(HashMap::new);
+        let shard = guard.get_or_insert_with(PlacedTexShard::new);
         while let Some(&(k, _)) = it.peek() {
             if placed_tex_shard(k) != s {
                 break;
             }
             let (k, cached) = it.next().unwrap();
-            map.insert(k, cached);
+            shard.entries.insert(k, cached);
         }
-        if map.len() > PLACED_TEX_CACHE_CAP {
-            map.retain(|_, v| {
-                v.owner
-                    .as_ref()
-                    .is_none_or(|w| w.upgrade().is_some_and(|t| !t.is_evicted()))
-            });
-            if map.len() > PLACED_TEX_CACHE_CAP * 2 {
-                map.clear();
-            }
-        }
+        static AMORTIZE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        shard.trim(*AMORTIZE.get_or_init(|| std::env::var_os("MACBOX_METAL_AMORTIZE_VIEW_PRUNE").is_none_or(|v| v != "0")));
     }
 }
 
@@ -420,6 +454,62 @@ pub(crate) struct MetalHeap {
 unsafe impl Send for MetalHeap {}
 // SAFETY: as above.
 unsafe impl Sync for MetalHeap {}
+
+/// Splits sorted `[first, last)` slot ranges into at most `workers` balanced
+/// groups by slot count, subdividing large individual ranges along 256-slot
+/// boundaries so contiguous runs parallelize evenly even when `ranges.len() < workers`.
+fn split_scan_ranges(ranges: &[(u32, u32)], count: u32, workers: usize) -> Vec<Vec<(u32, u32)>> {
+    let workers = workers.max(1);
+    let mut total = 0u64;
+    for &(first, last) in ranges {
+        let end = last.min(count);
+        if first < end {
+            total += u64::from(end - first);
+        }
+    }
+    if total == 0 || workers == 1 {
+        let filtered: Vec<(u32, u32)> = ranges
+            .iter()
+            .filter_map(|&(first, last)| {
+                let end = last.min(count);
+                (first < end).then_some((first, end))
+            })
+            .collect();
+        return if filtered.is_empty() { Vec::new() } else { vec![filtered] };
+    }
+    let target = total.div_ceil(workers as u64).max(1024);
+    let mut buckets: Vec<Vec<(u32, u32)>> = Vec::with_capacity(workers);
+    let mut cur: Vec<(u32, u32)> = Vec::new();
+    let mut cur_slots = 0u64;
+    for &(first, last) in ranges {
+        let end = last.min(count);
+        let mut a = first;
+        while a < end {
+            if cur_slots >= target && buckets.len() + 1 < workers {
+                buckets.push(std::mem::take(&mut cur));
+                cur_slots = 0;
+            }
+            let len = u64::from(end - a);
+            let is_last_bucket = buckets.len() + 1 == workers;
+            let remain = target.saturating_sub(cur_slots).max(256);
+            if is_last_bucket || len <= remain {
+                cur.push((a, end));
+                cur_slots += len;
+                a = end;
+            } else {
+                let cut = (u64::from(a) + remain).next_multiple_of(256).min(u64::from(end)) as u32;
+                let mid = cut.max(a + 1);
+                cur.push((a, mid));
+                cur_slots += u64::from(mid - a);
+                a = mid;
+            }
+        }
+    }
+    if !cur.is_empty() {
+        buckets.push(cur);
+    }
+    buckets
+}
 
 impl MetalHeap {
     /// A twin of `count` slots, all null. Returned in `Arc` so its address is
@@ -701,18 +791,61 @@ impl MetalHeap {
                 continue;
             }
             let keys = &self.keys[first as usize..end as usize];
-            scanned += keys.len() as u64;
+            let len = keys.len();
+            scanned += len as u64;
             let mut ptr = (start + u64::from(first) * step) as *const u8;
-            for (off, slot_key) in keys.iter().enumerate() {
+            let mut off = 0usize;
+            // 4-slot unrolled fast path: 90%+ of scanned descriptor slots are unchanged,
+            // so combining 4 XOR checks collapses 4 branches into 1 highly-predictable branch.
+            while off + 4 <= len {
+                // SAFETY: caller verified `[first, end)` is mapped and each slot is >= 16 bytes.
+                unsafe {
+                    let p0 = ptr;
+                    let p1 = p0.add(step_u);
+                    let p2 = p1.add(step_u);
+                    let p3 = p2.add(step_u);
+                    let r0 = p0.cast::<u128>().read_unaligned();
+                    let r1 = p1.cast::<u128>().read_unaligned();
+                    let r2 = p2.cast::<u128>().read_unaligned();
+                    let r3 = p3.cast::<u128>().read_unaligned();
+                    let e0 = if (r0 as u32) == VIEW_TAG { (r0 >> 32) as u64 } else { 0 };
+                    let e1 = if (r1 as u32) == VIEW_TAG { (r1 >> 32) as u64 } else { 0 };
+                    let e2 = if (r2 as u32) == VIEW_TAG { (r2 >> 32) as u64 } else { 0 };
+                    let e3 = if (r3 as u32) == VIEW_TAG { (r3 >> 32) as u64 } else { 0 };
+                    let d0 = keys.get_unchecked(off).load(Ordering::Relaxed) ^ e0;
+                    let d1 = keys.get_unchecked(off + 1).load(Ordering::Relaxed) ^ e1;
+                    let d2 = keys.get_unchecked(off + 2).load(Ordering::Relaxed) ^ e2;
+                    let d3 = keys.get_unchecked(off + 3).load(Ordering::Relaxed) ^ e3;
+                    if (d0 | d1 | d2 | d3) != 0 {
+                        let base = first + off as u32;
+                        if d0 != 0 {
+                            changed.push((base, p0 as u64));
+                        }
+                        if d1 != 0 {
+                            changed.push((base + 1, p1 as u64));
+                        }
+                        if d2 != 0 {
+                            changed.push((base + 2, p2 as u64));
+                        }
+                        if d3 != 0 {
+                            changed.push((base + 3, p3 as u64));
+                        }
+                    }
+                    ptr = p3.add(step_u);
+                }
+                off += 4;
+            }
+            while off < len {
                 // SAFETY: caller verified the region containing `[first, end)` is mapped,
                 // and every descriptor slot is at least 16 bytes (tag at +0, [i, gen] at +4..+12).
                 let raw = unsafe { ptr.cast::<u128>().read_unaligned() };
                 let expected = if (raw as u32) == VIEW_TAG { (raw >> 32) as u64 } else { 0 };
-                if slot_key.load(Ordering::Relaxed) != expected {
+                if keys[off].load(Ordering::Relaxed) != expected {
                     changed.push((first + off as u32, ptr as u64));
                 }
                 // SAFETY: advancing across slots in `[first, end)`.
                 ptr = unsafe { ptr.add(step_u) };
+                off += 1;
             }
         }
         (changed, scanned)
@@ -746,22 +879,26 @@ impl MetalHeap {
             return;
         }
         let timed = crate::metal::queue::stats_timing_on();
-        let (changed, scanned) = if slots_n >= 32_768 && ranges.len() >= 8 {
+        let (changed, scanned) = if slots_n >= 8_192 {
             use rayon::prelude::*;
-            let workers = rayon::current_num_threads().clamp(1, 6);
-            let chunk = ranges.len().div_ceil(workers);
-            let parts: Vec<(Vec<(u32, u64)>, u64)> = ranges
-                .par_chunks(chunk)
-                .map(|slice| self.scan_changed_ranges(slice, start, step))
-                .collect();
-            let total_changed: usize = parts.iter().map(|(c, _)| c.len()).sum();
-            let mut merged = Vec::with_capacity(total_changed);
-            let mut total_scanned = 0u64;
-            for (c, s) in parts {
-                merged.extend(c);
-                total_scanned += s;
+            let workers = rayon::current_num_threads().clamp(1, 12);
+            let buckets = split_scan_ranges(ranges, self.count, workers);
+            if buckets.len() >= 2 {
+                let parts: Vec<(Vec<(u32, u64)>, u64)> = buckets
+                    .par_iter()
+                    .map(|slice| self.scan_changed_ranges(slice, start, step))
+                    .collect();
+                let total_changed: usize = parts.iter().map(|(c, _)| c.len()).sum();
+                let mut merged = Vec::with_capacity(total_changed);
+                let mut total_scanned = 0u64;
+                for (c, s) in parts {
+                    merged.extend(c);
+                    total_scanned += s;
+                }
+                (merged, total_scanned)
+            } else {
+                self.scan_changed_ranges(ranges, start, step)
             }
-            (merged, total_scanned)
         } else {
             self.scan_changed_ranges(ranges, start, step)
         };
@@ -772,9 +909,9 @@ impl MetalHeap {
             return;
         }
         let t0 = timed.then(std::time::Instant::now);
-        if changed.len() >= 256 {
+        if changed.len() >= 128 {
             use rayon::prelude::*;
-            let workers = rayon::current_num_threads().clamp(1, 6);
+            let workers = rayon::current_num_threads().clamp(1, 12);
             let target = changed.len().div_ceil(workers).max(64);
             let mut slices: Vec<&[(u32, u64)]> = Vec::with_capacity(workers);
             let mut pos = 0usize;
@@ -892,6 +1029,7 @@ impl MetalHeap {
             let mut batch_keys: Vec<(u32, u32)> = Vec::new();
             let mut cache_inserts: Vec<(u32, CachedMetalView)> = Vec::new();
             let mut placed_inserts: Vec<(u64, CachedMetalView)> = Vec::new();
+            let mut cache_forgot_before: Option<u64> = None;
             let epoch_before = crate::metal::memory::wrap_epoch();
             let mut last_chunk_wrap: (u32, u64) = (u32::MAX, 0);
             let mut pos = 0usize;
@@ -931,6 +1069,7 @@ impl MetalHeap {
                             false,
                             [0; 4],
                             4,
+                            None,
                             epoch_before,
                             &mut last_chunk_wrap,
                         );
@@ -952,6 +1091,7 @@ impl MetalHeap {
                         } else {
                             [0, 0, pm.records_word, 0]
                         };
+                        let typed = pm.is_typed.then_some((pm.dxgi, pm.unordered));
                         let (d, n) = self.write_inline_buffer_in_stripe(
                             &mut stripe,
                             idx,
@@ -962,6 +1102,7 @@ impl MetalHeap {
                             true,
                             words,
                             pm.stride_val,
+                            typed,
                             epoch_before,
                             &mut last_chunk_wrap,
                         );
@@ -993,7 +1134,13 @@ impl MetalHeap {
                     }
                 }
                 if !batch_keys.is_empty() {
-                    let forgot_before = super::views_forgot();
+                    let forgot_now = super::views_forgot();
+                    if let Some(prev) = cache_forgot_before
+                        && prev != forgot_now
+                    {
+                        cache_inserts.clear();
+                    }
+                    cache_forgot_before = Some(forgot_now);
                     let pins = super::views_at_batch(&batch_keys);
                     for ((idx, key, i, generation), pin) in stripe_live.iter().copied().zip(pins) {
                         let (drop_item, use_item, cached) =
@@ -1013,15 +1160,17 @@ impl MetalHeap {
                             }
                         }
                     }
-                    drop(stripe);
-                    if !cache_inserts.is_empty() {
-                        insert_view_cache_batch(&mut cache_inserts, forgot_before);
-                    }
-                    if !placed_inserts.is_empty() {
-                        insert_placed_tex_cache_batch(&mut placed_inserts);
-                    }
                 }
+                drop(stripe);
                 pos = end_pos;
+            }
+            if !cache_inserts.is_empty()
+                && let Some(fb) = cache_forgot_before
+            {
+                insert_view_cache_batch(&mut cache_inserts, fb);
+            }
+            if !placed_inserts.is_empty() {
+                insert_placed_tex_cache_batch(&mut placed_inserts);
             }
             if !noted.is_empty() {
                 self.note_uses_batch(&mut noted);
@@ -1106,8 +1255,9 @@ impl MetalHeap {
         (old_tex.is_some() || old_depth.is_some()).then_some((None, old_tex, old_depth))
     }
 
-    /// Zero-allocation fast path for inline `View::Constant` and non-typed
-    /// `View::Placed` buffer views while holding `BUILDING.read` and the stripe lock.
+    /// Zero-allocation fast path for inline `View::Constant` and `View::Placed`
+    /// buffer views (both raw/structured and typed) while holding `BUILDING.read`
+    /// and the stripe lock.
     #[allow(clippy::too_many_arguments, clippy::type_complexity)]
     fn write_inline_buffer_in_stripe(
         &self,
@@ -1120,6 +1270,7 @@ impl MetalHeap {
         null_view_always_stand: bool,
         words: [u32; 4],
         stride_val: u32,
+        typed: Option<(u32, bool)>,
         epoch_before: u64,
         last_chunk_wrap: &mut (u32, u64),
     ) -> (
@@ -1133,7 +1284,8 @@ impl MetalHeap {
         let idx_u = index as usize;
         let bit = 1u64 << (idx_u & 63);
         pages::name_holding(va, size);
-        let (entry, wrap_id, null_view, missed_va) = match crate::metal::memory::translate(va, size) {
+        let place = crate::metal::memory::translate(va, size);
+        let (mut entry, wrap_id, null_view, mut missed_va) = match place {
             Some(p) => (
                 Entry { gpu: p.gpu, view: stand, metadata: size.min(p.left as u64).min(u64::from(u32::MAX)) },
                 p.wrap_id,
@@ -1147,6 +1299,22 @@ impl MetalHeap {
                 va,
             ),
         };
+        if let Some((dxgi, unordered)) = typed {
+            let mut tmp_meta = SlotMeta::default();
+            match typed_view(place, va, size, dxgi, unordered, &mut tmp_meta) {
+                Ok(id) => {
+                    entry.view = id;
+                    if tmp_meta.missed_va != 0 {
+                        missed_va = tmp_meta.missed_va;
+                    }
+                }
+                Err(why) => {
+                    if why == 3 && va != 0 {
+                        missed_va = va;
+                    }
+                }
+            }
+        }
         let mut old_tex = None;
         let mut old_depth = None;
         if (self.tex_bits[idx_u >> 6].load(Ordering::Relaxed) & bit) != 0 {
@@ -1167,7 +1335,6 @@ impl MetalHeap {
         self.slot_tex_root[idx_u].store(0, Ordering::Relaxed);
         self.slot_nulls[idx_u].store(null_view, Ordering::Relaxed);
         self.slot_wraps[idx_u].store(wrap_id, Ordering::Relaxed);
-        self.slot_tex_root[idx_u].store(0, Ordering::Relaxed);
         let chunk = index >> WRAP_CHUNK_SHIFT;
         let wrap_noted = if wrap_id == 0 || *last_chunk_wrap == (chunk, wrap_id) {
             None
@@ -1268,7 +1435,6 @@ impl MetalHeap {
             self.texback_slots.write().unwrap_or_else(|e| e.into_inner()).remove(&index);
             self.texback_bits[idx_u >> 6].fetch_and(!bit, Ordering::Release);
         }
-        self.slot_tex_root[idx_u].store(0, Ordering::Relaxed);
         self.set(index, hit.entry, late, old_tex.as_ref());
         if let Some((_, addresses, _)) = &self.memory {
             // SAFETY: the view addresses hold 16 bytes per slot.
@@ -1932,6 +2098,10 @@ fn entry(view: &View, sampler: bool, meta: &mut SlotMeta) -> Entry {
         }
         View::Shader(resource, desc) | View::Unordered(resource, _, desc) => {
             let unordered = matches!(view, View::Unordered(..));
+            // A ray-tracing structure's view: shaders walk it by address.
+            if let Some(location) = super::host::structure_location(view) {
+                pages::name_holding(location, 1);
+            }
             if *resource == 0 {
                 meta.cache_sampler = true;
                 return null_view(desc.as_ref(), unordered);
@@ -3429,19 +3599,22 @@ mod tests {
         let mut resource = [0u32; 14];
         resource[0] = 1; // BUFFER
         resource[4] = 65536; // width lo
-        let cases: &[(bool, [u32; 10], bool)] = &[
-            (false, [39, 1, 0x1688, 0, 16, 0, 64, 0, 1, 0], true), // raw SRV
-            (false, [0, 1, 0x1688, 0, 4, 0, 32, 48, 0, 0], true),  // structured SRV
-            (true, [0, 1, 2, 0, 10, 48, 0, 0, 0, 0], true),        // structured UAV
-            (false, [2, 1, 0x1688, 0, 4, 0, 100, 0, 0, 0], false), // typed SRV -> fallback
+        let cases: &[(bool, [u32; 10], bool, bool)] = &[
+            (false, [39, 1, 0x1688, 0, 16, 0, 64, 0, 1, 0], true, false), // raw SRV
+            (false, [0, 1, 0x1688, 0, 4, 0, 32, 48, 0, 0], true, false),  // structured SRV
+            (true, [0, 1, 2, 0, 10, 48, 0, 0, 0, 0], true, false),        // structured UAV
+            (false, [2, 1, 0x1688, 0, 4, 0, 100, 0, 0, 0], true, true),   // typed SRV -> fast path with typed_view
         ];
         let addr = 0x1_2345_0000u64;
-        for &(unordered, desc10, expect_fast) in cases {
+        for &(unordered, desc10, expect_fast, expect_typed) in cases {
             let mut rest = [0u32; 14];
             rest[..10].copy_from_slice(&desc10);
             let meta = placed_buf_meta_from_shape((unordered, resource, rest));
             assert_eq!(meta.is_some(), expect_fast);
             if let Some(pm) = meta {
+                assert_eq!(pm.is_typed, expect_typed);
+                assert_eq!(pm.dxgi, desc10[0]);
+                assert_eq!(pm.unordered, unordered);
                 let mut desc16 = [0u32; 16];
                 desc16[..10].copy_from_slice(&desc10);
                 (desc16[10], desc16[11]) = (addr as u32, (addr >> 32) as u32);
@@ -3546,5 +3719,28 @@ mod tests {
         drop(h);
         let late = LATE.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!late.iter().any(|e| e.0 == at), "no entry is left for a heap made at its address");
+    }
+
+    #[test]
+    fn split_scan_ranges_balances_single_large_and_mixed_ranges() {
+        // Single contiguous 32,768-slot run splits cleanly across 8 workers.
+        let buckets = split_scan_ranges(&[(0, 32_768)], 65_536, 8);
+        assert_eq!(buckets.len(), 8);
+        let flat: Vec<(u32, u32)> = buckets.iter().flatten().copied().collect();
+        let total: u64 = flat.iter().map(|&(a, b)| u64::from(b - a)).sum();
+        assert_eq!(total, 32_768);
+        for w in flat.windows(2) {
+            assert_eq!(w[0].1, w[1].0, "contiguous split with no gaps or overlaps");
+        }
+        for b in &buckets {
+            let n: u64 = b.iter().map(|&(a, e)| u64::from(e - a)).sum();
+            assert!((3_584..=4_608).contains(&n), "balanced bucket size {n}");
+        }
+
+        // Mixed ranges (one huge + several tiny) still balance by slot count and clamp to `count`.
+        let mixed = split_scan_ranges(&[(0, 100), (200, 12_200), (20_000, 20_500), (30_000, 50_000)], 31_000, 6);
+        assert!(mixed.len() >= 4 && mixed.len() <= 6);
+        let mixed_total: u64 = mixed.iter().flatten().map(|&(a, b)| u64::from(b - a)).sum();
+        assert_eq!(mixed_total, 100 + 12_000 + 500 + 1_000);
     }
 }

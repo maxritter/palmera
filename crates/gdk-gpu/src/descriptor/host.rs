@@ -2026,6 +2026,9 @@ fn write_address(data: usize, index: usize, view: Option<&View>) {
 /// for programs that read a descriptor's dwords as data,
 /// `gdk_shader::emit::Options::descriptor_as_data`), else 0 as before.
 pub(super) fn address_words(view: Option<&View>, records: bool) -> [u32; 4] {
+    if let Some(location) = view.and_then(structure_location) {
+        return [location as u32, (location >> 32) as u32 & 0xFFFF, 0, 0];
+    }
     let address = view.and_then(buffer_range).map_or(0, |(a, _)| a);
     match view.and_then(texture_words) {
         Some(words) => words,
@@ -2085,6 +2088,24 @@ fn raw_buffer(view: &View) -> bool {
         let buffer = unsafe { srv_desc(words).Anonymous.Buffer };
         buffer.Flags.0 & D3D12_BUFFER_SRV_FLAG_RAW.0 != 0
     }
+}
+
+/// A ray-tracing acceleration structure's shader view (dimension 11, made
+/// with no resource): the structure's address, its description's words 4-5
+/// (`RaytracingAccelerationStructure.Location`). Such a view is no buffer
+/// view, so without this a shader that reads its descriptor's address as a
+/// number (the structure's root, `emit` "View addresses") reads 0, and
+/// every ray it traces misses.
+pub(crate) fn structure_location(view: &View) -> Option<u64> {
+    const STRUCTURE: u32 = 11;
+    let View::Shader(_, Some(desc)) = view else {
+        return None;
+    };
+    if desc[1] != STRUCTURE {
+        return None;
+    }
+    let location = u64::from(desc[4]) | u64::from(desc[5]) << 32;
+    (location != 0).then_some(location)
 }
 
 /// A texture view's console image descriptor dwords 0-3 as far as its size
@@ -3750,6 +3771,23 @@ mod tests {
         assert_eq!((u64::from(lo) | u64::from(hi) << 32, two, three), (address, 4, 0));
         assert_eq!(address_words(Some(&view), false), [lo, hi, 0, 0], "as before without it");
         assert_eq!(address_words(None, true), [0; 4]);
+    }
+
+    /// A ray-tracing structure's view (no resource) gives shaders reading
+    /// its descriptor's address the structure's address, not 0.
+    #[test]
+    fn a_structure_views_address_is_its_location() {
+        let location = 0x1_2345_6700u64;
+        let mut desc = [0u32; 10];
+        (desc[1], desc[4], desc[5]) = (11, location as u32, (location >> 32) as u32);
+        let view = View::Shader(0, Some(desc));
+        assert_eq!(structure_location(&view), Some(location));
+        assert_eq!(address_words(Some(&view), true), [location as u32, 1, 0, 0]);
+        // Another dimension, or no location: not a structure.
+        desc[1] = 1;
+        assert_eq!(structure_location(&View::Shader(0, Some(desc))), None);
+        assert_eq!(structure_location(&View::Shader(0, Some([0, 11, 0, 0, 0, 0, 0, 0, 0, 0]))), None);
+        assert_eq!(structure_location(&View::Shader(0, None)), None);
     }
 
     /// Dynamic slots stay taken until given back, and runs do not wrap.

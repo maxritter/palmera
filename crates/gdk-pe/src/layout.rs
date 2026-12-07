@@ -107,6 +107,15 @@ pub fn read_u64(data: &[u8], at: usize) -> Option<u64> {
     Some(u64::from_le_bytes(data.get(at..end)?.try_into().ok()?))
 }
 
+/// Returns `(rva, size)` of the exception directory (`.pdata`) in `data`,
+/// if present and non-empty.
+pub fn exception_table(data: &[u8]) -> Option<(u32, u32)> {
+    let at = data_directory_offset(data, dir::EXCEPTION)?;
+    let rva = read_u32(data, at)?;
+    let size = read_u32(data, at.checked_add(4)?)?;
+    (rva != 0 && size != 0).then_some((rva, size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

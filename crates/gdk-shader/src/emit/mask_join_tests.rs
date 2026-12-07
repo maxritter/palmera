@@ -250,3 +250,122 @@ mod gpu {
         assert!(failed.is_empty(), "{}", failed.join("\n"));
     }
 }
+
+/// The first join relays a numeric register through a second join. The
+/// second join reads it ANDed with the EXEC of the path that overwrote it.
+/// An OR can observe the register left on the other path.
+#[test]
+fn a_relayed_mask_may_drop_only_bits_cleared_by_exec() {
+    for (operation, allowed) in [(0x0e, true), (0x10, false)] {
+        let mut w = PROLOGUE.to_vec();
+        w.push(V16_IS_32_TIMES_V0);
+        w.extend(vop3(8, 0xc4, k(28), v(0), 0));
+        w.push(0x7d88_0098); // v_cmp_gt_u32 vcc_lo, 24, v0
+        w.push(sop1(4, 0x3c, 106)); // save EXEC and restrict to v0 < 24
+        w.push(branch(8, 1));
+        w.push(sop2(0x20, 8, 0, 129)); // s_lshr_b32 s8, s0, 1
+        w.push(sop1(126, 3, 4)); // restore EXEC
+        w.push(0x7d88_0094); // v_cmp_gt_u32 vcc_lo, 20, v0
+        w.push(sop1(6, 0x3c, 106));
+        w.push(branch(8, 2));
+        w.extend(vop3(8, 0xc4, k(5), v(0), 0));
+        w.push(sop2(operation, 10, 8, 126));
+        w.push(sop1(126, 3, 6));
+        w.extend(vop3(2, V_CNDMASK_B32, k(0), k(1), 10));
+        w.extend(store(2, 0));
+        w.push(S_ENDPGM);
+        let mut program = native(&w, 32, 0);
+        program.wave64 = false;
+        let result = lowered(&program, true, false).map(|_| ());
+        if allowed {
+            result.expect("the skipped lanes are excluded from the AND");
+        } else {
+            let err = result.expect_err("the OR keeps the skipped lanes' bits");
+            assert!(err.to_string().contains("lane-mask join"), "{err}");
+        }
+    }
+}
+
+/// A select after a second branch reads its condition only in active lanes.
+/// Restoring EXEC before the select exposes bits that the narrow region hid.
+#[test]
+fn a_later_select_observes_its_condition_in_active_lanes() {
+    for restore_before in [false, true] {
+        let mut w = PROLOGUE.to_vec();
+        w.push(V16_IS_32_TIMES_V0);
+        w.push(vop1(2, V_MOV_B32, k(0)));
+        w.extend(vop3(8, 0xc4, k(28), v(0), 0));
+        w.push(0x7d88_0098); // vcc_lo = thread id < 24
+        w.push(sop1(4, 0x3c, 106));
+        w.push(branch(8, 1));
+        w.push(sop2(0x20, 8, 0, 129)); // reuse the mask register as scalar data
+        w.push(sop1(126, S_MOV_B32, 4));
+        w.push(0x7d88_0094); // vcc_lo = thread id < 20
+        w.push(sop1(6, 0x3c, 106));
+        w.push(branch(8, 2));
+        w.extend(vop3(8, 0xc4, k(5), v(0), 0)); // participating lanes with id < 5
+        w.push(branch(8, 1));
+        w.push(vop1(7, V_MOV_B32, k(1)));
+        if restore_before {
+            w.push(sop1(126, S_MOV_B32, 6));
+        }
+        w.extend(vop3(2, V_CNDMASK_B32, k(0), k(1), 8));
+        if !restore_before {
+            w.push(sop1(126, S_MOV_B32, 6));
+        }
+        w.extend(store(2, 0));
+        w.push(S_ENDPGM);
+        let mut program = native(&w, 32, 0);
+        program.wave64 = false;
+        let result = lowered(&program, true, false);
+        if restore_before {
+            assert!(matches!(result, Err(crate::ShaderError::Unsupported { what, .. })
+                if what.contains("lane-mask join")));
+        } else {
+            let compiled = result.expect("the select observes only participating lanes");
+            assert!(!compiled.dxil.is_empty());
+        }
+    }
+}
+
+/// The raw register value from the first branch is forwarded only when the
+/// second branch skips the overwrite. A wider skip exposes the numeric bits.
+#[test]
+fn a_mask_forwarded_over_intervening_blocks() {
+    for (disjoint, through_loop) in [(true, false), (false, false), (true, true), (false, true)] {
+        let mut w = PROLOGUE.to_vec();
+        w.push(V16_IS_32_TIMES_V0);
+        w.extend(vop3(8, 0xc4, k(28), v(0), 0));
+        w.extend(vop3(12, 0xc4, k(24), v(0), 0));
+        w.extend(vop3(14, 0xc4, k(12), v(0), 0));
+        w.push(sop1(4, 0x3c, 12));
+        w.push(branch(8, 1));
+        w.push(sop2(0x20, 8, 0, 129));
+        w.push(sop1(126, S_MOV_B32, 4));
+        if through_loop {
+            w.push(sop1(18, S_MOV_B32, 128)); // s18 = 0
+            w.push(sop2(0, 18, 18, 129)); // s18 += 1
+            w.push(0xbf0a_8212); // s_cmp_lt_u32 s18, 2
+            w.push(branch(S_CBRANCH_SCC1, -3));
+        } else {
+            w.push(branch(2, 0)); // start a new block before the conditional branch
+        }
+        w.push(sop1(6, 0x3c, if disjoint { 12 } else { 14 }));
+        w.push(branch(8, 2));
+        w.extend(vop3(8, 0xc4, k(5), v(0), 0));
+        w.push(sop1(126, S_MOV_B32, 6));
+        w.push(sop2(0x0e, 10, 8, 12));
+        w.extend(vop3(2, V_CNDMASK_B32, k(0), k(1), 10));
+        w.extend(store(2, 0));
+        w.push(S_ENDPGM);
+        let mut program = native(&w, 32, 0);
+        program.wave64 = false;
+        let result = lowered(&program, true, false);
+        if disjoint {
+            result.expect("the two edges require opposite bits of the saved lane mask");
+        } else {
+            assert!(matches!(result, Err(crate::ShaderError::Unsupported { what, .. })
+                if what.contains("lane-mask join")));
+        }
+    }
+}

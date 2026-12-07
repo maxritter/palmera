@@ -26,8 +26,8 @@ use bridge::ArchiveStatsArgs;
 #[cfg(test)]
 use bridge::RegionArgs;
 use bridge::{
-    Bridge, Call, InitArgs, LayerArgs, NewBufferArgs, PipelineArgs, PresentArgs, ReleaseArgs, SubmitArgs, WaitArgs,
-    WrapArgs,
+    Bridge, Call, InitArgs, LayerArgs, NewBufferArgs, PipelineArgs, PresentArgs, ReleaseArgs, SubmitArgs,
+    ThreadQosArgs, WaitArgs, WrapArgs,
 };
 pub(crate) use bridge::{DepthArgs, SamplerArgs, TextureArgs, VertexInput, ViewArgs, blend_word};
 pub(crate) use stream::{Handle, Stream};
@@ -76,6 +76,18 @@ static WORKING_SET: AtomicU64 = AtomicU64::new(0);
 
 pub(crate) fn working_set() -> u64 {
     WORKING_SET.load(Ordering::Relaxed)
+}
+
+/// Promotes the calling thread on macOS to `QOS_CLASS_USER_INTERACTIVE` (or
+/// `QOS_CLASS_USER_INITIATED` when `user_interactive` is false) and optionally
+/// requests a Mach real-time time-constraint policy for low-latency workers.
+#[allow(dead_code)]
+pub fn promote_current_thread_qos(user_interactive: bool, realtime: bool) -> bool {
+    if !on() {
+        return false;
+    }
+    let Some(m) = metal() else { return false };
+    m.set_thread_qos(u64::from(!user_interactive), realtime, 0, 0, 0)
 }
 
 fn make() -> Result<Metal, String> {
@@ -268,11 +280,52 @@ impl Metal {
         ))
     }
 
+    /// Promotes the calling thread's macOS QoS class (0: USER_INTERACTIVE,
+    /// 1: USER_INITIATED, 2: DEFAULT, 3: UTILITY) and optionally enables Mach
+    /// real-time time-constraint scheduling (`period_us`/`computation_us`/
+    /// `constraint_us` default to 187.5 Hz audio cadence when zero).
+    pub(crate) fn set_thread_qos(
+        &self,
+        qos: u64,
+        realtime: bool,
+        period_us: u64,
+        computation_us: u64,
+        constraint_us: u64,
+    ) -> bool {
+        let mut a = ThreadQosArgs {
+            qos,
+            realtime: u64::from(realtime),
+            period_us,
+            computation_us,
+            constraint_us,
+            ok: 0,
+        };
+        // SAFETY: the entry's struct.
+        unsafe { self.bridge.call(Call::ThreadQos, &mut a) };
+        a.ok != 0
+    }
+
     /// A compute pipeline from a DXIL container that carries its root
-    /// signature.
+    /// signature (conservative buffer+texture write/touch masks).
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn compute_pipeline(&self, dxil: &[u8]) -> Result<ComputePipeline, String> {
+        self.compute_pipeline_with_access(dxil, 3, 3)
+    }
+
+    /// A compute pipeline from a DXIL container with static buffer/texture
+    /// `write_mask` and `touch_mask` (`1=buf, 2=tex, 3=both`) recorded in the
+    /// bridge for `K_INDIRECT` dirty tracking and implicit barrier narrowing.
+    pub(crate) fn compute_pipeline_with_access(
+        &self,
+        dxil: &[u8],
+        write_mask: u8,
+        touch_mask: u8,
+    ) -> Result<ComputePipeline, String> {
+        let kind_word = (u64::from(write_mask & 3) << 8)
+            | (u64::from(touch_mask & 3) << 12)
+            | (1u64 << 16);
         let mut a = PipelineArgs {
-            kind: 0,
+            kind: kind_word,
             dxil: dxil.as_ptr() as u64,
             len: dxil.len() as u64,
             ok: 0,

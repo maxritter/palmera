@@ -165,10 +165,10 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
         return None;
     }
 
-    if options.paired_waves {
-        if let Some(shader) = paired_exact(input, options, threads) {
-            return Some(shader);
-        }
+    if options.paired_waves
+        && let Some(shader) = paired_exact(input, options, threads)
+    {
+        return Some(shader);
     }
 
     // Find which blocks still need cross-half hand-overs.
@@ -624,25 +624,11 @@ fn one_wave_exact(
         );
     }
 
-    // Order intra-wave LDS across the two 32-lane host waves: placing a group
-    // barrier before and after every LDS write/atomic orders every RAW, WAR
-    // and WAW pair across all paths and loop iterations.
+    // Order intra-wave LDS across the two 32-lane host waves using exact
+    // RAW / WAR / cross-EXEC WAW hazard dataflow (avoiding redundant barriers
+    // around consecutive same-EXEC writes or immediately adjacent to s_barrier).
     if cs.lds_bytes() > 0 {
-        for (b, block) in p.blocks.iter().enumerate() {
-            if !reachable[b] {
-                continue;
-            }
-            for (i, inst) in block.insts.iter().enumerate() {
-                if inst_writes_lds(inst) {
-                    if i == 0 || block.insts[i - 1].name() != "s_barrier" {
-                        plan.barriers.insert((b, i));
-                    }
-                    if block.insts.get(i + 1).is_none_or(|n| n.name() != "s_barrier") {
-                        plan.barriers.insert((b, i + 1));
-                    }
-                }
-            }
-        }
+        plan.barriers = lower::lds_hazard_barriers(p, &st, &reachable);
     }
 
     let strict = Options {

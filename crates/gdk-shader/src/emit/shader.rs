@@ -458,6 +458,9 @@ impl Shader {
             &[bind, r, f],
         );
         let h = self.annotate(block, h, 11, 0);
+        if slot == VIEW_STRIDES {
+            self.m.immutable_handles.insert(h);
+        }
         self.flags |= flags::RAW_BUFFERS;
         self.root_srvs.push((slot, h));
         h
@@ -519,6 +522,7 @@ impl Shader {
             &[bind, r, f],
         );
         let h = self.annotate(block, h, 11, 0);
+        self.m.immutable_handles.insert(h);
         self.flags |= flags::RAW_BUFFERS;
         self.memory = Some(h);
         h
@@ -546,6 +550,7 @@ impl Shader {
             &[bind, r, f],
         );
         let h = self.annotate(block, h, 11, 0);
+        self.m.immutable_handles.insert(h);
         self.flags |= flags::RAW_BUFFERS;
         self.view_addresses = Some(h);
         h
@@ -583,6 +588,7 @@ impl Shader {
             return h;
         }
         let h = self.memory_space_handle(VIEW_MARKS, false);
+        self.m.immutable_handles.insert(h);
         self.view_marks = Some(h);
         h
     }

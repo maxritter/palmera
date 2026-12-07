@@ -361,6 +361,8 @@ pub(crate) struct Recording {
     pass_sref_dirty: bool,
     /// Bitmask of vertex buffer slots already emitted in the open render pass.
     pass_vb_valid: u32,
+    /// True once a draw in the currently open render pass used a depth-writing pipeline.
+    pass_wrote_depth: bool,
     /// Epoch-validated per-segment wrap & root-view translation caches (cleared
     /// on segment close or `unmap_epoch` change so every hit is already pinned
     /// in `self.current.pins`; `grow_epoch` clears only `root_entries`).
@@ -768,6 +770,7 @@ impl Recording {
         self.pass_blend_dirty = true;
         self.pass_sref_dirty = true;
         self.pass_vb_valid = 0;
+        self.pass_wrote_depth = false;
     }
 
     fn translate_cached(&mut self, va: u64, len: u64) -> Option<crate::metal::memory::Place> {
@@ -1080,6 +1083,22 @@ impl Recording {
         if let Some((shader, _)) = p.stages.first()
             && let Some(translated) = shader.translated()
         {
+            let mark_unk_table = |acc: &mut DispatchAccess, is_uav: bool, is_cbv: bool, dwords: u8| {
+                let is_tex = dwords == 8;
+                let is_buf = dwords == 4 || is_cbv;
+                if is_buf || !is_tex {
+                    acc.unk_buf_r = true;
+                    if is_uav {
+                        acc.unk_buf_w = true;
+                    }
+                }
+                if is_tex || !is_buf {
+                    acc.unk_tex_r = true;
+                    if is_uav {
+                        acc.unk_tex_w = true;
+                    }
+                }
+            };
             let mut last_slot: Option<(u8, u64, u64, u64, u64, &'static crate::descriptor::metal::MetalHeap)> = None;
             for u in &translated.used {
                 if matches!(u.kind, ResourceType::Sampler)
@@ -1088,13 +1107,13 @@ impl Recording {
                     continue;
                 }
                 let is_uav = matches!(u.kind, ResourceType::Uav);
+                let is_cbv = matches!(u.kind, ResourceType::Cbv);
                 match u.root {
                     RootType::ResourceHeap => {
-                        acc.unk_buf_r = true;
-                        acc.unk_buf_w = true;
-                        acc.unk_tex_r = true;
-                        acc.unk_tex_w = true;
-                        break;
+                        // Already summarized in `ca.unbounded_*` (and `acc.unk_*`) by
+                        // `ComputeAccess::from_translated`, distinguishing read-only SRVs
+                        // from buffer/texture UAV writes.
+                        continue;
                     }
                     RootType::Descriptor => {
                         let va = match self.roots[1].get(usize::from(u.slot)) {
@@ -1102,8 +1121,8 @@ impl Recording {
                             _ => None,
                         };
                         if let Some(address) = va {
-                            let fallback: u64 = if matches!(u.kind, ResourceType::Cbv) { 1 << 16 } else { 1 << 20 };
-                            let cap: u64 = if matches!(u.kind, ResourceType::Cbv) { 1 << 16 } else { 256 << 20 };
+                            let fallback: u64 = if is_cbv { 1 << 16 } else { 1 << 20 };
+                            let cap: u64 = if is_cbv { 1 << 16 } else { 256 << 20 };
                             let len = crate::shadow::buffer_holding(address, 1)
                                 .map_or(fallback, |(start, len)| (start + len - address).clamp(4, cap));
                             if let Some(pl) = self.translate_cached(address, len) {
@@ -1113,10 +1132,11 @@ impl Recording {
                                 } else {
                                     acc.buf_reads.push(range);
                                 }
-                            } else if is_uav {
-                                acc.unk_buf_w = true;
                             } else {
                                 acc.unk_buf_r = true;
+                                if is_uav {
+                                    acc.unk_buf_w = true;
+                                }
                             }
                         }
                     }
@@ -1162,20 +1182,14 @@ impl Recording {
                                     } else {
                                         acc.tex_reads.push(tex);
                                     }
-                                } else if is_uav {
-                                    if u.dwords == 8 {
-                                        acc.unk_tex_w = true;
-                                    } else {
-                                        acc.unk_buf_w = true;
-                                    }
+                                } else {
+                                    mark_unk_table(&mut acc, is_uav, is_cbv, u.dwords);
                                 }
-                            }
-                        } else if is_uav {
-                            if u.dwords == 8 {
-                                acc.unk_tex_w = true;
                             } else {
-                                acc.unk_buf_w = true;
+                                mark_unk_table(&mut acc, is_uav, is_cbv, u.dwords);
                             }
+                        } else {
+                            mark_unk_table(&mut acc, is_uav, is_cbv, u.dwords);
                         }
                     }
                     _ => {}
@@ -1227,7 +1241,7 @@ impl Recording {
             self.wave.pending_barrier_scope = 0;
             self.wave.pending_barrier_flags = 0;
         }
-        if was_active && conflict == 0 {
+        if was_active && (conflict & !emit_scope) == 0 {
             hflags |= crate::metal::Stream::DISPATCH_NO_IMP_BARRIER_BIT;
         }
         let acc = std::mem::take(&mut self.wave.scratch);
@@ -1300,6 +1314,25 @@ impl Recording {
             self.end_pass();
             if t.record_twin_sync(to_depth, &mut self.current.stream) {
                 self.current.keep.push(t.clone());
+            }
+        }
+    }
+
+    /// Records a full-texture overwrite of `t` on `side` (e.g. a full-plane,
+    /// full-slice `ClearDepthStencilView`) without forcing a redundant copy
+    /// from the other side right before overwriting every texel.
+    fn use_depth_twin_overwrite(&mut self, t: &Arc<MetalTexture>, side: u8) {
+        use crate::metal::texture::BOTH;
+        if !format::has_depth(t.format) {
+            return;
+        }
+        let key = Arc::as_ptr(t) as usize;
+        match self.twin_uses.entry(key) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(TwinUse { depth: t.clone(), first: BOTH, late: None, last: Some(side) });
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                e.get_mut().last = Some(side);
             }
         }
     }
@@ -1934,10 +1967,30 @@ impl Recording {
             self.stage_args = stages;
             return None;
         }
+        // On Apple Silicon TBDR, sampling a depth attachment via an argument buffer
+        // in the same render pass that wrote compressed depth tiles returns NaN/corrupt
+        // depth across 8x8 tiles. If an earlier draw in this open pass wrote depth and
+        // this draw samples that same depth texture as an SRV, end the pass first so
+        // depth tiles flush cleanly before sampling.
+        if self.pass.is_some()
+            && self.pass_wrote_depth
+            && let Some(bound_depth) = self.depth.and_then(|d| crate::metal::texture::texture(d.resource))
+            && self.pending_twin_uses.iter().any(|(t, uav)| !*uav && t.handle == bound_depth.handle)
+        {
+            self.end_pass();
+            self.current.stream.barrier_scoped(
+                Stream::BARRIER_SCOPE_TEX_ONLY_BIT
+                    | Stream::BARRIER_NO_INDIRECT_BIT
+                    | Stream::BARRIER_NO_COMPUTE_BIT,
+            );
+        }
         self.apply_pending_twin_uses();
         if !self.pass() {
             self.stage_args = stages;
             return None;
+        }
+        if p.writes_depth {
+            self.pass_wrote_depth = true;
         }
         // Prepare any expanded rectangle vertex buffers before writing into stream.
         let mut expanded_slots: Vec<(u32, Handle, u32)> = Vec::new();
@@ -2514,7 +2567,12 @@ extern "system" fn dispatch_mesh(this: This, x: u32, y: u32, z: u32) {
     });
 }
 
-extern "system" fn dispatch_mesh_x(this: This, x: u32, _flags: u64, _indirect: u64, _payload: u64) {
+extern "system" fn dispatch_mesh_x(this: This, x: u32, _flags: u64, indirect: u64, _payload: u64) {
+    if indirect != 0 {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(|| tracing::warn!(x, indirect = format_args!("{indirect:#x}"), "metal: indirect DispatchMeshX dropped"));
+        return;
+    }
     dispatch_mesh(this, x, 1, 1);
 }
 
@@ -2697,22 +2755,48 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
     dispatch_with(this, [x, y, z], flags);
 }
 
+/// Header flag on `Kind::Barrier` (matching `K_BARRIER_RENDER_FRAG_ONLY` in
+/// `metal-bridge.sh`): render consumers after this barrier are strictly
+/// fragment/ROP stages (`RENDER_TARGET | DEPTH_WRITE | DEPTH_READ |
+/// PIXEL_SHADER_RESOURCE`), so TBDR vertex/mesh tiling can overlap the prior
+/// pass's fragment stage (`waitForFence:rfence beforeStages:Fragment`).
+const BARRIER_RENDER_FRAG_ONLY_BIT: u64 = 1u64 << 37;
+
 extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barrier) -> u32 {
     let mut syncs: Vec<(Arc<MetalTexture>, bool)> = Vec::new();
     let mut touched: Vec<This> = Vec::new();
+    let mut target_break_touched: Vec<This> = Vec::new();
     let mut global_barrier = count == 0 || barriers.is_null();
+    let mut ends_pass = global_barrier;
     let mut hard_global = global_barrier;
     let mut need_barrier = global_barrier;
     let mut all_textures = !global_barrier;
     let mut all_buffers = !global_barrier;
+    let mut may_affect_indirect = global_barrier;
     let mut needs_compute_barrier = global_barrier;
     let mut needs_render_barrier = global_barrier;
+    let mut render_frag_only = !global_barrier;
     if count > 0 && !barriers.is_null() {
         const BEGIN_ONLY: u32 = 1;
         const UAV: u32 = 0x8;
+        const INDIRECT_ARG: u32 = 0x200;
         // States touched by graphics/render stages (VB/CBV/IB, RTV, UAV, DSV,
         // PSR, stream-out, indirect, resolve).
         const RENDER_STATES: u32 = 0x1 | 0x2 | 0x4 | 0x8 | 0x10 | 0x20 | 0x80 | 0x100 | 0x200 | 0x1000 | 0x2000;
+        // States consumed strictly by fragment/ROP stages (never vertex/object/mesh):
+        // RENDER_TARGET (0x4), DEPTH_WRITE (0x10), DEPTH_READ (0x20), PIXEL_SHADER_RESOURCE (0x80).
+        const FRAG_ONLY_RENDER: u32 = 0x4 | 0x10 | 0x20 | 0x80;
+        let frag_only_render = |s: u32| s != 0 && (s & !FRAG_ONLY_RENDER) == 0;
+        // Attachment-only transitions that stay in TBDR tile memory without
+        // transitioning to a shader-sampled/copy state.
+        const DEPTH_ATT_ONLY: u32 = 0x10 | 0x20;
+        // States exclusively used by graphics/render stages (never read or
+        // written by a compute shader; compute reads require NON_PIXEL 0x40,
+        // never PIXEL_SHADER_RESOURCE 0x80): transitions between these and UAV
+        // cross `END_RENDER` / `END_COMPUTE` Metal fences and never need an
+        // in-encoder compute-to-compute memory barrier.
+        const STRICT_RENDER_ONLY: u32 = 0x2 | 0x4 | 0x10 | 0x20 | 0x80 | 0x100 | 0x1000 | 0x2000;
+        let strict_render_only = |s: u32| s != 0 && (s & !STRICT_RENDER_ONLY) == 0;
         // Pure read-only resource states (excluding COMMON=0, write states
         // RENDER_TARGET=0x4, UAV=0x8, DEPTH_WRITE=0x10, STREAM_OUT=0x100,
         // COPY_DEST=0x400, RESOLVE_DEST=0x1000, and raytracing AS).
@@ -2729,10 +2813,13 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                 need_barrier = true;
                 needs_compute_barrier = true;
                 needs_render_barrier = true;
+                render_frag_only = false;
                 if b.kind == 1 || b.first.is_null() {
                     global_barrier = true;
+                    may_affect_indirect = true;
                     if b.kind == 1 {
                         hard_global = true;
+                        ends_pass = true;
                     }
                     all_textures = false;
                     all_buffers = false;
@@ -2744,6 +2831,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                         && crate::metal::texture::texture(b.first).is_none();
                     if !is_tex {
                         all_textures = false;
+                        may_affect_indirect = true;
                     }
                     if !is_buf {
                         all_buffers = false;
@@ -2757,25 +2845,43 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                 continue;
             }
             need_barrier = true;
-            if before == 0 || after == 0 || (before & UAV) != 0 || (after & UAV) != 0 {
+            if !strict_render_only(before)
+                && !strict_render_only(after)
+                && (before == 0 || after == 0 || (before & UAV) != 0 || (after & UAV) != 0)
+            {
                 needs_compute_barrier = true;
             }
             if before == 0 || after == 0 || ((before & RENDER_STATES) != 0 && (after & RENDER_STATES) != 0) {
                 needs_render_barrier = true;
+                if !frag_only_render(after) {
+                    render_frag_only = false;
+                }
             }
             if b.first.is_null() {
                 global_barrier = true;
+                ends_pass = true;
                 hard_global = true;
+                may_affect_indirect = true;
                 all_textures = false;
                 all_buffers = false;
                 needs_compute_barrier = true;
+                render_frag_only = false;
                 continue;
             }
             touched.push(b.first);
+            let stays_in_tile = (before != 0 && after != 0)
+                && (((before & !DEPTH_ATT_ONLY) == 0 && (after & !DEPTH_ATT_ONLY) == 0)
+                    || (before == 0x4 && after == 0x4));
+            if !stays_in_tile {
+                target_break_touched.push(b.first);
+            }
             let tex = crate::metal::texture::texture(b.first);
             let is_buf_res = crate::resource::buffer_bytes(b.first).is_some();
             if tex.is_none() || is_buf_res {
                 all_textures = false;
+                if after == 0 || (after & INDIRECT_ARG) != 0 {
+                    may_affect_indirect = true;
+                }
             }
             if !is_buf_res || tex.is_some() {
                 all_buffers = false;
@@ -2803,10 +2909,13 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                 }
                 syncs.push((t, to_depth));
                 global_barrier = true;
+                ends_pass = true;
                 hard_global = true;
+                may_affect_indirect = true;
                 all_textures = false;
                 all_buffers = false;
                 needs_compute_barrier = true;
+                render_frag_only = false;
             }
         }
     }
@@ -2814,12 +2923,19 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
         return 0;
     }
     with_state(this, |r| {
-        if global_barrier {
+        if ends_pass {
             r.flush_pending_clears();
             r.end_pass();
         } else {
+            if global_barrier {
+                r.flush_pending_clears();
+            } else {
+                for &res in &touched {
+                    r.flush_clears_for(res);
+                }
+            }
             let hits_target = r.pass.is_some()
-                && touched.iter().any(|&res| {
+                && target_break_touched.iter().any(|&res| {
                     let direct = r.colors.iter().flatten().any(|c| c.resource == res)
                         || r.depth.is_some_and(|d| d.resource == res);
                     if direct {
@@ -2836,18 +2952,17 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                             crate::metal::texture::texture(d.resource).is_some_and(|t| t.handle == th)
                         })
                 });
-            for &res in &touched {
-                r.flush_clears_for(res);
-            }
             if hits_target {
                 r.end_pass();
             }
         }
         if need_barrier {
             let mut flags = 0u64;
+            if !global_barrier && !may_affect_indirect {
+                flags |= crate::metal::Stream::BARRIER_NO_INDIRECT_BIT;
+            }
             if !global_barrier && all_textures {
-                flags |= crate::metal::Stream::BARRIER_NO_INDIRECT_BIT
-                    | crate::metal::Stream::BARRIER_SCOPE_TEX_ONLY_BIT;
+                flags |= crate::metal::Stream::BARRIER_SCOPE_TEX_ONLY_BIT;
             } else if !global_barrier && all_buffers {
                 flags |= crate::metal::Stream::BARRIER_SCOPE_BUF_ONLY_BIT;
             }
@@ -2856,6 +2971,8 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
             }
             if !global_barrier && !needs_render_barrier {
                 flags |= crate::metal::Stream::BARRIER_NO_RENDER_BIT;
+            } else if !global_barrier && needs_render_barrier && render_frag_only {
+                flags |= BARRIER_RENDER_FRAG_ONLY_BIT;
             }
             if wave_plan_enabled() && r.wave.active && !hard_global && syncs.is_empty() && r.pass.is_none() {
                 if needs_compute_barrier {
@@ -2944,6 +3061,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
     const TEXTURE_GROUP: u32 = 1;
     const BUFFER_GROUP: u32 = 2;
     const ACCESS_UAV: u32 = 0x10;
+    const ACCESS_INDIRECT: u32 = 0x40;
     const ACCESS_NO_ACCESS: u32 = 0x8000_0000;
     const ACCESS_READ_ONLY: u32 = 0x1 | 0x2 | 0x4 | 0x40 | 0x80 | 0x200 | 0x800 | 0x2000 | ACCESS_NO_ACCESS;
     const SYNC_COMPUTE: u32 = 0x1 | 0x80 | 0x100 | 0x800 | 0x2000 | 0x4000;
@@ -2954,6 +3072,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
     let mut global_barrier = false;
     let mut all_textures = true;
     let mut all_buffers = true;
+    let mut may_affect_indirect = false;
     let mut needs_compute_barrier = false;
     let mut needs_render_barrier = false;
     let mut touched: Vec<This> = Vec::new();
@@ -2978,6 +3097,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
                     }
                     need_barrier = true;
                     global_barrier = true;
+                    may_affect_indirect = true;
                     all_textures = false;
                     all_buffers = false;
                     if (gb.sync_before & SYNC_COMPUTE) != 0 && (gb.sync_after & SYNC_COMPUTE) != 0 {
@@ -3046,6 +3166,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
                     }
                     need_barrier = true;
                     all_textures = false;
+                    if bb.access_after == 0 || (bb.access_after & ACCESS_INDIRECT) != 0 {
+                        may_affect_indirect = true;
+                    }
                     if ((bb.sync_before & SYNC_COMPUTE) != 0 && (bb.sync_after & SYNC_COMPUTE) != 0)
                         || bb.access_before == 0
                         || bb.access_after == 0
@@ -3106,9 +3229,11 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
         }
         if need_barrier {
             let mut flags = 0u64;
+            if !global_barrier && !may_affect_indirect {
+                flags |= crate::metal::Stream::BARRIER_NO_INDIRECT_BIT;
+            }
             if !global_barrier && all_textures {
-                flags |= crate::metal::Stream::BARRIER_NO_INDIRECT_BIT
-                    | crate::metal::Stream::BARRIER_SCOPE_TEX_ONLY_BIT;
+                flags |= crate::metal::Stream::BARRIER_SCOPE_TEX_ONLY_BIT;
             } else if !global_barrier && all_buffers {
                 flags |= crate::metal::Stream::BARRIER_SCOPE_BUF_ONLY_BIT;
             }
@@ -3259,20 +3384,32 @@ extern "system" fn clear_dsv(this: This, handle: u64, flags: u32, depth: f32, st
             t.written.store(crate::frame::current(), Ordering::Relaxed);
             crate::metal::texture::note_target(&t);
             r.note_texback(record.resource);
-            if !rects.is_empty()
-                && !(rects.len() == 1
+            let full_clear = rects.is_empty()
+                || (rects.len() == 1
                     && rects[0].left <= 0
                     && rects[0].top <= 0
                     && rects[0].right >= size.0 as i32
-                    && rects[0].bottom >= size.1 as i32)
-            {
+                    && rects[0].bottom >= size.1 as i32);
+            if !full_clear {
                 static SAID: std::sync::Once = std::sync::Once::new();
                 SAID.call_once(|| tracing::warn!(count = rects.len(), ?size, "metal: partial-rect clear_dsv cleared whole target"));
             }
             if r.open_pass_uses_handle(t.handle) {
                 r.end_pass();
             }
-            r.use_depth_twin(&t, crate::metal::texture::DEPTH, true);
+            let has_stencil = format::has_stencil(t.format);
+            let clears_all_planes = (flags & 1 != 0) && (!has_stencil || (flags & 2 != 0));
+            let overwrites_whole_tex = full_clear
+                && clears_all_planes
+                && a.level == 0
+                && a.slice == 0
+                && slice_count == t.depth_or_layers.max(1)
+                && t.mips <= 1;
+            if overwrites_whole_tex {
+                r.use_depth_twin_overwrite(&t, crate::metal::texture::DEPTH);
+            } else {
+                r.use_depth_twin(&t, crate::metal::texture::DEPTH, true);
+            }
             // Merge with an existing pending clear on the exact same DSV subresource
             // (e.g. separate depth clear followed by stencil clear).
             if let Some(prev) = r.pending_clears.iter_mut().find(|c| {
@@ -4323,6 +4460,7 @@ extern "system" fn sync(this: This, flags: u32, control: u32, address: u64, size
     with_state(this, |r| {
         r.flush_pending_clears();
         r.end_pass();
+        r.flush_compute_wave();
         r.current.stream.barrier();
     });
 }

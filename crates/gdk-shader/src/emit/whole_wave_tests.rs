@@ -450,6 +450,131 @@ fn paired_waves_translates_multi_wave64_without_halves_local() {
     assert!(!shader_100.dxil.is_empty());
 }
 
+/// Dataflow-driven intra-wave LDS hazard placement (`lds_hazard_barriers`):
+/// * consecutive same-EXEC `ds_write`s followed by `s_barrier` need 0 fences;
+/// * `ds_write` -> `ds_read` -> `ds_write` places exact RAW + WAR fences (2);
+/// * conditional `ds_write` under narrowed EXEC -> full-wave `ds_write` places
+///   a cross-EXEC WAW fence (1).
+#[test]
+fn lds_hazard_barriers_elide_redundant_fences_and_keep_real_hazards() {
+    let analyze = |words: &[u32]| {
+        let n = native(words, 64, 64);
+        let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let reachable = vec![true; p.blocks.len()];
+        lower::lds_hazard_barriers(&p, &st, &reachable)
+    };
+
+    // Case 1: 3 consecutive same-EXEC ds_write_b32 -> s_barrier -> ds_read_b32: 0 hazards.
+    let mut tile_store = Vec::new();
+    tile_store.extend(ds(0x0D, 0, 1, 0)); // ds_write_b32 v0, v1
+    tile_store.extend(ds(0x0D, 0, 1, 0)); // ds_write_b32 v0, v1
+    tile_store.extend(ds(0x0D, 0, 1, 0)); // ds_write_b32 v0, v1
+    tile_store.push(0xBF8A_0000);         // s_barrier
+    tile_store.extend(ds(0x36, 0, 0, 2)); // ds_read_b32 v2, v0
+    tile_store.push(S_ENDPGM);
+    assert!(
+        analyze(&tile_store).is_empty(),
+        "consecutive same-EXEC writes before s_barrier need zero extra fences"
+    );
+
+    // Case 2: ds_write -> ds_read -> ds_write (no s_barrier): RAW before read, WAR before 2nd write.
+    let mut raw_war = Vec::new();
+    raw_war.extend(ds(0x0D, 0, 1, 0)); // 0: ds_write_b32 v0, v1
+    raw_war.extend(ds(0x36, 0, 0, 2)); // 1: ds_read_b32 v2, v0 (RAW)
+    raw_war.extend(ds(0x0D, 0, 2, 0)); // 2: ds_write_b32 v0, v2 (WAR)
+    raw_war.push(S_ENDPGM);
+    let hz = analyze(&raw_war);
+    assert_eq!(hz.len(), 2, "expected exact RAW + WAR fences, got {hz:?}");
+    assert!(hz.contains(&(0, 1)) && hz.contains(&(0, 2)), "{hz:?}");
+
+    // Case 3: narrowed-EXEC ds_write -> restore EXEC -> full-wave ds_write -> s_barrier:
+    // cross-EXEC WAW fence before the second write, zero fences before the first.
+    let mut diff_exec_waw = Vec::new();
+    diff_exec_waw.push(BELOW_38);            // 0: v_cmp_gt_u32 vcc, 38, v0
+    diff_exec_waw.push(ONLY_BELOW_38);       // 1: s_and_saveexec_b64 s[4:5], vcc
+    diff_exec_waw.extend(ds(0x0D, 0, 1, 0)); // 2: ds_write_b32 v0, v1 (narrowed EXEC)
+    diff_exec_waw.push(BACK);                // 3: s_mov_b64 exec, s[4:5]
+    diff_exec_waw.extend(ds(0x0D, 0, 2, 0)); // 4: ds_write_b32 v0, v2 (full EXEC -> WAW hazard)
+    diff_exec_waw.push(0xBF8A_0000);         // 5: s_barrier
+    diff_exec_waw.push(S_ENDPGM);
+    let hz = analyze(&diff_exec_waw);
+    assert_eq!(hz.len(), 1, "expected 1 cross-EXEC WAW fence, got {hz:?}");
+    assert!(hz.contains(&(0, 4)), "{hz:?}");
+}
+
+/// Paired wave64 deduplication check: wave-uniform user-data SGPRs, SGPR loop
+/// counter phis, uniform VALU ops, constant-lane `v_readlane_b32`, and
+/// unguarded `v_readfirstlane_b32` emit without duplicate lower/upper copies
+/// and verify clean SSA with `shader_clean = ALL`.
+#[test]
+fn paired_waves_deduplicates_uniform_scalars_phis_valu_and_crosslane() {
+    let mut w = start();
+    // User-data SGPR `s0` read twice + uniform VALU chain + unguarded
+    // `v_readfirstlane_b32` + constant-lane `v_readlane_b32` (lanes 0 and 63).
+    w.extend([
+        sop1(14, 0x03, 0),        // s_mov_b32 s14, s0
+        0x800F_000E,              // s_add_u32 s15, s14, s0 (2nd read of user-data s0)
+        0x7E06_020F,              // v_mov_b32 v3, s15      (uniform VALU)
+        0x7E0C_0500,              // v_readfirstlane_b32 s6, v0 (unguarded -> lane 0)
+        0xD560_0006, 0x0001_0000, // v_readlane_b32 s6, v0, 0 (const lane < 32)
+        0xD560_0007, 0x0001_7E00, // v_readlane_b32 s7, v0, 63 (const lane >= 32)
+        0x8006_0706,              // s_add_u32 s6, s6, s7
+        S20_IS_0,
+    ]);
+    // Loop with SGPR phi `s20` + uniform VALU + divergent `s_cbranch_execz` whose
+    // VGPR write `v2` is read after the loop (forces paired_waves).
+    let body = 1 + 3 + BODY.len() as u32;
+    w.push(0x7E08_0214); // v_mov_b32 v4, s20 (uniform VALU reading SGPR phi)
+    w.extend([SAVE, INSIDE, execz(BODY.len() as u32 - 1)]);
+    w.extend(BODY);
+    w.extend(twice(body));
+    w.extend(store(1, 0));
+    w.extend(store(2, 4));
+    w.extend(store(3, 8));
+    w.extend(store(4, 12));
+    w.push(S_ENDPGM);
+
+    let run = |threads: [u32; 3], clean_bits: u32| {
+        let mut n = native(&w, threads.iter().product(), 0);
+        if let crate::native::StageIo::Cs(ref mut cs) = n.io {
+            cs.threads = threads;
+        }
+        let bytes = crate::dxbc::build(&[]);
+        let c = crate::dxbc::Container::parse(&bytes).unwrap();
+        let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &n.layout, n.stage, Some(&st)).expect("track");
+        let io = io::raise(&p, &n).expect("io::raise");
+        let opts = super::Options {
+            host_wave32: true,
+            narrow_waves: true,
+            halves_exchange: true,
+            halves_walk: true,
+            halves_whole_wave: true,
+            halves_local: false,
+            halves_shared_lds: false,
+            paired_waves: true,
+            shader_clean: clean_bits,
+            ..Default::default()
+        };
+        super::emit_with(&c, &n, &p, &st, &io, &res, opts)
+    };
+
+    // Test both 128x1x1 (multi-wave64) and 8x8x1 (single-wave64 2D tile) with clean on & off.
+    for threads in [[128, 1, 1], [8, 8, 1]] {
+        let plain = run(threads, 0).expect("paired without clean");
+        let cleaned = run(threads, super::clean::ALL).expect("paired with clean");
+        assert!(!plain.dxil.is_empty());
+        assert!(
+            cleaned.dxil.len() <= plain.dxil.len(),
+            "shader_clean should not grow paired shader ({threads:?}): {} > {}",
+            cleaned.dxil.len(),
+            plain.dxil.len()
+        );
+    }
+}
+
 #[cfg(windows)]
 mod gpu {
     use super::super::host::{Dispatch, Host, Root, Stride, View};

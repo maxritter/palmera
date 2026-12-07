@@ -98,6 +98,12 @@ fn max_min_known(h: Host, max: bool, a: u32, b: u32, constant: Option<usize>) ->
         });
     }
     let k = if constant == Some(1) { b } else { a };
+    let other = if constant == Some(1) { a } else { b };
+    if k == if max { 0 } else { SIGN } {
+        let o = f32::from_bits(other);
+        let past = if max { o >= f32::MIN_POSITIVE } else { o <= -f32::MIN_POSITIVE };
+        return Some(if past { other } else { k });
+    }
     if k & EXP == 0 {
         return None;
     }
@@ -140,6 +146,48 @@ fn from_ints() -> Vec<u32> {
         .collect();
     v.extend([0i32, -1, -2, -255, i32::MIN].iter().map(|&n| (n as f32).to_bits()));
     v
+}
+
+/// `Lower::max_min_flushed`: of operands the host finds equal, their bits
+/// and-ed (max) or or-ed (min); else the host's result, an operand's own
+/// bits (Apple GPUs return them unflushed).
+fn max_min_flushed(h: Host, max: bool, a: u32, b: u32) -> u32 {
+    let (x, y) = (h.input(a), h.input(b));
+    match (is_nan(a), is_nan(b)) {
+        (true, _) => b,
+        (false, true) => a,
+        _ if x == y => if max { a & b } else { a | b },
+        _ => if (x > y) == max { a } else { b },
+    }
+}
+
+#[test]
+fn a_minimum_or_maximum_without_denormals_gives_the_same_bits() {
+    let operands: Vec<u32> = edges().into_iter().filter(|x| x & EXP != 0 || x & MAGNITUDE == 0).collect();
+    for h in HOSTS {
+        for max in [false, true] {
+            for &a in &operands {
+                for &b in &operands {
+                    let (got, want) = (max_min_flushed(h, max, a, b), max_min(h, max, a, b));
+                    assert!(got == want || is_nan(got) && is_nan(want), "{h:?} max={max} {a:#x} {b:#x}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_minimum_or_maximum_on_a_host_reading_denormals_as_zeros_gives_the_same_bits() {
+    for h in HOSTS.into_iter().filter(|h| h.ftz) {
+        for max in [false, true] {
+            for &a in &edges() {
+                for &b in &edges() {
+                    let (got, want) = (ftz(max_min_flushed(h, max, a, b)), max_min(h, max, a, b));
+                    assert!(got == want || is_nan(got) && is_nan(want), "{h:?} max={max} {a:#x} {b:#x}");
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -434,7 +482,7 @@ fn values_known_flushed_are_not_flushed_again() {
         let all = lowered(&body, both);
         assert!(all.shape.instructions <= fast.shape.instructions.min(on.shape.instructions), "{what}");
     }
-    // Nothing known: the translation without the switch.
+    // Nothing known: the host's own reading of denormals (`Lower::daz`).
     let body = [vop2(V_MAX_F32, 0, vg(2), 1)];
-    assert_eq!(lowered(&body, flush()).dxil, lowered(&body, Mac::default()).dxil);
+    assert!(lowered(&body, flush()).shape.instructions < lowered(&body, Mac::default()).shape.instructions);
 }

@@ -23,7 +23,7 @@ use super::*;
 #[derive(Default)]
 pub(super) struct Twin {
     lane_fail: Map<Value, Why>,
-    vals: Map<Value, Val>,
+    pub(super) vals: Map<Value, Val>,
     floats: Map<Value, V>,
     low16: Map<Value, V>,
     bools: Map<(usize, Bool), V>,
@@ -99,19 +99,30 @@ impl Lower<'_> {
         }
         let e = self.s.entry;
         let i32t = self.s.t.i32;
-        let flat = self
-            .s
-            .op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
-        let first = self
-            .s
-            .op(e, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[flat]);
-        let (not31, one, k32) = (self.s.m.i32(!31), self.s.m.i32(1), self.s.m.i32(32));
-        let base = self.s.m.bin(e, Bin::And, first, not31);
-        let base = self.s.m.bin(e, Bin::Shl, base, one);
         let lane = self
             .s
             .op(e, "waveGetLaneIndex", Attr::ReadOnly, i32t, 111, &[]);
-        let lower = self.s.m.bin(e, Bin::Add, base, lane);
+        let k32 = self.s.m.i32(32);
+        let group: u32 = match self.x.native.io {
+            StageIo::Cs(cs) => cs.threads.iter().product(),
+            _ => 64,
+        };
+        let lower = if group <= 64 {
+            // Single 64-lane console wave -> single 32-thread host SIMD group:
+            // wave base is always 0.
+            lane
+        } else {
+            let flat = self
+                .s
+                .op(e, "flattenedThreadIdInGroup.i32", Attr::ReadNone, i32t, 96, &[]);
+            let first = self
+                .s
+                .op(e, "waveReadLaneFirst.i32", Attr::NoUnwind, i32t, 118, &[flat]);
+            let (not31, one) = (self.s.m.i32(!31), self.s.m.i32(1));
+            let base = self.s.m.bin(e, Bin::And, first, not31);
+            let base = self.s.m.bin(e, Bin::Shl, base, one);
+            self.s.m.bin(e, Bin::Add, base, lane)
+        };
         let upper = self.s.m.bin(e, Bin::Add, lower, k32);
         self.s.flags |= flags::WAVE_OPS;
         let (mine, other) = if self.upper {
@@ -124,6 +135,352 @@ impl Lower<'_> {
             t.relabelled = Some(other);
         }
         mine
+    }
+
+    /// Computes which SSA values may differ between lower (`n`) and upper
+    /// (`n + 32`) lanes of a paired wave64, so wave-uniform SGPR/SCC phis can
+    /// emit a single shared DXIL phi instead of two duplicate phis.
+    pub(super) fn paired_per_lane_scalars(&self) -> Set<Value> {
+        let p = self.x.p;
+        let mut per_lane: Set<Value> = self.waterfall_reads.iter().copied().collect();
+        for &(b, i) in &self.waterfall_loads {
+            for &(_, w) in &p.blocks[b].insts[i].writes {
+                per_lane.insert(w);
+            }
+        }
+        // Any non-uniform whole-wave section output (Prefix / Masked / Value)
+        // can differ between lower and upper lanes.
+        for sec_map in self.sections.values() {
+            for sec in sec_map.values() {
+                for (&w, &sh) in &sec.shapes {
+                    if !matches!(
+                        sh,
+                        super::super::wave::Shape::K(_)
+                            | super::super::wave::Shape::Active(..)
+                            | super::super::wave::Shape::ActiveF64(..)
+                            | super::super::wave::Shape::Half(..)
+                    ) {
+                        per_lane.insert(w);
+                    }
+                }
+            }
+        }
+        // Any scalar/SCC written by a non-scalar instruction (other than
+        // v_readlane_b32 and non-waterfall v_readfirstlane_b32, which
+        // `paired_cross` mirrors to both lanes) is conservatively per-lane.
+        for (b, block) in p.blocks.iter().enumerate() {
+            for (i, inst) in block.insts.iter().enumerate() {
+                if matches!(
+                    inst.fields,
+                    Fields::Sopp { .. } | Fields::Sop { .. } | Fields::Smem { .. }
+                ) {
+                    continue;
+                }
+                let name = inst.name();
+                if name == "v_readlane_b32"
+                    || (name == "v_readfirstlane_b32"
+                        && !inst
+                            .writes
+                            .first()
+                            .is_some_and(|w| self.waterfall_reads.contains(&w.1)))
+                {
+                    continue;
+                }
+                for &(r, w) in &inst.writes {
+                    if matches!(r, Reg::S(_) | Reg::Scc) {
+                        // Whole-wave sections are classified above.
+                        let in_section = self
+                            .sections
+                            .get(&b)
+                            .is_some_and(|m| m.iter().any(|(&start, s)| i > start && i < s.end));
+                        if !in_section {
+                            per_lane.insert(w);
+                        }
+                    }
+                }
+            }
+        }
+        loop {
+            let mut changed = false;
+            for block in &p.blocks {
+                for phi in &block.phis {
+                    if matches!(phi.reg, Reg::S(_) | Reg::Scc)
+                        && phi.args.iter().any(|a| per_lane.contains(a))
+                        && per_lane.insert(phi.value)
+                    {
+                        changed = true;
+                    }
+                }
+                for inst in &block.insts {
+                    if inst.reads.iter().any(|&(_, r)| per_lane.contains(&r)) {
+                        for &(wr, w) in &inst.writes {
+                            if matches!(wr, Reg::S(_) | Reg::Scc) && per_lane.insert(w) {
+                                changed = true;
+                            }
+                        }
+                    }
+                }
+            }
+            if !changed {
+                break;
+            }
+        }
+        per_lane
+    }
+
+    /// Initializes program inputs in paired mode: wave-uniform SGPR/SCC inputs
+    /// (such as `GroupId`) and identical thread-id components (e.g. `tid.x`
+    /// when `threads[0]` is a power of two `<= 32`, or dimensions of size 1)
+    /// are emitted once and shared between both lanes.
+    pub(super) fn paired_inputs(&mut self) -> Result<(), Stop> {
+        let io_inputs: HashMap<Value, Input> = self.x.io.inputs.iter().copied().collect();
+        let threads = match self.x.native.io {
+            StageIo::Cs(cs) => cs.threads,
+            _ => [64, 1, 1],
+        };
+        let mut per_lane_vgprs: Vec<(Value, Input)> = Vec::new();
+        for &(reg, v) in &self.x.p.inputs {
+            match reg {
+                Reg::S(_) if self.params.contains_key(&v) => continue,
+                Reg::S(n) => {
+                    let val = match io_inputs.get(&v) {
+                        Some(&input) => self.input(input),
+                        None if n <= 105
+                            && self.x.io.initialized_sgprs.is_some_and(|k| n >= k) =>
+                        {
+                            Val::I32(self.s.m.i32(0))
+                        }
+                        None => Val::Missing("a hardware SGPR input"),
+                    };
+                    self.vals.insert(v, val);
+                    if let Some(t) = self.twin.as_deref_mut() {
+                        t.vals.insert(v, val);
+                    }
+                }
+                Reg::Scc => {
+                    let val = Val::Missing("SCC on entry");
+                    self.vals.insert(v, val);
+                    if let Some(t) = self.twin.as_deref_mut() {
+                        t.vals.insert(v, val);
+                    }
+                }
+                Reg::V(_) => match io_inputs.get(&v) {
+                    None => {
+                        let val = Val::I32(self.s.m.i32(0));
+                        self.vals.insert(v, val);
+                        if let Some(t) = self.twin.as_deref_mut() {
+                            t.vals.insert(v, val);
+                        }
+                    }
+                    Some(&Input::ThreadIdInGroup(c)) => {
+                        let [x, y, z] = threads;
+                        let shared = match c {
+                            0 if x == 1 => Some(Val::I32(self.s.m.i32(0))),
+                            1 if y == 1 => Some(Val::I32(self.s.m.i32(0))),
+                            2 if z == 1 => Some(Val::I32(self.s.m.i32(0))),
+                            // When `x` is a power of two <= 32, `(n + 32) & (x - 1) == n & (x - 1)`:
+                            // lower and upper console lanes share the exact same `tid.x`.
+                            0 if x.is_power_of_two() && x <= 32 => {
+                                let e = self.s.entry;
+                                let lane = self.s.op(
+                                    e,
+                                    "waveGetLaneIndex",
+                                    Attr::ReadOnly,
+                                    self.s.t.i32,
+                                    111,
+                                    &[],
+                                );
+                                self.s.flags |= flags::WAVE_OPS;
+                                let m = self.s.m.i32(x - 1);
+                                Some(Val::I32(self.s.m.bin(e, Bin::And, lane, m)))
+                            }
+                            // When `x * y` is a power of two <= 32, `tid.y` is identical for
+                            // `n` and `n + 32` as well.
+                            1 if x.is_power_of_two()
+                                && y.is_power_of_two()
+                                && x.saturating_mul(y) <= 32 =>
+                            {
+                                let e = self.s.entry;
+                                let lane = self.s.op(
+                                    e,
+                                    "waveGetLaneIndex",
+                                    Attr::ReadOnly,
+                                    self.s.t.i32,
+                                    111,
+                                    &[],
+                                );
+                                self.s.flags |= flags::WAVE_OPS;
+                                let sh = self.s.m.i32(x.trailing_zeros());
+                                let t = self.s.m.bin(e, Bin::LShr, lane, sh);
+                                let m = self.s.m.i32(y - 1);
+                                Some(Val::I32(self.s.m.bin(e, Bin::And, t, m)))
+                            }
+                            _ => None,
+                        };
+                        if let Some(val) = shared {
+                            self.vals.insert(v, val);
+                            if let Some(t) = self.twin.as_deref_mut() {
+                                t.vals.insert(v, val);
+                            }
+                        } else {
+                            per_lane_vgprs.push((v, Input::ThreadIdInGroup(c)));
+                        }
+                    }
+                    Some(&input) => per_lane_vgprs.push((v, input)),
+                },
+            }
+        }
+        if !per_lane_vgprs.is_empty() {
+            self.each_lane(|l| {
+                for &(v, input) in &per_lane_vgprs {
+                    let val = l.input(input);
+                    l.vals.insert(v, val);
+                }
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Whether `v` has the exact same lowered value (and float/low16 cache)
+    /// in both the lower and upper console lanes.
+    pub(super) fn same_lane_val(&self, v: Value) -> bool {
+        self.twin.as_deref().is_some_and(|t| {
+            self.vals.get(&v) == t.vals.get(&v)
+                && self.floats.get(&v) == t.floats.get(&v)
+                && self.low16.get(&v) == t.low16.get(&v)
+        })
+    }
+
+    /// Whether `inst` is a pure VGPR-writing VALU instruction whose reads and
+    /// execution guard are identical in lower and upper lanes, so it can run
+    /// once and mirror its result to `twin`.
+    fn can_dedup_valu(&mut self, b: usize, i: usize, inst: &Inst) -> bool {
+        let Fields::Valu(v) = &inst.fields else {
+            return false;
+        };
+        if v.dpp.is_some()
+            || v.sdwa.is_some()
+            || self.waterfall_compares.contains(&(b, i))
+            || v.src
+                .iter()
+                .any(|op| matches!(op, Operand::Const(251..=254)))
+        {
+            return false;
+        }
+        let name = inst.name();
+        if matches!(
+            name,
+            "v_cndmask_b32"
+                | "v_div_fmas_f32"
+                | "v_div_fmas_f64"
+                | "v_readlane_b32"
+                | "v_readfirstlane_b32"
+                | "v_writelane_b32"
+                | "v_mbcnt_lo_u32_b32"
+                | "v_mbcnt_hi_u32_b32"
+                | "v_permlane16_b32"
+                | "v_permlanex16_b32"
+                | "v_movreld_b32"
+                | "v_movrels_b32"
+                | "v_movrelsd_b32"
+                | "v_movrelsd_2_b32"
+                | "v_swaprel_b32"
+        ) || name.contains("_co_ci_")
+            || name.starts_with("v_interp_")
+        {
+            return false;
+        }
+        if inst.writes.is_empty()
+            || !inst.writes.iter().all(|&(r, w)| {
+                matches!(r, Reg::V(_))
+                    && !self.x.st.masks.contains_key(&w)
+                    && !self.x.st.highs.contains_key(&w)
+            })
+        {
+            return false;
+        }
+        let reads_same = inst.reads.iter().all(|&(r, val)| {
+            if matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1) {
+                return true;
+            }
+            if matches!(r, Reg::S(c) if c == VCC || c == VCC + 1 || c == crate::ir::M0)
+                || self.x.st.masks.contains_key(&val)
+                || self.x.st.highs.contains_key(&val)
+            {
+                return false;
+            }
+            self.same_lane_val(val)
+        });
+        if !reads_same {
+            return false;
+        }
+        let Ok(g_lo) = self.guard(b, i) else {
+            return false;
+        };
+        self.swap_lanes();
+        let g_hi = self.guard(b, i);
+        self.swap_lanes();
+        matches!(g_hi, Ok(g) if g == g_lo)
+    }
+
+    /// Lowers a whole-wave section instruction in paired mode: wave-uniform
+    /// reductions (`Active`, `ActiveF64`, `Half`, `K`) run once and mirror to
+    /// `twin`; per-lane shapes (`Prefix`, `Masked`, `Value`) run per lane.
+    pub(super) fn paired_section_inst(&mut self, b: usize, j: usize, start: usize) {
+        const UNKNOWN: Why = "a whole-wave section step the simulation does not follow";
+        let inst = &self.x.p.blocks[b].insts[j];
+        let mut per_lane = Vec::new();
+        for &(_, w) in &inst.writes {
+            if !self.section_out.contains(&w) {
+                self.vals.insert(w, Val::Missing(UNKNOWN));
+                if let Some(t) = self.twin.as_deref_mut() {
+                    t.vals.insert(w, Val::Missing(UNKNOWN));
+                }
+                continue;
+            }
+            let shape = self.sections[&b][&start].shapes.get(&w).copied();
+            match shape {
+                Some(
+                    sh @ (super::super::wave::Shape::K(_)
+                    | super::super::wave::Shape::Active(..)
+                    | super::super::wave::Shape::ActiveF64(..)
+                    | super::super::wave::Shape::Half(..)),
+                ) => {
+                    let val = match self.paired_shape(sh) {
+                        Ok(x) => Val::I32(x),
+                        Err(why) => Val::Missing(why),
+                    };
+                    self.vals.insert(w, val);
+                    if let Some(t) = self.twin.as_deref_mut() {
+                        t.vals.insert(w, val);
+                    }
+                }
+                _ => per_lane.push((w, shape)),
+            }
+        }
+        for (w, shape) in per_lane {
+            if let Some(super::super::wave::Shape::Prefix(op, src, mask, ident, inclusive)) = shape
+            {
+                let (lo_val, hi_val) = match self.paired_prefix(op, src, mask, ident, inclusive) {
+                    Ok((lo, hi)) => (Val::I32(lo), Val::I32(hi)),
+                    Err(why) => (Val::Missing(why), Val::Missing(why)),
+                };
+                self.vals.insert(w, lo_val);
+                if let Some(t) = self.twin.as_deref_mut() {
+                    t.vals.insert(w, hi_val);
+                }
+            } else {
+                let _ = self.each_lane(|l| {
+                    let val = match shape.ok_or(UNKNOWN).and_then(|sh| l.paired_shape(sh)) {
+                        Ok(x) => Val::I32(x),
+                        Err(why) => Val::Missing(why),
+                    };
+                    l.vals.insert(w, val);
+                    Ok(())
+                });
+            }
+        }
     }
 
     /// Console lane index (`0..63`) in paired mode (`n` for lower, `n + 32` for upper).
@@ -201,9 +558,6 @@ impl Lower<'_> {
         if matches!(inst.fields, Fields::Sopp { .. }) {
             self.inst(b, i)?;
             self.mirror(inst);
-            if inst.name() == "s_barrier" {
-                self.lds_last = None;
-            }
             return Ok(());
         }
         if matches!(inst.fields, Fields::Sop { .. } | Fields::Smem { .. }) {
@@ -216,7 +570,8 @@ impl Lower<'_> {
             if same_reads {
                 self.inst(b, i)?;
                 // In paired mode, a mask-op's SCC is exact and wave-uniform across
-                // all 64 lanes, so populate `Val::Bit` for any `Reg::Scc` phi user.
+                // all 64 lanes, so populate `Val::Bit` for any `Reg::Scc` phi user
+                // using a single host ballot over `lo | hi`.
                 if let Some(scc) = inst.write(Reg::Scc)
                     && matches!(self.vals.get(&scc), Some(Val::Missing(_)) | None)
                     && let Some(&(_, mask_v)) = inst
@@ -226,10 +581,11 @@ impl Lower<'_> {
                     && let Some(&m) = self.x.st.masks.get(&mask_v)
                 {
                     let c = self.cur;
-                    if let Ok((lo, hi)) = self.paired_ballot(c, |l| l.boolean(m, c)) {
+                    if let Ok([lo, hi]) = self.both(|l| l.boolean(m, c)) {
                         let any = self.s.m.bin(c, Bin::Or, lo, hi);
+                        let ballot = self.paired_host_ballot(c, any);
                         let zero = self.s.m.i32(0);
-                        let nz = self.s.m.cmp(c, pred::NE, any, zero);
+                        let nz = self.s.m.cmp(c, pred::NE, ballot, zero);
                         self.vals.insert(scc, Val::Bit(nz));
                     }
                 }
@@ -237,6 +593,7 @@ impl Lower<'_> {
                 return Ok(());
             }
             self.inst(b, i)?;
+            self.level = self.cur;
             self.swap_lanes();
             let r = self.inst(b, i);
             self.swap_lanes();
@@ -253,27 +610,20 @@ impl Lower<'_> {
             self.mirror(inst);
             return Ok(());
         }
-        let lds_write = matches!(inst.fields, Fields::Ds { .. })
-            && !name.starts_with("ds_swizzle")
-            && !name.contains("permute")
-            && !name.starts_with("ds_read");
-        if matches!(inst.fields, Fields::Ds { .. })
-            && !name.starts_with("ds_swizzle")
-            && !name.contains("permute")
-        {
-            if lds_write && self.lds_last != Some(true) {
-                self.lds_fence();
-            }
-            self.lds_last = Some(lds_write);
+        if matches!(inst.fields, Fields::Valu(_)) && self.can_dedup_valu(b, i, inst) {
+            self.inst(b, i)?;
+            self.mirror(inst);
+            return Ok(());
+        }
+        if self.paired_lds_fences.contains(&(b, i)) {
+            self.lds_fence();
         }
         self.inst(b, i)?;
+        self.level = self.cur;
         self.swap_lanes();
         let r = self.inst(b, i);
         self.swap_lanes();
         r?;
-        if lds_write {
-            self.lds_fence();
-        }
         Ok(())
     }
 
@@ -303,14 +653,55 @@ impl Lower<'_> {
         let Fields::Valu(v) = &inst.fields else {
             return Err("paired cross-lane op");
         };
+        let src0 = v.src.first().ok_or("a source operand")?;
+        let c = self.cur;
+        if inst.name() == "v_readfirstlane_b32" {
+            // If lower lanes are unconditionally active (no EXEC guard),
+            // console lane 0 is always the first active lane.
+            let was_upper = self.upper;
+            if was_upper {
+                self.swap_lanes();
+            }
+            let lo_guard = self.guard(b, i);
+            let lo_src = if matches!(lo_guard, Ok(None)) {
+                Some(self.operand(inst, src0))
+            } else {
+                None
+            };
+            if was_upper {
+                self.swap_lanes();
+            }
+            if let Some(lo) = lo_src {
+                let lo = lo?;
+                let zero = self.s.m.i32(0);
+                let r = self.read_lane(lo, zero);
+                self.s.flags |= flags::WAVE_OPS;
+                return self.write_i(inst, r, None);
+            }
+        }
         let lane = if inst.name() == "v_readlane_b32" {
             self.operand(inst, v.src.get(1).ok_or("a lane operand")?)?
         } else {
             self.paired_first_lane(b, i)?
         };
-        let src0 = v.src.first().ok_or("a source operand")?;
+        if let Some(k) = self.s.m.int_value(lane) {
+            let idx = (k as u32) & 63;
+            let want_upper = idx >= 32;
+            let was_upper = self.upper;
+            if was_upper != want_upper {
+                self.swap_lanes();
+            }
+            let val = self.operand(inst, src0);
+            if was_upper != want_upper {
+                self.swap_lanes();
+            }
+            let val = val?;
+            let at = self.s.m.i32(idx & 31);
+            let r = self.read_lane(val, at);
+            self.s.flags |= flags::WAVE_OPS;
+            return self.write_i(inst, r, None);
+        }
         let [lo, hi] = self.both(|l| l.operand(inst, src0))?;
-        let c = self.cur;
         let (k31, k32, k63) = (self.s.m.i32(31), self.s.m.i32(32), self.s.m.i32(63));
         let lane = self.s.m.bin(c, Bin::And, lane, k63);
         let at = self.s.m.bin(c, Bin::And, lane, k31);
@@ -321,9 +712,9 @@ impl Lower<'_> {
         self.write_i(inst, r, None)
     }
 
-    /// Wave-uniform lockstep branch decision in paired mode: pure 32-lane host
-    /// ballots across both console lanes, with **zero** shared memory and
-    /// **zero** threadgroup barriers.
+    /// Wave-uniform lockstep branch decision in paired mode: combines lower and
+    /// upper lane bits per-thread before a single 32-lane host ballot (zero
+    /// shared memory, zero threadgroup barriers).
     pub(super) fn paired_lockstep_stay(
         &mut self,
         gb: super::super::lockstep::GroupBranch,
@@ -335,50 +726,65 @@ impl Lower<'_> {
         match gb.cond {
             GroupCond::Const(v) => Ok(self.s.m.bool(v)),
             GroupCond::LaneZero(bit) => {
-                let b = self.both(|l| l.boolean(bit, c))?[0];
+                let was_upper = self.upper;
+                if was_upper {
+                    self.swap_lanes();
+                }
+                let b = self.boolean(bit, c);
+                if was_upper {
+                    self.swap_lanes();
+                }
+                let b = b?;
                 let i = self.s.m.cast(c, Cast::ZExt, b, self.s.t.i32);
                 let first = self.read_lane(i, zero);
+                self.s.flags |= flags::WAVE_OPS;
                 Ok(self.s.m.cmp(c, pred::NE, first, zero))
             }
             GroupCond::AnyTrueUnmasked(bit) => {
-                let (lo, hi) = self.paired_ballot(c, |l| l.boolean(bit, c))?;
+                let [lo, hi] = self.both(|l| l.boolean(bit, c))?;
                 let any = self.s.m.bin(c, Bin::Or, lo, hi);
-                Ok(self.s.m.cmp(c, pred::NE, any, zero))
+                let ballot = self.paired_host_ballot(c, any);
+                Ok(self.s.m.cmp(c, pred::NE, ballot, zero))
             }
             GroupCond::NoneTrue(bit) => {
-                let (lo, hi) = self.paired_ballot(c, |l| l.boolean(bit, c))?;
+                let [lo, hi] = self.both(|l| l.boolean(bit, c))?;
                 let any = self.s.m.bin(c, Bin::Or, lo, hi);
-                Ok(self.s.m.cmp(c, pred::EQ, any, zero))
+                let ballot = self.paired_host_ballot(c, any);
+                Ok(self.s.m.cmp(c, pred::EQ, ballot, zero))
             }
             GroupCond::AllTrue(bit) => {
-                let (lo, hi) = self.paired_ballot(c, |l| l.boolean(bit, c))?;
+                let [lo, hi] = self.both(|l| l.boolean(bit, c))?;
                 let both = self.s.m.bin(c, Bin::And, lo, hi);
-                Ok(self.s.m.cmp(c, pred::EQ, both, all_ones))
+                let ballot = self.paired_host_ballot(c, both);
+                Ok(self.s.m.cmp(c, pred::EQ, ballot, all_ones))
             }
             GroupCond::AnyTrue(bit) => {
-                let (lo, hi) = self.paired_ballot(c, |l| {
+                let [lo, hi] = self.both(|l| {
                     let e = l.boolean(gb.exec, c)?;
                     let b = l.boolean(bit, c)?;
                     Ok(l.s.m.bin(c, Bin::And, e, b))
                 })?;
                 let any = self.s.m.bin(c, Bin::Or, lo, hi);
-                Ok(self.s.m.cmp(c, pred::NE, any, zero))
+                let ballot = self.paired_host_ballot(c, any);
+                Ok(self.s.m.cmp(c, pred::NE, ballot, zero))
             }
             GroupCond::ActiveAndNoneTrue(bit) => {
-                let (e_lo, e_hi) = self.paired_ballot(c, |l| l.boolean(gb.exec, c))?;
-                let (b_lo, b_hi) = self.paired_ballot(c, |l| {
+                let [e_lo, e_hi] = self.both(|l| l.boolean(gb.exec, c))?;
+                let [b_lo, b_hi] = self.both(|l| {
                     let e = l.boolean(gb.exec, c)?;
                     let b = l.boolean(bit, c)?;
                     Ok(l.s.m.bin(c, Bin::And, e, b))
                 })?;
                 let any_e = self.s.m.bin(c, Bin::Or, e_lo, e_hi);
                 let any_b = self.s.m.bin(c, Bin::Or, b_lo, b_hi);
-                let active = self.s.m.cmp(c, pred::NE, any_e, zero);
-                let none = self.s.m.cmp(c, pred::EQ, any_b, zero);
+                let e_ballot = self.paired_host_ballot(c, any_e);
+                let b_ballot = self.paired_host_ballot(c, any_b);
+                let active = self.s.m.cmp(c, pred::NE, e_ballot, zero);
+                let none = self.s.m.cmp(c, pred::EQ, b_ballot, zero);
                 Ok(self.s.m.bin(c, Bin::And, active, none))
             }
             GroupCond::ScalarStay { when, invert } => {
-                let (lo, hi) = self.paired_ballot(c, |l| {
+                let [lo, hi] = self.both(|l| {
                     let e = l.boolean(gb.exec, c)?;
                     let w = l.boolean(when, c)?;
                     let w = if invert {
@@ -390,14 +796,87 @@ impl Lower<'_> {
                     Ok(l.s.m.bin(c, Bin::And, e, w))
                 })?;
                 let any = self.s.m.bin(c, Bin::Or, lo, hi);
-                Ok(self.s.m.cmp(c, pred::NE, any, zero))
+                let ballot = self.paired_host_ballot(c, any);
+                Ok(self.s.m.cmp(c, pred::NE, ballot, zero))
             }
         }
     }
 
-    /// Whole-wave 64-lane reduction or prefix sum in paired mode: computes each
-    /// 32-lane half with native DXIL wave ops and combines them directly with
-    /// zero barriers and zero shared memory.
+    /// Computes both halves `(lower, upper)` of a 64-lane prefix sum in paired
+    /// mode, using lane 31's inclusive lower prefix for integer sums (zero
+    /// extra `waveActiveOp`) and a single lower-half `waveActiveOp` for float
+    /// sums.
+    fn paired_prefix(
+        &mut self,
+        op: super::super::wave::Op,
+        src: Value,
+        mask: Value,
+        ident: u32,
+        inclusive: bool,
+    ) -> Result<(V, V), Why> {
+        use super::super::wave::Op;
+        if !matches!(op, Op::AddU | Op::AddF) {
+            return Err("a wave prefix of an operation other than a sum");
+        }
+        let &m = self
+            .x
+            .st
+            .masks
+            .get(&mask)
+            .ok_or("a wave reduction's untracked mask")?;
+        let c = self.cur;
+        let float = matches!(op, Op::AddF);
+        let id = self.s.m.i32(ident);
+        let ty = if float { self.s.t.f32 } else { self.s.t.i32 };
+        let sfx = if float { "f32" } else { "i32" };
+        let (k0, k1) = (self.s.m.i8(0), self.s.m.i8(1));
+        let [(lo_arg, lo_excl), (hi_arg, hi_excl)] = self.both(|l| {
+            let on = l.boolean(m, c)?;
+            let x = l.i32_of(src)?;
+            let x = l.s.m.select(c, on, x, id);
+            let arg = if float { l.as_float(x) } else { x };
+            let excl = l.s.op(
+                c,
+                &format!("wavePrefixOp.{sfx}"),
+                Attr::NoUnwind,
+                ty,
+                121,
+                &[arg, k0, k1],
+            );
+            Ok((arg, excl))
+        })?;
+        self.s.flags |= flags::WAVE_OPS;
+        let lo_incl = self.s.m.bin(c, Bin::Add, lo_excl, lo_arg);
+        let lo_total = if float {
+            self.s.op(
+                c,
+                "waveActiveOp.f32",
+                Attr::NoUnwind,
+                self.s.t.f32,
+                119,
+                &[lo_arg, k0, k0],
+            )
+        } else {
+            let k31 = self.s.m.i32(31);
+            self.read_lane(lo_incl, k31)
+        };
+        let lo_res = if inclusive { lo_incl } else { lo_excl };
+        let hi_base = if inclusive {
+            self.s.m.bin(c, Bin::Add, hi_excl, hi_arg)
+        } else {
+            hi_excl
+        };
+        let hi_res = self.s.m.bin(c, Bin::Add, hi_base, lo_total);
+        Ok(if float {
+            (self.as_int(lo_res), self.as_int(hi_res))
+        } else {
+            (lo_res, hi_res)
+        })
+    }
+
+    /// Whole-wave 64-lane reduction or prefix sum in paired mode: combines
+    /// associative reductions per-thread before a single native DXIL wave op
+    /// (zero barriers, zero shared memory).
     pub(super) fn paired_shape(&mut self, shape: super::super::wave::Shape) -> Result<V, Why> {
         use super::super::wave::{Op, Shape};
         let c = self.cur;
@@ -499,25 +978,27 @@ impl Lower<'_> {
                 let low_mask = self.s.m.i32(0xFFFF);
                 let id = self.s.m.i32(ident);
                 let (sum_k, signed_k) = (self.s.m.i8(0), self.s.m.i8(0));
-                let [r_lo, r_hi] = self.both(|l| {
+                let [(x_lo, r_lo), (x_hi, r_hi)] = self.both(|l| {
                     let on = l.boolean(m, c)?;
                     let x = l.i32_of(src)?;
                     let x = l.s.m.select(c, on, x, id);
                     let h = l.s.m.bin(c, Bin::And, x, low_mask);
                     let f = l.f16_to_f32(c, h);
-                    Ok(l.s.op(c, "waveActiveOp.f32", Attr::NoUnwind, f32t, 119, &[f, sum_k, signed_k]))
+                    let r = l.s.op(
+                        c,
+                        "waveActiveOp.f32",
+                        Attr::NoUnwind,
+                        f32t,
+                        119,
+                        &[f, sum_k, signed_k],
+                    );
+                    Ok((x, r))
                 })?;
                 self.s.flags |= flags::WAVE_OPS;
                 let total = self.s.m.bin(c, Bin::Add, r_lo, r_hi);
                 let r = self.f32_to_f16(c, total);
                 let r = self.s.m.bin(c, Bin::And, r, low_mask);
                 // High 16 bits come from console lane `hi_lane`.
-                let [on_lo, on_hi] = self.both(|l| l.boolean(m, c))?;
-                let [x_lo, x_hi] = self.both(|l| {
-                    let on = if l.upper { on_hi } else { on_lo };
-                    let x = l.i32_of(src)?;
-                    Ok(l.s.m.select(c, on, x, id))
-                })?;
                 let k31 = self.s.m.i32(hi_lane & 31);
                 let at = if hi_lane < 32 {
                     self.read_lane(x_lo, k31)
@@ -529,6 +1010,9 @@ impl Lower<'_> {
                 Ok(self.s.m.bin(c, Bin::Or, top, r))
             }
             Shape::Active(op, src, mask, ident) => {
+                if matches!(op, Op::AddH) {
+                    return Err("a 16-bit wave reduction in paired mode");
+                }
                 let &m = self
                     .x
                     .st
@@ -539,106 +1023,93 @@ impl Lower<'_> {
                 let id = self.s.m.i32(ident);
                 let ty = if float { f32t } else { i32t };
                 let sfx = if float { "f32" } else { "i32" };
-                let [r_lo, r_hi] = self.both(|l| {
+                let [a_lo, a_hi] = self.both(|l| {
                     let on = l.boolean(m, c)?;
                     let x = l.i32_of(src)?;
                     let x = l.s.m.select(c, on, x, id);
-                    let arg = if float { l.as_float(x) } else { x };
-                    let r = match op {
+                    Ok(if float { l.as_float(x) } else { x })
+                })?;
+                self.s.flags |= flags::WAVE_OPS;
+                // Keep AddF as two 32-lane reductions so rounding stays conservative;
+                // fuse all associative integer ops and float min/max per-thread
+                // first so only ONE hardware wave op runs.
+                let reduced = if matches!(op, Op::AddF) {
+                    let (o, u) = (self.s.m.i8(0), self.s.m.i8(0));
+                    let r_lo = self
+                        .s
+                        .op(c, "waveActiveOp.f32", Attr::NoUnwind, f32t, 119, &[a_lo, o, u]);
+                    let r_hi = self
+                        .s
+                        .op(c, "waveActiveOp.f32", Attr::NoUnwind, f32t, 119, &[a_hi, o, u]);
+                    self.s.m.bin(c, Bin::Add, r_lo, r_hi)
+                } else {
+                    let pair = match op {
+                        Op::AddU => self.s.m.bin(c, Bin::Add, a_lo, a_hi),
+                        Op::And => self.s.m.bin(c, Bin::And, a_lo, a_hi),
+                        Op::Or => self.s.m.bin(c, Bin::Or, a_lo, a_hi),
+                        Op::Xor => self.s.m.bin(c, Bin::Xor, a_lo, a_hi),
+                        Op::MinI => {
+                            let lt = self.s.m.cmp(c, pred::SLT, a_lo, a_hi);
+                            self.s.m.select(c, lt, a_lo, a_hi)
+                        }
+                        Op::MinU => {
+                            let lt = self.s.m.cmp(c, pred::IULT, a_lo, a_hi);
+                            self.s.m.select(c, lt, a_lo, a_hi)
+                        }
+                        Op::MaxI => {
+                            let gt = self.s.m.cmp(c, pred::SGT, a_lo, a_hi);
+                            self.s.m.select(c, gt, a_lo, a_hi)
+                        }
+                        Op::MaxU => {
+                            let gt = self.s.m.cmp(c, pred::IUGT, a_lo, a_hi);
+                            self.s.m.select(c, gt, a_lo, a_hi)
+                        }
+                        Op::MinF => {
+                            self.s
+                                .op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[a_lo, a_hi])
+                        }
+                        Op::MaxF => {
+                            self.s
+                                .op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[a_lo, a_hi])
+                        }
+                        Op::AddF | Op::AddH => unreachable!(),
+                    };
+                    match op {
                         Op::Or | Op::And | Op::Xor => {
-                            let k = l.s.m.i8(match op {
+                            let k = self.s.m.i8(match op {
                                 Op::And => 0,
                                 Op::Or => 1,
                                 _ => 2,
                             });
-                            l.s.op(c, "waveActiveBit.i32", Attr::NoUnwind, i32t, 120, &[arg, k])
+                            self.s
+                                .op(c, "waveActiveBit.i32", Attr::NoUnwind, i32t, 120, &[pair, k])
                         }
                         _ => {
                             let (o, u) = match op {
-                                Op::AddU | Op::AddF => (0, 0),
+                                Op::AddU => (0, 0),
                                 Op::MinI | Op::MinF => (2, 0),
                                 Op::MinU => (2, 1),
                                 Op::MaxI | Op::MaxF => (3, 0),
                                 Op::MaxU => (3, 1),
                                 _ => unreachable!(),
                             };
-                            let (o, u) = (l.s.m.i8(o), l.s.m.i8(u));
-                            l.s.op(c, &format!("waveActiveOp.{sfx}"), Attr::NoUnwind, ty, 119, &[arg, o, u])
+                            let (o, u) = (self.s.m.i8(o), self.s.m.i8(u));
+                            self.s.op(
+                                c,
+                                &format!("waveActiveOp.{sfx}"),
+                                Attr::NoUnwind,
+                                ty,
+                                119,
+                                &[pair, o, u],
+                            )
                         }
-                    };
-                    Ok(r)
-                })?;
-                self.s.flags |= flags::WAVE_OPS;
-                let combined = match op {
-                    Op::AddU | Op::AddF => self.s.m.bin(c, Bin::Add, r_lo, r_hi),
-                    Op::And => self.s.m.bin(c, Bin::And, r_lo, r_hi),
-                    Op::Or => self.s.m.bin(c, Bin::Or, r_lo, r_hi),
-                    Op::Xor => self.s.m.bin(c, Bin::Xor, r_lo, r_hi),
-                    Op::MinI => {
-                        let lt = self.s.m.cmp(c, pred::SLT, r_lo, r_hi);
-                        self.s.m.select(c, lt, r_lo, r_hi)
                     }
-                    Op::MinU => {
-                        let lt = self.s.m.cmp(c, pred::IULT, r_lo, r_hi);
-                        self.s.m.select(c, lt, r_lo, r_hi)
-                    }
-                    Op::MaxI => {
-                        let gt = self.s.m.cmp(c, pred::SGT, r_lo, r_hi);
-                        self.s.m.select(c, gt, r_lo, r_hi)
-                    }
-                    Op::MaxU => {
-                        let gt = self.s.m.cmp(c, pred::IUGT, r_lo, r_hi);
-                        self.s.m.select(c, gt, r_lo, r_hi)
-                    }
-                    Op::MinF => self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 36, &[r_lo, r_hi]),
-                    Op::MaxF => self.s.op(c, "binary.f32", Attr::ReadNone, f32t, 35, &[r_lo, r_hi]),
-                    Op::AddH => return Err("a 16-bit wave reduction in paired mode"),
                 };
-                Ok(if float { self.as_int(combined) } else { combined })
+                Ok(if float { self.as_int(reduced) } else { reduced })
             }
             Shape::Prefix(op, src, mask, ident, inclusive) => {
-                if !matches!(op, Op::AddU | Op::AddF) {
-                    return Err("a wave prefix of an operation other than a sum");
-                }
-                let &m = self
-                    .x
-                    .st
-                    .masks
-                    .get(&mask)
-                    .ok_or("a wave reduction's untracked mask")?;
-                let float = matches!(op, Op::AddF);
-                let id = self.s.m.i32(ident);
-                let ty = if float { f32t } else { i32t };
-                let sfx = if float { "f32" } else { "i32" };
-                let (k0, k1) = (self.s.m.i8(0), self.s.m.i8(1));
-                let on = self.boolean(m, c)?;
-                let x = self.i32_of(src)?;
-                let x = self.s.m.select(c, on, x, id);
-                let arg = if float { self.as_float(x) } else { x };
-                let mut r = self.s.op(
-                    c,
-                    &format!("wavePrefixOp.{sfx}"),
-                    Attr::NoUnwind,
-                    ty,
-                    121,
-                    &[arg, k0, k1],
-                );
-                if inclusive {
-                    r = self.s.m.bin(c, Bin::Add, r, arg);
-                }
-                self.s.flags |= flags::WAVE_OPS;
-                if self.upper {
-                    // Add the lower half's total sum to every upper lane.
-                    let lo_total = self.both(|l| {
-                        let on_l = l.boolean(m, c)?;
-                        let xl = l.i32_of(src)?;
-                        let xl = l.s.m.select(c, on_l, xl, id);
-                        let al = if float { l.as_float(xl) } else { xl };
-                        Ok(l.s.op(c, &format!("waveActiveOp.{sfx}"), Attr::NoUnwind, ty, 119, &[al, k0, k0]))
-                    })?[0];
-                    r = self.s.m.bin(c, Bin::Add, r, lo_total);
-                }
-                Ok(if float { self.as_int(r) } else { r })
+                let (lo, hi) = self.paired_prefix(op, src, mask, ident, inclusive)?;
+                Ok(if self.upper { hi } else { lo })
             }
         }
     }

@@ -93,6 +93,22 @@ mod list_bench;
 mod memory;
 #[cfg(windows)]
 pub(crate) mod metal;
+
+/// Promotes the calling thread on macOS (`MACBOX_GPU=metal`) to
+/// `QOS_CLASS_USER_INTERACTIVE` (or `USER_INITIATED` when `user_interactive` is
+/// false), optionally requesting a Mach real-time time-constraint policy.
+/// Returns `false` when the Metal backend is not active.
+pub fn promote_current_thread_qos(user_interactive: bool, realtime: bool) -> bool {
+    #[cfg(windows)]
+    {
+        metal::promote_current_thread_qos(user_interactive, realtime)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (user_interactive, realtime);
+        false
+    }
+}
 pub mod object;
 pub mod pipeline;
 #[cfg(windows)]

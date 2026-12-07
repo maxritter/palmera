@@ -47,7 +47,7 @@
 //! public); programs use the ratios and the denominator's sign.
 
 use super::{Lower, Why};
-use crate::emit::bitcode::{Bin, Cast, V, pred};
+use crate::emit::bitcode::{Bin, Cast, Term, V, pred};
 use crate::gfx10::{Fields, Operand};
 use crate::ir::{Inst, Reg};
 use crate::resource::Source;
@@ -221,38 +221,61 @@ impl Lower<'_> {
 
     /// The four result dwords of `ray` against the node `node` points to.
     fn bvh_lanes(&mut self, nodes: &Nodes, node: V, ray: &Ray) -> Result<[V; 4], Why> {
-        let (w, head) = self.node_dwords(nodes, 0, 16, None)?;
         let c = self.cur;
         let seven = self.s.m.i32(7);
         let ty = self.s.m.bin(c, Bin::And, node, seven);
-        // The rest of a box32 node, read only for one.
-        let five = self.s.m.i32(5);
-        let is32 = self.s.m.cmp(c, pred::EQ, ty, five);
-        let at = self.begin_guarded(Some(is32));
-        let tail = match self.node_dwords(nodes, 16, 12, head) {
-            Ok((t, _)) => t,
+        let four = self.s.m.i32(4);
+        let six = self.s.m.i32(6);
+        let valid = self.s.m.cmp(c, pred::IULT, ty, six);
+        let none = self.s.m.i32(INVALID);
+
+        // Instance (6) and procedural/invalid (7) nodes miss without reading
+        // any node memory or running either intersection test.
+        let valid_at = self.begin_guarded(Some(valid));
+        let (w, head) = match self.node_dwords(nodes, 0, 16, None) {
+            Ok(v) => v,
             Err(why) => {
-                self.end_guarded(at, &[]);
+                self.end_guarded(valid_at, &[]);
                 return Err(why);
             }
         };
-        let zero = self.s.m.i32(0);
-        let pairs: Vec<(V, V)> = tail.iter().map(|&t| (t, zero)).collect();
-        let tail = self.end_guarded(at, &pairs);
-        let w: Vec<V> = w.into_iter().chain(tail).collect();
-        let boxes = self.bvh_box(&w, ty, ray);
+        let is_tri = self.s.m.cmp(self.cur, pred::IULT, ty, four);
+        let tri_blk = self.s.m.new_block();
+        let box_blk = self.s.m.new_block();
+        let join = self.s.m.new_block();
+        self.s
+            .m
+            .terminate(self.cur, Term::CondBr(is_tri, tri_blk, box_blk));
+
+        self.cur = tri_blk;
         let tri = self.bvh_triangle(&w, ty, ray);
-        let c = self.cur;
-        let four = self.s.m.i32(4);
-        let six = self.s.m.i32(6);
-        let is_tri = self.s.m.cmp(c, pred::IULT, ty, four);
-        let t6 = self.s.m.bin(c, Bin::And, ty, six);
-        let is_box = self.s.m.cmp(c, pred::EQ, t6, four);
-        let none = self.s.m.i32(INVALID);
-        Ok(std::array::from_fn(|k| {
-            let x = self.s.m.select(c, is_box, boxes[k], none);
-            self.s.m.select(c, is_tri, tri[k], x)
-        }))
+        let tri_end = self.cur;
+        self.s.m.terminate(tri_end, Term::Br(join));
+
+        self.cur = box_blk;
+        let bounds = match self.box_bounds(nodes, &w, head, ty) {
+            Ok(b) => b,
+            Err(why) => {
+                self.s.m.terminate(self.cur, Term::Br(join));
+                self.cur = join;
+                self.end_guarded(valid_at, &[]);
+                return Err(why);
+            }
+        };
+        let boxes = self.bvh_box(&w[..4], &bounds, ray);
+        let box_end = self.cur;
+        self.s.m.terminate(box_end, Term::Br(join));
+
+        self.cur = join;
+        let inner: [V; 4] = std::array::from_fn(|k| {
+            let p = self.s.m.phi(join, self.s.t.i32);
+            self.s
+                .m
+                .set_phi(p, vec![(tri[k], tri_end), (boxes[k], box_end)]);
+            p
+        });
+        let result = self.end_guarded(valid_at, &inner.map(|v| (v, none)));
+        Ok(std::array::from_fn(|i| result[i]))
     }
 
     /// `n` dwords of the node from dword `from`, and in title memory the
@@ -351,86 +374,124 @@ impl Lower<'_> {
         out
     }
 
-    /// The child pointers of a box node (`w`: its 28 dwords, past 16 zero
-    /// unless box32), sorted by distance.
-    fn bvh_box(&mut self, w: &[V], ty: V, ray: &Ray) -> [V; 4] {
+    /// Decode one node layout before the four children share the slab test.
+    /// Full-width boxes fetch a tail; packed boxes fit entirely in the head.
+    fn box_bounds(
+        &mut self,
+        nodes: &Nodes,
+        w: &[V],
+        head: Option<Lookup>,
+        ty: V,
+    ) -> Result<[[V; 6]; 4], Why> {
+        let wide = self.s.m.new_block();
+        let packed = self.s.m.new_block();
+        let join = self.s.m.new_block();
+        let five = self.s.m.i32(5);
+        let is_wide = self.s.m.cmp(self.cur, pred::EQ, ty, five);
+        self.s.m.terminate(self.cur, Term::CondBr(is_wide, wide, packed));
+
+        self.cur = wide;
+        let (tail, _) = self.node_dwords(nodes, 16, 12, head)?;
+        let full: Vec<_> = w[4..].iter().chain(&tail).map(|&v| self.as_float(v)).collect();
+        let wide_end = self.cur;
+        self.s.m.terminate(wide_end, Term::Br(join));
+
+        self.cur = packed;
+        let shift = self.s.m.i32(16);
+        let mut halves = Vec::with_capacity(24);
+        for &pair in &w[4..] {
+            let upper = self.s.m.bin(packed, Bin::LShr, pair, shift);
+            halves.push(self.f16_to_f32(packed, pair));
+            halves.push(self.f16_to_f32(packed, upper));
+        }
+        self.s.m.terminate(packed, Term::Br(join));
+
+        self.cur = join;
+        Ok(std::array::from_fn(|i| std::array::from_fn(|j| {
+            let k = 6 * i + j;
+            let v = self.s.m.phi(join, self.s.t.f32);
+            self.s.m.set_phi(v, vec![(full[k], wide_end), (halves[k], packed)]);
+            v
+        })))
+    }
+
+    /// The child pointers whose boxes intersect the ray, sorted by distance.
+    fn bvh_box(&mut self, children: &[V], bounds: &[[V; 6]; 4], ray: &Ray) -> [V; 4] {
         let c = self.cur;
-        let four = self.s.m.i32(4);
-        let is16 = self.s.m.cmp(c, pred::EQ, ty, four);
         let zero = self.s.m.f32(0);
-        let (inf, ninf) = (
-            self.s.m.f32(f32::INFINITY.to_bits()),
-            self.s.m.f32(f32::NEG_INFINITY.to_bits()),
-        );
+        let inf = self.s.m.f32(f32::INFINITY.to_bits());
         let none = self.s.m.i32(INVALID);
+        let abs_mask = self.s.m.i32(0x7FFF_FFFF);
+        let t_bool = self.s.m.bool(true);
+        // Hoist per-axis inverse-direction signs and extent clamp across all 4 boxes.
+        // `FMin(+inf, NaN)` returns `+inf`, so a NaN extent bounds nothing.
+        let pos: [V; 3] =
+            std::array::from_fn(|a| self.s.m.cmp(c, pred::OGE, ray.inv[a], zero));
+        let far_init = self.binary(36, inf, ray.extent);
         let mut child = [none; 4];
-        let mut key = [zero; 4];
-        for i in 0..4 {
-            // min xyz, max xyz.
-            let mut b = [zero; 6];
-            for (j, x) in b.iter_mut().enumerate() {
-                let wide = self.as_float(w[4 + 6 * i + j]);
-                // f16 pairs: minx|miny, minz|maxx, maxy|maxz.
-                let half = w[4 + 3 * i + j / 2];
-                let half = if j % 2 == 1 {
-                    let k16 = self.s.m.i32(16);
-                    self.s.m.bin(c, Bin::LShr, half, k16)
-                } else {
-                    half
-                };
-                let half = self.f16_to_f32(c, half);
-                *x = self.s.m.select(c, is16, half, wide);
-            }
-            let mut nan = self.s.m.bool(false);
-            let (mut near, mut far) = (zero, inf);
+        let mut key = [none; 4];
+        for (i, b) in bounds.iter().enumerate() {
+            let mut nan: Option<V> = None;
+            let (mut near, mut far) = (zero, far_init);
             for a in 0..3 {
                 let dlo = self.s.m.bin(c, Bin::Sub, b[a], ray.origin[a]);
                 let dhi = self.s.m.bin(c, Bin::Sub, b[3 + a], ray.origin[a]);
                 let tlo = self.s.m.bin(c, Bin::Mul, dlo, ray.inv[a]);
                 let thi = self.s.m.bin(c, Bin::Mul, dhi, ray.inv[a]);
-                let pos = self.s.m.cmp(c, pred::OGE, ray.inv[a], zero);
-                let mut n = self.s.m.select(c, pos, tlo, thi);
-                let mut x = self.s.m.select(c, pos, thi, tlo);
-                // A ray in the plane (0 * inf) is not bounded by it.
-                for (t, d, open) in [(&mut n, [dlo, dhi], ninf), (&mut x, [dhi, dlo], inf)] {
-                    let d = self.s.m.select(c, pos, d[0], d[1]);
-                    let on = self.s.m.cmp(c, pred::OEQ, d, zero);
-                    let undefined = self.s.m.cmp(c, pred::UNO, *t, *t);
-                    let both = self.s.m.bin(c, Bin::And, on, undefined);
-                    *t = self.s.m.select(c, both, open, *t);
-                }
-                for t in [n, x] {
-                    let undefined = self.s.m.cmp(c, pred::UNO, t, t);
-                    nan = self.s.m.bin(c, Bin::Or, nan, undefined);
-                }
-                let more = self.s.m.cmp(c, pred::OGT, n, near);
-                near = self.s.m.select(c, more, n, near);
-                let less = self.s.m.cmp(c, pred::OLT, x, far);
-                far = self.s.m.select(c, less, x, far);
+                let n = self.s.m.select(c, pos[a], tlo, thi);
+                let x = self.s.m.select(c, pos[a], thi, tlo);
+                // A ray lying in a plane (`d == 0` and `0 * inf -> NaN`) is not
+                // bounded by it: DXIL `FMax`/`FMin` (IEEE maxNum/minNum) ignore
+                // a NaN slab operand and preserve `near`/`far`, while any other
+                // NaN (`t.is_nan() && d != 0`, including `d.is_nan()`) rejects
+                // the box via `nan`.
+                let uno_lo = self.s.m.cmp(c, pred::UNO, tlo, tlo);
+                let ne_lo = self.s.m.cmp(c, pred::UNE, dlo, zero);
+                let bad_lo = self.s.m.bin(c, Bin::And, uno_lo, ne_lo);
+                let uno_hi = self.s.m.cmp(c, pred::UNO, thi, thi);
+                let ne_hi = self.s.m.cmp(c, pred::UNE, dhi, zero);
+                let bad_hi = self.s.m.bin(c, Bin::And, uno_hi, ne_hi);
+                let bad = self.s.m.bin(c, Bin::Or, bad_lo, bad_hi);
+                nan = Some(match nan {
+                    Some(prev) => self.s.m.bin(c, Bin::Or, prev, bad),
+                    None => bad,
+                });
+                near = self.binary(35, n, near);
+                far = self.binary(36, x, far);
             }
-            // A NaN extent bounds nothing.
-            let less = self.s.m.cmp(c, pred::OLT, ray.extent, far);
-            far = self.s.m.select(c, less, ray.extent, far);
             let within = self.s.m.cmp(c, pred::OLE, near, far);
-            let t = self.s.m.bool(true);
-            let not_nan = self.s.m.bin(c, Bin::Xor, nan, t);
+            let not_nan = self.s.m.bin(c, Bin::Xor, nan.unwrap(), t_bool);
             let hit = self.s.m.bin(c, Bin::And, within, not_nan);
-            child[i] = self.s.m.select(c, hit, w[i], none);
-            key[i] = near;
+            child[i] = self.s.m.select(c, hit, children[i], none);
+            // `near >= 0.0` and not NaN for every hit, so clearing the sign bit
+            // (normalizing `-0.0` to `+0.0`) yields an order-preserving u32 in
+            // `0..=0x7F80_0000`, strictly below `INVALID` (`0xFFFF_FFFF`).
+            let valid = self.s.m.cmp(c, pred::NE, child[i], none);
+            let near_bits = self.as_int(near);
+            let near_key = self.s.m.bin(c, Bin::And, near_bits, abs_mask);
+            key[i] = self.s.m.select(c, valid, near_key, none);
         }
         // GPURT's network: a valid child moves before a farther or invalid one.
-        for (a, b) in [(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)] {
-            let valid_b = self.s.m.cmp(c, pred::NE, child[b], none);
-            let closer = self.s.m.cmp(c, pred::OLT, key[b], key[a]);
-            let move_b = self.s.m.bin(c, Bin::And, valid_b, closer);
-            let invalid_a = self.s.m.cmp(c, pred::EQ, child[a], none);
-            let swap = self.s.m.bin(c, Bin::Or, move_b, invalid_a);
+        // Skip updating keys that are dead after their last comparison.
+        for (step, (a, b)) in [(0, 2), (1, 3), (0, 1), (2, 3), (1, 2)]
+            .into_iter()
+            .enumerate()
+        {
+            let swap = self.s.m.cmp(c, pred::IULT, key[b], key[a]);
             let (ca, cb) = (child[a], child[b]);
             child[a] = self.s.m.select(c, swap, cb, ca);
             child[b] = self.s.m.select(c, swap, ca, cb);
             let (ka, kb) = (key[a], key[b]);
-            key[a] = self.s.m.select(c, swap, kb, ka);
-            key[b] = self.s.m.select(c, swap, ka, kb);
+            if step < 2 {
+                key[a] = self.s.m.select(c, swap, kb, ka);
+                key[b] = self.s.m.select(c, swap, ka, kb);
+            } else if step == 2 {
+                // `key[0]` is never read again; only `key[1]` feeds step 4.
+                key[1] = self.s.m.select(c, swap, ka, kb);
+            } else if step == 3 {
+                // `key[3]` is never read again; only `key[2]` feeds step 4.
+                key[2] = self.s.m.select(c, swap, kb, ka);
+            }
         }
         child
     }
@@ -439,27 +500,32 @@ impl Lower<'_> {
     fn bvh_triangle(&mut self, w: &[V], ty: V, ray: &Ray) -> [V; 4] {
         let c = self.cur;
         let zero = self.s.m.f32(0);
-        // The vertices type 0, 1, 2 or 3 tests.
+        // The vertices type 0, 1, 2 or 3 tests:
+        // p0: [V0, V1, V2, V2], p1: [V1, V3, V3, V4], p2: [V2, V2, V4, V0].
         let is = |l: &mut Self, t: u32| {
             let k = l.s.m.i32(t);
             l.s.m.cmp(c, pred::EQ, ty, k)
         };
-        let (t1, t2, t3) = (is(self, 1), is(self, 2), is(self, 3));
+        let (t0, t1, t2, t3) = (is(self, 0), is(self, 1), is(self, 2), is(self, 3));
+        let k2 = self.s.m.i32(2);
+        let ge2 = self.s.m.cmp(c, pred::IUGE, ty, k2);
         let vertex = |l: &mut Self, v: usize| -> [V; 3] {
             std::array::from_fn(|k| l.as_float(w[3 * v + k]))
         };
-        let pick = |l: &mut Self, of: [usize; 4]| -> [V; 3] {
-            let vs = of.map(|v| vertex(l, v));
-            std::array::from_fn(|k| {
-                let x = l.s.m.select(c, t1, vs[1][k], vs[0][k]);
-                let x = l.s.m.select(c, t2, vs[2][k], x);
-                l.s.m.select(c, t3, vs[3][k], x)
-            })
-        };
+        let vs: [[V; 3]; 5] = std::array::from_fn(|v| vertex(self, v));
         let p = [
-            pick(self, [0, 1, 2, 2]),
-            pick(self, [1, 3, 3, 4]),
-            pick(self, [2, 2, 4, 0]),
+            std::array::from_fn(|k| {
+                let x = self.s.m.select(c, t1, vs[1][k], vs[0][k]);
+                self.s.m.select(c, ge2, vs[2][k], x)
+            }),
+            std::array::from_fn(|k| {
+                let x = self.s.m.select(c, t0, vs[1][k], vs[3][k]);
+                self.s.m.select(c, t3, vs[4][k], x)
+            }),
+            std::array::from_fn(|k| {
+                let x = self.s.m.select(c, t2, vs[4][k], vs[2][k]);
+                self.s.m.select(c, t3, vs[0][k], x)
+            }),
         ];
         // kz: the axis of the largest |direction| (ties to the lower axis),
         // kx and ky the next ones, swapped where the direction along kz is
@@ -485,26 +551,26 @@ impl Lower<'_> {
         let dz = by(self, ray.dir, [0, 1, 2]);
         let neg = self.s.m.cmp(c, pred::OLT, dz, zero);
         // (x, y, z) components in the sheared frame's axis order.
-        let perm = |l: &mut Self, v: [V; 3]| -> [V; 3] {
+        let perm_xy = |l: &mut Self, v: [V; 3]| -> [V; 2] {
             let x = by(l, v, [1, 2, 0]);
             let y = by(l, v, [2, 0, 1]);
-            let z = by(l, v, [0, 1, 2]);
-            [l.s.m.select(c, neg, y, x), l.s.m.select(c, neg, x, y), z]
+            [l.s.m.select(c, neg, y, x), l.s.m.select(c, neg, x, y)]
         };
-        let d = perm(self, ray.dir);
+        let dxy = perm_xy(self, ray.dir);
         let one = self.s.m.f32(1.0f32.to_bits());
-        let sz = self.s.m.bin(c, Bin::SDiv, one, d[2]);
-        let sx = self.s.m.bin(c, Bin::Mul, d[0], sz);
-        let sy = self.s.m.bin(c, Bin::Mul, d[1], sz);
+        let sz = self.s.m.bin(c, Bin::SDiv, one, dz);
+        let sx = self.s.m.bin(c, Bin::Mul, dxy[0], sz);
+        let sy = self.s.m.bin(c, Bin::Mul, dxy[1], sz);
         let sheared = |l: &mut Self, v: [V; 3]| -> [V; 3] {
             let rel: [V; 3] = std::array::from_fn(|k| l.s.m.bin(c, Bin::Sub, v[k], ray.origin[k]));
-            let r = perm(l, rel);
-            let tx = l.s.m.bin(c, Bin::Mul, sx, r[2]);
-            let ty = l.s.m.bin(c, Bin::Mul, sy, r[2]);
+            let rxy = perm_xy(l, rel);
+            let rz = by(l, rel, [0, 1, 2]);
+            let tx = l.s.m.bin(c, Bin::Mul, sx, rz);
+            let ty = l.s.m.bin(c, Bin::Mul, sy, rz);
             [
-                l.s.m.bin(c, Bin::Sub, r[0], tx),
-                l.s.m.bin(c, Bin::Sub, r[1], ty),
-                l.s.m.bin(c, Bin::Mul, sz, r[2]),
+                l.s.m.bin(c, Bin::Sub, rxy[0], tx),
+                l.s.m.bin(c, Bin::Sub, rxy[1], ty),
+                l.s.m.bin(c, Bin::Mul, sz, rz),
             ]
         };
         let [a, b, cc] = p.map(|v| sheared(self, v));
@@ -544,16 +610,19 @@ impl Lower<'_> {
         );
         let ahead = self.s.m.bin(c, Bin::Or, front, back);
         let hit = self.s.m.bin(c, Bin::And, inside, ahead);
-        // Barycentrics as the triangle id's bits for this type pick them.
+        // Barycentrics as the triangle id's bits for this type pick them (`ty < 4`).
         let three = self.s.m.i32(3);
-        let t3b = self.s.m.bin(c, Bin::And, ty, three);
-        let sh = self.s.m.bin(c, Bin::Shl, t3b, three);
+        let sh = self.s.m.bin(c, Bin::Shl, ty, three);
         let id = self.s.m.bin(c, Bin::LShr, w[15], sh);
         let bary = [u, v, ww].map(|x| self.as_int(x));
         let nil = self.s.m.i32(0);
         let pickb = |l: &mut Self, at: u32| {
-            let k = l.s.m.i32(at);
-            let s = l.s.m.bin(c, Bin::LShr, id, k);
+            let s = if at == 0 {
+                id
+            } else {
+                let k = l.s.m.i32(at);
+                l.s.m.bin(c, Bin::LShr, id, k)
+            };
             let s = l.s.m.bin(c, Bin::And, s, three);
             let mut x = nil;
             for (j, &bj) in bary.iter().enumerate() {

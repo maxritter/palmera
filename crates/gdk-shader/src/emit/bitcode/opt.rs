@@ -106,6 +106,25 @@ fn opposite(p: u8) -> u8 {
     }
 }
 
+/// The comparison with its operands swapped (`a p b` <=> `b swap_pred(p) a`).
+fn swap_pred(p: u8) -> u8 {
+    match p {
+        // Float predicates: bit 1 = GT, bit 2 = LT; swap bits 1 and 2.
+        0..=15 => (p & !6) | ((p & 2) << 1) | ((p & 4) >> 1),
+        pred::EQ => pred::EQ,
+        pred::NE => pred::NE,
+        pred::IUGT => pred::IULT,
+        pred::IULT => pred::IUGT,
+        pred::IUGE => pred::IULE,
+        pred::IULE => pred::IUGE,
+        pred::SGT => pred::SLT,
+        pred::SLT => pred::SGT,
+        pred::SGE => pred::SLE,
+        pred::SLE => pred::SGE,
+        _ => p,
+    }
+}
+
 /// What holds in the block being walked: values that are a known bit there,
 /// and comparisons (by their operands) with a known outcome.
 #[derive(Default)]
@@ -188,9 +207,13 @@ pub(super) fn effect(f: &Func) -> Effect {
     let name = f.name.strip_prefix("dx.op.").unwrap_or(&f.name);
     match f.attr {
         Some(Attr::ReadNone) => Effect::Pure,
-        // A shader cannot write a constant buffer or resize a resource.
+        // A shader cannot write a constant buffer or resize a resource, and a
+        // thread's lane index / wave lane count never changes during execution.
         Some(Attr::ReadOnly)
-            if name.starts_with("cbufferLoadLegacy") || name.starts_with("getDimensions") =>
+            if name.starts_with("cbufferLoadLegacy")
+                || name.starts_with("getDimensions")
+                || name == "waveGetLaneIndex"
+                || name == "waveGetLaneCount" =>
         {
             Effect::Pure
         }
@@ -426,7 +449,7 @@ impl Module {
                     };
                     return Some(self.k(ty, bits, r));
                 }
-                match (op, ka, kb) {
+                if let Some(v) = match (op, ka, kb) {
                     (
                         Bin::Add | Bin::Sub | Bin::Or | Bin::Xor | Bin::Shl | Bin::LShr | Bin::AShr,
                         _,
@@ -442,8 +465,153 @@ impl Module {
                     (Bin::Or, _, Some(m)) if m == all => Some(b),
                     (Bin::Or, Some(m), _) if m == all => Some(a),
                     (Bin::And | Bin::Or, _, _) if a == b => Some(a),
+                    (Bin::Sub | Bin::Xor, _, _) if a == b => Some(self.k(ty, bits, 0)),
                     _ => None,
+                } {
+                    return Some(v);
                 }
+                // Complement identities: `x & ~x = 0`, `x | ~x = -1`.
+                if matches!(op, Bin::And | Bin::Or) {
+                    let is_not = |cand: V, other: V| {
+                        let V::Inst(j) = cand else { return false };
+                        let Op::Bin(Bin::Xor, x, y) = self.insts[j as usize].op else {
+                            return false;
+                        };
+                        (x == other && self.int_k(y).is_some_and(|k| k.1 == all))
+                            || (y == other && self.int_k(x).is_some_and(|k| k.1 == all))
+                    };
+                    if is_not(a, b) || is_not(b, a) {
+                        return Some(self.k(ty, bits, if op == Bin::And { 0 } else { all }));
+                    }
+                }
+                // Exact power-of-two strength reductions for unsigned ops.
+                if let Some(y) = kb.filter(|&y| y.is_power_of_two() && y > 1) {
+                    let shift = y.trailing_zeros();
+                    if shift < bits {
+                        match op {
+                            Bin::UDiv => {
+                                let k = self.k(ty, bits, u64::from(shift));
+                                self.insts[i as usize].op = Op::Bin(Bin::LShr, a, k);
+                                *changed = true;
+                                return None;
+                            }
+                            Bin::URem => {
+                                let k = self.k(ty, bits, y - 1);
+                                self.insts[i as usize].op = Op::Bin(Bin::And, a, k);
+                                *changed = true;
+                                return None;
+                            }
+                            Bin::Mul => {
+                                let k = self.k(ty, bits, u64::from(shift));
+                                self.insts[i as usize].op = Op::Bin(Bin::Shl, a, k);
+                                *changed = true;
+                                return None;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                if op == Bin::Mul
+                    && let Some(x) = ka.filter(|&x| x.is_power_of_two() && x > 1)
+                    && x.trailing_zeros() < bits
+                {
+                    let k = self.k(ty, bits, u64::from(x.trailing_zeros()));
+                    self.insts[i as usize].op = Op::Bin(Bin::Shl, b, k);
+                    *changed = true;
+                    return None;
+                }
+                // Associative constant folding: `(x op c1) op c2 => x op (c1 op c2)`.
+                if matches!(op, Bin::Add | Bin::And | Bin::Or | Bin::Xor) {
+                    let (inner_v, c2) = match (ka, kb) {
+                        (None, Some(c2)) => (a, c2),
+                        (Some(c2), None) => (b, c2),
+                        _ => (a, 0),
+                    };
+                    if (ka.is_some() ^ kb.is_some())
+                        && let V::Inst(j) = inner_v
+                        && let Op::Bin(op2, x, y) = self.insts[j as usize].op
+                        && op2 == op
+                    {
+                        let inner_pair = match (self.int_k(x), self.int_k(y)) {
+                            (None, Some((_, c1))) => Some((x, c1)),
+                            (Some((_, c1)), None) => Some((y, c1)),
+                            _ => None,
+                        };
+                        if let Some((base, c1)) = inner_pair {
+                            let combined = match op {
+                                Bin::Add => c1.wrapping_add(c2) & all,
+                                Bin::And => c1 & c2,
+                                Bin::Or => c1 | c2,
+                                Bin::Xor => c1 ^ c2,
+                                _ => unreachable!(),
+                            };
+                            if matches!(op, Bin::Add | Bin::Or | Bin::Xor) && combined == 0 {
+                                return Some(base);
+                            }
+                            if op == Bin::And && combined == 0 {
+                                return Some(self.k(ty, bits, 0));
+                            }
+                            if op == Bin::Or && combined == all {
+                                return Some(self.k(ty, bits, all));
+                            }
+                            if matches!(op, Bin::And | Bin::Or) && combined == c1 {
+                                return Some(inner_v);
+                            }
+                            let k = self.k(ty, bits, combined);
+                            self.insts[i as usize].op = Op::Bin(op, base, k);
+                            *changed = true;
+                            return None;
+                        }
+                    }
+                }
+                // Shift chaining: `(x << k1) << k2` and `(x >>u k1) >>u k2`.
+                if matches!(op, Bin::Shl | Bin::LShr)
+                    && let Some(k2) = kb
+                    && let V::Inst(j) = a
+                    && let Op::Bin(op2, base, s1) = self.insts[j as usize].op
+                    && op2 == op
+                    && let Some((_, k1)) = self.int_k(s1)
+                    && let Some(sum) = k1.checked_add(k2)
+                    && sum < u64::from(bits)
+                {
+                    let k = self.k(ty, bits, sum);
+                    self.insts[i as usize].op = Op::Bin(op, base, k);
+                    *changed = true;
+                    return None;
+                }
+                // Redundant masks on `ZExt` and `LShr` (e.g. `(w >> 16) & 0xFFFF`).
+                if op == Bin::And && (ka.is_some() ^ kb.is_some()) {
+                    let (val, m) = if let Some(m) = kb { (a, m) } else { (b, ka.unwrap()) };
+                    if let V::Inst(j) = val {
+                        match self.insts[j as usize].op {
+                            Op::Cast(Cast::ZExt, src) => {
+                                if let Some(src_bits) = self.int_bits(self.type_of(src))
+                                    && src_bits < bits
+                                {
+                                    let low = mask(src_bits);
+                                    if m & low == low {
+                                        return Some(val);
+                                    }
+                                    if m & low == 0 {
+                                        return Some(self.k(ty, bits, 0));
+                                    }
+                                }
+                            }
+                            Op::Bin(Bin::LShr, _, sh) => {
+                                if let Some((_, k)) = self.int_k(sh)
+                                    && k < u64::from(bits)
+                                {
+                                    let top = mask(bits - k as u32);
+                                    if m & top == top {
+                                        return Some(val);
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                None
             }
             Op::Cmp(p, a, b) if p <= pred::TRUE => {
                 // Two float constants compare one way (`v_mul_legacy` asks
@@ -492,24 +660,68 @@ impl Module {
                 if a == b {
                     return Some(self.bool(holds(0, 0, 32)));
                 }
-                // A bit widened and tested again is the bit.
-                if p == pred::NE
-                    && self.int_k(b).is_some_and(|k| k.1 == 0)
-                    && let V::Inst(z) = a
-                    && let Op::Cast(Cast::ZExt, x) = self.insts[z as usize].op
-                    && self.type_of(x) == ty
-                {
-                    return Some(x);
+                // `i1` comparisons against constants and widened-bit tests.
+                if matches!(p, pred::EQ | pred::NE) {
+                    let (val, kc) = match (self.int_k(a), self.int_k(b)) {
+                        (None, Some((bw, k))) => (a, Some((bw, k))),
+                        (Some((bw, k)), None) => (b, Some((bw, k))),
+                        _ => (a, None),
+                    };
+                    if let Some((bw, k)) = kc {
+                        let unwrap_bit = |v: V| -> Option<V> {
+                            if bw == 1 {
+                                return Some(v);
+                            }
+                            let V::Inst(z) = v else { return None };
+                            let Op::Cast(Cast::ZExt, x) = self.insts[z as usize].op else {
+                                return None;
+                            };
+                            (self.type_of(x) == ty).then_some(x)
+                        };
+                        if let Some(bit) = unwrap_bit(val) {
+                            let same = (p == pred::NE && k == 0) || (p == pred::EQ && k == 1);
+                            let inv = (p == pred::EQ && k == 0) || (p == pred::NE && k == 1);
+                            if same {
+                                return Some(bit);
+                            }
+                            if inv {
+                                if let V::Inst(j) = bit
+                                    && let Op::Bin(Bin::Xor, x, y) = self.insts[j as usize].op
+                                {
+                                    if self.int_k(y).is_some_and(|k| k.1 == 1) {
+                                        return Some(x);
+                                    }
+                                    if self.int_k(x).is_some_and(|k| k.1 == 1) {
+                                        return Some(y);
+                                    }
+                                }
+                                let t = self.bool(true);
+                                self.insts[i as usize].op = Op::Bin(Bin::Xor, bit, t);
+                                *changed = true;
+                                return None;
+                            }
+                        }
+                    }
                 }
                 None
             }
-            Op::Select(c, mut t, mut f) => {
+            Op::Select(mut c, mut t, mut f) => {
                 if let Some((_, c)) = self.int_k(c) {
                     return Some(if c != 0 { t } else { f });
                 }
+                let mut inner = false;
+                // Flip `select(!b, t, f)` -> `select(b, f, t)`.
+                if let V::Inst(j) = c
+                    && let Op::Bin(Bin::Xor, x, y) = self.insts[j as usize].op
+                {
+                    if self.int_k(y).is_some_and(|k| k.1 == 1) {
+                        (c, t, f, inner) = (x, f, t, true);
+                    } else if self.int_k(x).is_some_and(|k| k.1 == 1) {
+                        (c, t, f, inner) = (y, f, t, true);
+                    }
+                }
                 // Under the same condition an inner select is one of its
                 // operands (two guarded writes of one register in a row).
-                let mut inner = false;
                 while let V::Inst(x) = t
                     && let Op::Select(c2, t2, _) = self.insts[x as usize].op
                     && c2 == c
@@ -525,11 +737,28 @@ impl Module {
                 if t == f {
                     return Some(t);
                 }
-                if self.int_bits(ty) == Some(1)
-                    && self.int_k(t).is_some_and(|k| k.1 == 1)
-                    && self.int_k(f).is_some_and(|k| k.1 == 0)
-                {
-                    return Some(c);
+                if self.int_bits(ty) == Some(1) {
+                    let kt = self.int_k(t).map(|k| k.1);
+                    let kf = self.int_k(f).map(|k| k.1);
+                    if kt == Some(1) && kf == Some(0) {
+                        return Some(c);
+                    }
+                    if kt == Some(0) && kf == Some(1) {
+                        let one = self.bool(true);
+                        self.insts[i as usize].op = Op::Bin(Bin::Xor, c, one);
+                        *changed = true;
+                        return None;
+                    }
+                    if kt == Some(1) || t == c {
+                        self.insts[i as usize].op = Op::Bin(Bin::Or, c, f);
+                        *changed = true;
+                        return None;
+                    }
+                    if kf == Some(0) || f == c {
+                        self.insts[i as usize].op = Op::Bin(Bin::And, c, t);
+                        *changed = true;
+                        return None;
+                    }
                 }
                 if inner {
                     self.insts[i as usize].op = Op::Select(c, t, f);
@@ -586,6 +815,33 @@ impl Module {
                         {
                             return Some(z);
                         }
+                        // Chained same-kind integer casts: `zext(zext(z))` -> `zext(z)`.
+                        if let Some((op2, z)) = through
+                            && op2 == op
+                        {
+                            self.insts[i as usize].op = Op::Cast(op, z);
+                            *changed = true;
+                            return None;
+                        }
+                        // Truncating a redundant low-bit mask: `trunc(y & mask)` -> `trunc(y)`.
+                        if op == Cast::Trunc
+                            && let V::Inst(y) = x
+                            && let Op::Bin(Bin::And, a, b) = self.insts[y as usize].op
+                        {
+                            let low = mask(to);
+                            let base = if self.int_k(b).is_some_and(|k| k.1 & low == low) {
+                                Some(a)
+                            } else if self.int_k(a).is_some_and(|k| k.1 & low == low) {
+                                Some(b)
+                            } else {
+                                None
+                            };
+                            if let Some(base) = base {
+                                self.insts[i as usize].op = Op::Cast(Cast::Trunc, base);
+                                *changed = true;
+                                return None;
+                            }
+                        }
                         None
                     }
                     _ => None,
@@ -620,7 +876,16 @@ impl Module {
             }
             Op::Store(..) | Op::AtomicRmw(..) | Op::CmpXchg(..) => Effect::Writes,
             Op::Phi(_) => Effect::Lanes,
-            Op::Call(f, _) => effects[*f as usize],
+            Op::Call(f, args) => {
+                let eff = effects[*f as usize];
+                if eff == Effect::Reads
+                    && args.get(1).is_some_and(|h| self.immutable_handles.contains(h))
+                {
+                    Effect::Pure
+                } else {
+                    eff
+                }
+            }
         }
     }
 
@@ -641,7 +906,13 @@ impl Module {
                 Key::Bin(*op as u8, a, b)
             }
             Op::Cast(op, v) => Key::Cast(*op as u8, inst.ty, *v),
-            Op::Cmp(p, a, b) => Key::Cmp(*p, *a, *b),
+            Op::Cmp(p, a, b) => {
+                if *b < *a {
+                    Key::Cmp(swap_pred(*p), *b, *a)
+                } else {
+                    Key::Cmp(*p, *a, *b)
+                }
+            }
             Op::Select(c, t, f) => Key::Select(*c, *t, *f),
             Op::Extract(a, n) => Key::Extract(*a, *n),
             Op::Call(f, args) => Key::Call(*f, args.clone()),
@@ -830,7 +1101,22 @@ impl Module {
             self.blocks[b].body = kept;
             if let Some(Term::CondBr(c, t, f)) = self.blocks[b].term {
                 let c = known_bit(&facts, resolve(&repl, c));
-                self.blocks[b].term = Some(Term::CondBr(c, t, f));
+                if passes & FOLD != 0
+                    && let V::Inst(j) = c
+                    && let Op::Bin(Bin::Xor, x, y) = self.insts[j as usize].op
+                {
+                    if self.int_k(y).is_some_and(|k| k.1 == 1) {
+                        self.blocks[b].term = Some(Term::CondBr(x, f, t));
+                        changed = true;
+                    } else if self.int_k(x).is_some_and(|k| k.1 == 1) {
+                        self.blocks[b].term = Some(Term::CondBr(y, f, t));
+                        changed = true;
+                    } else {
+                        self.blocks[b].term = Some(Term::CondBr(c, t, f));
+                    }
+                } else {
+                    self.blocks[b].term = Some(Term::CondBr(c, t, f));
+                }
             }
             steps.push(Step::Leave(added, learned));
             for &c in tree.children[b].iter().rev() {
@@ -1519,6 +1805,8 @@ mod tests {
                                     Bin::Shl => x << y,
                                     Bin::LShr => x >> y,
                                     Bin::AShr => (signed(bits, x) >> y) as u64,
+                                    Bin::UDiv if y != 0 => x / y,
+                                    Bin::URem if y != 0 => x % y,
                                     _ => panic!("no divisions here"),
                                 };
                                 r & mask(bits)
@@ -1597,6 +1885,7 @@ mod tests {
                             ),
                             "dx.op.bufferLoad.i32" => memory[(a[0] ^ a[1]) as usize % 16],
                             "dx.op.waveReadLaneFirst.i32" => a[0] ^ a[1],
+                            "dx.op.waveGetLaneIndex" => 7,
                             _ => {
                                 memory[a[0] as usize % 16] = a[1];
                                 trace.push((name.to_owned(), a));
@@ -1966,5 +2255,139 @@ mod tests {
         }
         // The programs are of the wasteful kind: the passes find work.
         assert!(removed > 4000, "{removed} instructions removed");
+    }
+
+    #[test]
+    fn strength_reduction_reassociation_and_boolean_cleanups() {
+        let Kit {
+            mut m,
+            b,
+            reads,
+            writes,
+            ..
+        } = kit();
+        let (i1t, i8t, i32t) = (m.int(1), m.int(8), m.int(32));
+        let (k0, k1, k3, k4, k8, k16, kff, kffff) = (
+            m.i32(0),
+            m.i32(1),
+            m.i32(3),
+            m.i32(4),
+            m.i32(8),
+            m.i32(16),
+            m.i32(0xFF),
+            m.i32(0xFFFF),
+        );
+        let fty2 = m.func_ty(i32t, vec![i32t, i32t]);
+        let input = m.function("dx.op.loadInput.i32", fty2, Some(Attr::ReadNone), false);
+        let x = m.call(b, input, vec![k0, k0]);
+        let y = m.call(b, input, vec![k0, k1]);
+        let _ = reads;
+
+        // Self-cancel: x - x = 0, x ^ x = 0; complement: x & ~x = 0.
+        let sub_self = m.bin(b, Bin::Sub, x, x);
+        let xor_self = m.bin(b, Bin::Xor, x, x);
+        let all = m.i32(u32::MAX);
+        let nx = m.bin(b, Bin::Xor, x, all);
+        let and_comp = m.bin(b, Bin::And, x, nx);
+        let zero_sum = m.bin(b, Bin::Or, sub_self, xor_self);
+        let zero_sum = m.bin(b, Bin::Or, zero_sum, and_comp);
+
+        // Associative constant folding + redundant mask after LShr.
+        let a1 = m.bin(b, Bin::Add, x, k4);
+        let a2 = m.bin(b, Bin::Add, a1, k8); // -> x + 12
+        let sh = m.bin(b, Bin::LShr, y, k16);
+        let masked_sh = m.bin(b, Bin::And, sh, kffff); // -> sh (redundant mask!)
+
+        // Power-of-two strength reduction: udiv 8 -> lshr 3, urem 16 -> and 15, mul 4 -> shl 2.
+        let d = m.bin(b, Bin::UDiv, x, k8);
+        let r = m.bin(b, Bin::URem, x, k16);
+        let p = m.bin(b, Bin::Mul, x, k4);
+        // Shift chaining: (x << 2) << 3 -> x << 5.
+        let p2 = m.bin(b, Bin::Shl, p, k3);
+
+        // Canonical cmp CSE: (x < y) reused by (y > x).
+        let lt = m.cmp(b, pred::IULT, x, y);
+        let gt = m.cmp(b, pred::IUGT, y, x);
+        // Double negation + select(!c, t, f) -> select(c, f, t).
+        let t = m.bool(true);
+        let nlt = m.bin(b, Bin::Xor, lt, t);
+        let nnlt = m.bin(b, Bin::Xor, nlt, t); // -> lt
+        let sel1 = m.select(b, nlt, x, y);     // -> select(lt, y, x)
+        let sel2 = m.select(b, gt, y, x);      // CSEs with sel1!
+        let both = m.bin(b, Bin::And, nnlt, gt); // lt & lt -> lt
+        let wide = m.cast(b, Cast::ZExt, both, i32t);
+        let wide_masked = m.bin(b, Bin::And, wide, k1); // redundant mask on ZExt(i1)
+
+        // Trunc(x & 0xFF) -> Trunc(x).
+        let m8 = m.bin(b, Bin::And, x, kff);
+        let tr = m.cast(b, Cast::Trunc, m8, i8t);
+        let tr32 = m.cast(b, Cast::ZExt, tr, i32t);
+
+        // waveGetLaneIndex is Effect::Pure and CSEs across stores.
+        let lane_fn = m.function("dx.op.waveGetLaneIndex", fty2, Some(Attr::ReadOnly), false);
+        let l1 = m.call(b, lane_fn, vec![k0, k0]);
+        m.call(b, writes, vec![zero_sum, a2]);
+        m.call(b, writes, vec![masked_sh, d]);
+        m.call(b, writes, vec![r, p2]);
+        m.call(b, writes, vec![sel1, sel2]);
+        let l2 = m.call(b, lane_fn, vec![k0, k0]);
+        m.call(b, writes, vec![wide_masked, tr32]);
+        m.call(b, writes, vec![l1, l2]);
+        let _ = i1t;
+        m.terminate(b, Term::Ret);
+
+        let before = run(&m, &[0x1234_5678, 0x00AB_CDEF]);
+        m.optimise(ALL);
+        let after = run(&m, &[0x1234_5678, 0x00AB_CDEF]);
+        assert_eq!(after, before, "optimised module must preserve exact outputs");
+
+        let st = stores(&m, b);
+        assert_eq!(st[0][0], k0, "x-x, x^x, x&~x must fold to 0");
+        assert_eq!(st[1][0], sh, "(y >> 16) & 0xFFFF must drop redundant mask");
+        assert_eq!(st[3][0], st[3][1], "select(!lt, x, y) must CSE with select(y > x, y, x)");
+        assert_eq!(st[5][0], st[5][1], "waveGetLaneIndex must CSE across stores");
+        // Verify strength reductions happened.
+        let has_udiv_or_urem = m.blocks[b].body.iter().any(|&id| {
+            matches!(m.insts[id as usize].op, Op::Bin(Bin::UDiv | Bin::URem, _, _))
+        });
+        assert!(!has_udiv_or_urem, "power-of-two udiv/urem must be strength-reduced");
+        m.write();
+    }
+
+    #[test]
+    fn immutable_host_srv_reads_reuse_across_stores_and_blocks() {
+        let Diamond {
+            k:
+                Kit {
+                    mut m,
+                    b,
+                    writes,
+                    ..
+                },
+            then,
+            ..
+        } = diamond();
+        let i32t = m.int(32);
+        let fty = m.func_ty(i32t, vec![i32t, i32t, i32t]);
+        let raw_load = m.function("dx.op.rawBufferLoad.f32", fty, Some(Attr::ReadOnly), false);
+        let op_k = m.i32(139);
+        let imm_h = m.i32(77);
+        let mut_h = m.i32(88);
+        m.immutable_handles.insert(imm_h);
+        let off = m.i32(16);
+
+        let a1 = m.call(b, raw_load, vec![op_k, imm_h, off]);
+        let m1 = m.call(b, raw_load, vec![op_k, mut_h, off]);
+        m.call(b, writes, vec![a1, m1]);
+        // After a store and in a dominated block: immutable handle CSEs, mutable reloads.
+        let a2 = m.call(then, raw_load, vec![op_k, imm_h, off]);
+        let m2 = m.call(then, raw_load, vec![op_k, mut_h, off]);
+        m.call(then, writes, vec![a2, m2]);
+
+        m.optimise(REUSE | DEAD);
+        let st_then = stores(&m, then);
+        assert_eq!(st_then[0][0], a1, "immutable host SRV load must CSE across stores/blocks");
+        assert_ne!(st_then[0][1], m1, "mutable SRV load must NOT CSE across stores/blocks");
+        m.write();
     }
 }

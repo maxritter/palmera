@@ -753,53 +753,7 @@ fn workers() {
                     if matches!(first, SubmitJob::Uploads { .. }) && q.is_empty() {
                         q = SUBMIT_CV.wait_timeout(q, Duration::from_millis(1)).unwrap_or_else(|e| e.into_inner()).0;
                     }
-                    // Coalesce an Uploads job with an immediately-following non-empty Batch,
-                    // and coalesce back-to-back queued non-empty Batches up to 56k words so
-                    // steady-state CB count stays low while an idle queue still commits immediately.
-                    let mut job = match first {
-                        SubmitJob::Uploads { seq: up_seq, mut stream, staging }
-                            if matches!(q.front(), Some(SubmitJob::Batch { words, .. }) if !words.is_empty()) =>
-                        {
-                            let Some(SubmitJob::Batch { seq: b_seq, words, keep_bytes, mut owed }) = q.pop_front() else {
-                                unreachable!()
-                            };
-                            let up = stream.sealed();
-                            let mut combined = Vec::with_capacity(up.len() + 1 + words.len());
-                            combined.extend_from_slice(up);
-                            combined.push(super::Stream::BARRIER_WORD);
-                            combined.extend_from_slice(&words);
-                            owed.staging.extend(staging);
-                            SubmitJob::Batch { seq: up_seq.max(b_seq), words: combined, keep_bytes, owed }
-                        }
-                        other => other,
-                    };
-                    if let SubmitJob::Batch { ref mut seq, ref mut words, ref mut keep_bytes, ref mut owed } = job
-                        && !words.is_empty()
-                    {
-                        const MAX_MERGED_WORDS: usize = 56_000;
-                        while matches!(
-                            q.front(),
-                            Some(SubmitJob::Batch { words: next, .. })
-                                if !next.is_empty() && words.len() + next.len() <= MAX_MERGED_WORDS
-                        ) {
-                            let Some(SubmitJob::Batch { seq: next_seq, words: next_words, keep_bytes: next_keep, owed: next_owed }) =
-                                q.pop_front()
-                            else {
-                                unreachable!()
-                            };
-                            *seq = (*seq).max(next_seq);
-                            words.push(super::Stream::BARRIER_WORD);
-                            words.extend_from_slice(&next_words);
-                            keep_bytes.extend(next_keep);
-                            owed.writes.extend(next_owed.writes);
-                            owed.signals.extend(next_owed.signals);
-                            owed.pending_ids.extend(next_owed.pending_ids);
-                            owed.segments.extend(next_owed.segments);
-                            owed.pins.extend_from(next_owed.pins);
-                            owed.staging.extend(next_owed.staging);
-                        }
-                    }
-                    job
+                    coalesce_submit_job(first, &mut q)
                 };
                 match job {
                     SubmitJob::Batch { seq, words, keep_bytes, owed } => {
@@ -947,6 +901,112 @@ fn workers() {
     });
 }
 
+/// Coalesces already-queued `Uploads`, `Batch`, and trailing `Signal` jobs into
+/// one Metal command buffer up to `MAX_MERGED_WORDS` without waiting for future
+/// work or delaying any `Signal` behind a later `Batch`.
+fn coalesce_submit_job(first: SubmitJob, q: &mut VecDeque<SubmitJob>) -> SubmitJob {
+    const MAX_MERGED_WORDS: usize = 80_000;
+    let mut job = match first {
+        SubmitJob::Uploads { seq: up_seq, mut stream, staging }
+            if matches!(
+                q.front(),
+                Some(SubmitJob::Batch { words, .. }) if !words.is_empty()
+            ) || matches!(q.front(), Some(SubmitJob::Uploads { .. })) =>
+        {
+            let up = stream.sealed();
+            let mut combined = Vec::with_capacity(up.len() + 1024);
+            combined.extend_from_slice(up);
+            let mut owed = Owed { staging, ..Default::default() };
+            let mut seq = up_seq;
+            let mut keep_bytes = Vec::new();
+            match q.pop_front() {
+                Some(SubmitJob::Batch { seq: b_seq, words, keep_bytes: kb, owed: b_owed }) => {
+                    seq = seq.max(b_seq);
+                    combined.push(super::Stream::BARRIER_WORD);
+                    combined.extend_from_slice(&words);
+                    keep_bytes = kb;
+                    owed.writes.extend(b_owed.writes);
+                    owed.signals.extend(b_owed.signals);
+                    owed.pending_ids.extend(b_owed.pending_ids);
+                    owed.segments.extend(b_owed.segments);
+                    owed.pins.extend_from(b_owed.pins);
+                    owed.staging.extend(b_owed.staging);
+                }
+                Some(SubmitJob::Uploads { seq: u2_seq, stream: mut s2, staging: st2 }) => {
+                    seq = seq.max(u2_seq);
+                    let u2 = s2.sealed();
+                    if !u2.is_empty() {
+                        combined.push(super::Stream::BARRIER_WORD);
+                        combined.extend_from_slice(u2);
+                    }
+                    owed.staging.extend(st2);
+                }
+                _ => unreachable!(),
+            }
+            SubmitJob::Batch { seq, words: combined, keep_bytes, owed }
+        }
+        other => other,
+    };
+    if let SubmitJob::Batch { ref mut seq, ref mut words, ref mut keep_bytes, ref mut owed } = job
+        && !words.is_empty()
+    {
+        loop {
+            match q.front() {
+                Some(SubmitJob::Batch { words: next, .. })
+                    if next.is_empty() || words.len() + 1 + next.len() <= MAX_MERGED_WORDS =>
+                {
+                    let Some(SubmitJob::Batch {
+                        seq: next_seq,
+                        words: next_words,
+                        keep_bytes: next_keep,
+                        owed: next_owed,
+                    }) = q.pop_front()
+                    else {
+                        unreachable!()
+                    };
+                    *seq = (*seq).max(next_seq);
+                    if !next_words.is_empty() {
+                        words.push(super::Stream::BARRIER_WORD);
+                        words.extend_from_slice(&next_words);
+                    }
+                    keep_bytes.extend(next_keep);
+                    owed.writes.extend(next_owed.writes);
+                    owed.signals.extend(next_owed.signals);
+                    owed.pending_ids.extend(next_owed.pending_ids);
+                    owed.segments.extend(next_owed.segments);
+                    owed.pins.extend_from(next_owed.pins);
+                    owed.staging.extend(next_owed.staging);
+                }
+                Some(SubmitJob::Uploads { stream: next_s, .. })
+                    if words.len() + 1 + next_s.words().len() <= MAX_MERGED_WORDS =>
+                {
+                    let Some(SubmitJob::Uploads { seq: next_seq, mut stream, staging }) = q.pop_front() else {
+                        unreachable!()
+                    };
+                    *seq = (*seq).max(next_seq);
+                    let up = stream.sealed();
+                    if !up.is_empty() {
+                        words.push(super::Stream::BARRIER_WORD);
+                        words.extend_from_slice(up);
+                    }
+                    owed.staging.extend(staging);
+                }
+                _ => break,
+            }
+        }
+        // Absorb immediately-trailing fence signals into this batch's completion
+        // (never before merging a later Batch so signals are never delayed).
+        while matches!(q.front(), Some(SubmitJob::Signal { .. })) {
+            let Some(SubmitJob::Signal { fence, value, pending_id }) = q.pop_front() else {
+                unreachable!()
+            };
+            owed.signals.push((fence, value));
+            owed.pending_ids.push(pending_id);
+        }
+    }
+    job
+}
+
 /// Carries a segment boundary's `need_barrier` across empty segments so a
 /// barrier requested on an empty segment still fires before the next non-empty
 /// segment in the same batch.
@@ -1012,5 +1072,33 @@ mod tests {
 
         owed.pop_front();
         assert!(can_pay_immediately(&owed, 5, 5));
+    }
+
+    #[test]
+    fn coalesce_submit_job_merges_batches_uploads_and_trailing_signals_only() {
+        let mut q = VecDeque::new();
+        let mut up = super::super::Stream::default();
+        up.upload(1, 0, 64, 64, 2, 0, 0, [0; 3], [4, 4, 1]);
+        q.push_back(SubmitJob::Uploads { seq: 2, stream: up, staging: Vec::new() });
+        q.push_back(SubmitJob::Batch { seq: 3, words: vec![10, 20], keep_bytes: Vec::new(), owed: Owed::default() });
+        q.push_back(SubmitJob::Signal { fence: 7, value: 42, pending_id: 99 });
+        // A Batch AFTER a Signal must NOT be absorbed across the Signal boundary.
+        q.push_back(SubmitJob::Batch { seq: 4, words: vec![30, 40], keep_bytes: Vec::new(), owed: Owed::default() });
+
+        let first = SubmitJob::Batch { seq: 1, words: vec![1, 2], keep_bytes: Vec::new(), owed: Owed::default() };
+        let merged = coalesce_submit_job(first, &mut q);
+        match merged {
+            SubmitJob::Batch { seq, words, owed, .. } => {
+                assert_eq!(seq, 3);
+                assert!(words.starts_with(&[1, 2, super::super::Stream::BARRIER_WORD]));
+                assert!(words.ends_with(&[super::super::Stream::BARRIER_WORD, 10, 20]));
+                assert_eq!(owed.signals, vec![(7, 42)]);
+                assert_eq!(owed.pending_ids, vec![99]);
+            }
+            _ => panic!("expected merged Batch"),
+        }
+        // The Batch after the Signal remains queued for the next CB.
+        assert_eq!(q.len(), 1);
+        assert!(matches!(q.front(), Some(SubmitJob::Batch { seq: 4, .. })));
     }
 }

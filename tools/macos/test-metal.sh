@@ -44,8 +44,9 @@ if ! tools/macos/test-wine.sh -p gdk-gpu --lib metal:: -- --test-threads=1 --noc
     exit 1
 fi
 cat "$log"
-if grep -q 'SKIPPED' "$log" || ! grep -q '^test result: ok\. 84 passed; 0 failed; 0 ignored;' "$log"; then
-    echo "The complete set of 84 Metal tests must run without skips." >&2
+passed=$(sed -n 's/^test result: ok\. \([0-9][0-9]*\) passed; 0 failed; 0 ignored;.*/\1/p' "$log" | tail -n 1)
+if grep -q 'SKIPPED' "$log" || [ -z "$passed" ] || [ "$passed" -lt 90 ]; then
+    echo "The complete set of Metal tests (>= 90) must run without skips or failures (got passed=${passed:-none})." >&2
     exit 1
 fi
 # The temporal tests pass on spatial too, and two frames are too few to reach

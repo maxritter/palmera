@@ -19,7 +19,7 @@ use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress
 
 /// The library's version of the entries, structs and stream commands;
 /// raised with any change (tools/macos/metal-bridge.sh has the same).
-pub(crate) const ABI: u64 = 20;
+pub(crate) const ABI: u64 = 21;
 
 /// The library's entries, by their index in `__wine_unix_call_funcs`.
 #[derive(Clone, Copy, Debug)]
@@ -47,6 +47,22 @@ pub(crate) enum Call {
     ArchiveStats = 17,
     PollMouse = 18,
     PollGamepad = 19,
+    ThreadQos = 20,
+}
+
+/// Promotes the calling thread's macOS QoS class and optional Mach real-time
+/// time-constraint policy (`set_thread_qos`).
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+pub(crate) struct ThreadQosArgs {
+    /// 0: USER_INTERACTIVE, 1: USER_INITIATED, 2: DEFAULT, 3: UTILITY.
+    pub(crate) qos: u64,
+    /// Non-zero requests `THREAD_TIME_CONSTRAINT_POLICY`.
+    pub(crate) realtime: u64,
+    pub(crate) period_us: u64,
+    pub(crate) computation_us: u64,
+    pub(crate) constraint_us: u64,
+    pub(crate) ok: u64,
 }
 
 /// Native macOS GameController.framework reading (`poll_gamepad`).

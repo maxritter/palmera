@@ -64,9 +64,13 @@ impl ComputeAccess {
         unbounded_tex_write: true,
     };
 
-    fn from_used(used: &[gdk_shader::UsedResource]) -> Self {
+    fn from_translated(t: &super::Translated) -> Self {
+        Self::from_used_and_host(&t.used, &t.host)
+    }
+
+    fn from_used_and_host(used: &[gdk_shader::UsedResource], host: &gdk_shader::emit::HostShader) -> Self {
         use gdk_shader::{ResourceType, RootType};
-        if used.is_empty() {
+        if used.is_empty() && !host.memory && !host.heap {
             return Self::CONSERVATIVE;
         }
         let mut out = Self {
@@ -77,14 +81,49 @@ impl ComputeAccess {
             unbounded_tex_read: false,
             unbounded_tex_write: false,
         };
+        if host.memory {
+            out.read_mask |= 1;
+            out.unbounded_buf_read = true;
+        }
+        if host.memory_writes {
+            out.read_mask |= 1;
+            out.uav_write_mask |= 1;
+            out.unbounded_buf_read = true;
+            out.unbounded_buf_write = true;
+        }
+        if host.heap {
+            // Dynamic `ResourceDescriptorHeap` indexing can reach any buffer or
+            // texture in the heap, regardless of whether FSPX metadata listed a
+            // single `ResourceHeap` entry with `dwords == 4` or `8`.
+            out.read_mask |= 3;
+            out.unbounded_buf_read = true;
+            out.unbounded_tex_read = true;
+        }
+        if host.heap_writes {
+            out.read_mask |= 3;
+            out.uav_write_mask |= 3;
+            out.unbounded_buf_read = true;
+            out.unbounded_tex_read = true;
+            out.unbounded_buf_write = true;
+            out.unbounded_tex_write = true;
+        }
         for u in used {
-            if u.root == RootType::ResourceHeap {
-                return Self::CONSERVATIVE;
-            }
             if matches!(u.kind, ResourceType::Sampler) || matches!(u.root, RootType::ImmediateSampler | RootType::SamplerHeap) {
                 continue;
             }
+            let is_heap = u.root == RootType::ResourceHeap;
             let is_uav = matches!(u.kind, ResourceType::Uav);
+            if is_heap {
+                out.read_mask |= 3;
+                out.unbounded_buf_read = true;
+                out.unbounded_tex_read = true;
+                if is_uav {
+                    out.uav_write_mask |= 3;
+                    out.unbounded_buf_write = true;
+                    out.unbounded_tex_write = true;
+                }
+                continue;
+            }
             let is_buf = matches!(u.root, RootType::Descriptor) || u.dwords == 4 || matches!(u.kind, ResourceType::Cbv);
             let is_tex = u.dwords == 8;
             let dynamic = u.stride != 0;
@@ -129,6 +168,8 @@ pub(crate) struct MetalPipeline {
     pub(crate) threads: [u64; 3],
     /// The depth-stencil state (0: none, for compute).
     pub(crate) depth: Handle,
+    /// Whether this render pipeline writes to the depth attachment.
+    pub(crate) writes_depth: bool,
     pub(crate) raster: Raster,
     /// Where each stage's bindings are (the stages in `stages`' order).
     pub(crate) layout: Layout,
@@ -456,9 +497,10 @@ impl MetalPipeline {
             };
             let compute_access = cs
                 .translated()
-                .map_or(ComputeAccess::CONSERVATIVE, |t| ComputeAccess::from_used(&t.used));
+                .map_or(ComputeAccess::CONSERVATIVE, ComputeAccess::from_translated);
             let compute_samplers = vec![stage_samplers(Visibility::All)];
-            return match m.compute_pipeline(&c) {
+            let touch_mask = compute_access.read_mask | compute_access.uav_write_mask;
+            return match m.compute_pipeline_with_access(&c, compute_access.uav_write_mask, touch_mask) {
                 Ok(p) => Some(count_made(0, MetalPipeline {
                     compute: true,
                     mesh: false,
@@ -466,6 +508,7 @@ impl MetalPipeline {
                     handle: p.handle,
                     threads: p.threads,
                     depth: 0,
+                    writes_depth: false,
                     raster: Raster::default(),
                     layout,
                     stages,
@@ -556,6 +599,7 @@ impl MetalPipeline {
             handle: pipeline.handle,
             threads: pipeline.threads,
             depth,
+            writes_depth: depth_args.write != 0,
             raster,
             layout,
             stages,
@@ -641,5 +685,77 @@ mod tests {
         assert_eq!(slots, 1);
         assert_eq!(inputs[0].offset, 0);
         assert_eq!(inputs[1].offset, 4);
+    }
+
+    #[test]
+    fn compute_access_resource_heap_never_drops_texture_or_buffer_domain() {
+        use gdk_shader::{ResourceType, RootType, UsedResource};
+        let mut host = gdk_shader::emit::HostShader {
+            stage: gdk_shader::HwStage::Cs,
+            dxil: Vec::new(),
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_srv_bytes: Vec::new(),
+            memory: false,
+            memory_writes: false,
+            view_addresses: false,
+            heap: true,
+            heap_writes: true,
+            view_marks: false,
+            host_reads: Arc::new(Vec::new()),
+        };
+        // Even if metadata lists only a dwords=4 buffer ResourceHeap UAV,
+        // `host.heap_writes` must mark both buffer and texture writes unbounded.
+        let used_buf_uav = [UsedResource {
+            kind: ResourceType::Uav,
+            root: RootType::ResourceHeap,
+            table_offset_dwords: 0,
+            lower_bound: 0,
+            stride: 0,
+            dwords: 4,
+            user_data: 0,
+            slot: 0,
+        }];
+        let ca = ComputeAccess::from_used_and_host(&used_buf_uav, &host);
+        assert_eq!(ca.uav_write_mask, 3);
+        assert_eq!(ca.read_mask, 3);
+        assert!(ca.unbounded_buf_write && ca.unbounded_tex_write);
+        assert!(ca.unbounded_buf_read && ca.unbounded_tex_read);
+
+        // Read-only bindless heap shader (`host.heap = true, host.heap_writes = false`)
+        // with a concrete texture table UAV only marks texture writes, while keeping
+        // both buffer and texture reads unbounded.
+        host.heap_writes = false;
+        let used_ro_heap_plus_tex_uav = [
+            UsedResource {
+                kind: ResourceType::Srv,
+                root: RootType::ResourceHeap,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 4,
+                user_data: 0,
+                slot: 0,
+            },
+            UsedResource {
+                kind: ResourceType::Uav,
+                root: RootType::Table,
+                table_offset_dwords: 0,
+                lower_bound: 0,
+                stride: 0,
+                dwords: 8,
+                user_data: 0,
+                slot: 1,
+            },
+        ];
+        let ca_ro = ComputeAccess::from_used_and_host(&used_ro_heap_plus_tex_uav, &host);
+        assert_eq!(ca_ro.uav_write_mask, 2);
+        assert_eq!(ca_ro.read_mask, 3);
+        assert!(!ca_ro.unbounded_buf_write && !ca_ro.unbounded_tex_write);
+        assert!(ca_ro.unbounded_buf_read && ca_ro.unbounded_tex_read);
     }
 }

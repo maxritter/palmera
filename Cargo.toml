@@ -35,6 +35,8 @@ windows-sys = "0.61.2"
 windows = "0.62.2"
 windows-core = "0.62.2"
 blake3 = "1.8.7"
+# x86-64 length decoding for exact masked-store instruction boundaries (MIT).
+iced-x86 = { version = "1.21.0", default-features = false, features = ["std", "decoder"] }
 memchr = "2.8.3"
 miniz_oxide = "0.9.1"
 zlib-rs = { version = "0.6.8", default-features = false, features = ["std"] }

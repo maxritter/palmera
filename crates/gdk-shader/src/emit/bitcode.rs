@@ -238,6 +238,11 @@ pub(crate) struct Module {
     /// then taken instead. [`Module::extract`] chooses. Mac
     /// (`lower::pages`, macOS port).
     pub tails: Map<V, [Option<(V, V)>; 4]>,
+    /// Host-owned immutable SRV handles (page table, view addresses, view
+    /// strides, view marks) that no shader write can alias: `Effect::Reads`
+    /// calls through these handles are pure for `bitcode::opt` CSE across
+    /// blocks and stores.
+    pub immutable_handles: crate::structure::Set<V>,
 }
 
 impl Module {
@@ -321,6 +326,52 @@ impl Module {
             })
             .collect();
         self.constant(ty, Const::Aggregate(ids))
+    }
+
+    /// Whether `v` may be a constant to the host's compiler: a constant, a
+    /// phi (unfilled yet, [`Op::Phi`]), or arithmetic of those alone; past
+    /// a few hundred values looked at, it may.
+    pub fn maybe_constant(&self, v: V) -> bool {
+        fn walk(m: &Module, v: V, seen: &mut HashMap<V, bool>) -> bool {
+            let V::Inst(i) = v else { return true };
+            if let Some(&r) = seen.get(&v) {
+                return r;
+            }
+            if seen.len() > 256 {
+                return true;
+            }
+            seen.insert(v, true);
+            let mut all = |vs: &[V]| vs.iter().all(|&x| walk(m, x, seen));
+            let r = match &m.insts[i as usize].op {
+                Op::Bin(_, a, b) | Op::Cmp(_, a, b) => all(&[*a, *b]),
+                Op::Cast(_, a) | Op::Extract(a, _) => all(&[*a]),
+                Op::Select(c, t, f) => all(&[*c, *t, *f]),
+                // The float math the host's compiler can fold (`dx.op.unary.f32`, ...).
+                Op::Call(f, args) => {
+                    let name = &m.funcs[*f as usize].name;
+                    ["unary.", "binary.", "tertiary."].iter().any(|k| name.starts_with(&format!("dx.op.{k}"))) && all(args)
+                }
+                Op::Phi(_) => true,
+                _ => false,
+            };
+            seen.insert(v, r);
+            r
+        }
+        walk(self, v, &mut HashMap::new())
+    }
+
+    /// Whether `v` is a float add, subtract or multiply of type `ty`, or
+    /// `dx.op.tertiary` FMad (46), with no operand [`Self::maybe_constant`]
+    /// (the host's compiler folds `x * 1.0` and `x + -0.0` to `x`).
+    pub fn arith_of_unknowns(&self, v: V, ty: Ty) -> bool {
+        let V::Inst(i) = v else { return false };
+        let inst = &self.insts[i as usize];
+        let args = match &inst.op {
+            Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b) => vec![*a, *b],
+            Op::Call(f, args) if self.funcs[*f as usize].name.starts_with("dx.op.tertiary.") && self.int_value(args[0]) == Some(46) => args[1..].to_vec(),
+            _ => return false,
+        };
+        inst.ty == ty && !args.iter().any(|&a| self.maybe_constant(a))
     }
 
     /// The value of an integer constant; `None` for anything else.
@@ -640,6 +691,19 @@ impl Module {
             }
         }
         blocks
+    }
+
+    /// Count calls reached only through one arm of a runtime branch.
+    #[cfg(test)]
+    pub fn guarded_call_count(&self, name: &str) -> usize {
+        self.written_call_blocks(name).into_iter().filter(|&block| {
+            let mut incoming = self.blocks.iter().filter_map(|b| match b.term {
+                Some(Term::CondBr(_, a, b)) if a == block || b == block => Some(a != b),
+                Some(Term::Br(to)) if to == block => Some(false),
+                _ => None,
+            });
+            incoming.next() == Some(true) && incoming.next().is_none()
+        }).count()
     }
 
     /// [`Module::written_call_blocks`] of the calls whose first operand

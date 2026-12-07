@@ -649,6 +649,14 @@ fn land(back: &Back) {
 }
 
 #[cfg(windows)]
+thread_local! {
+    /// Reusable tiled scratch buffer for `land_raw` so per-frame GPU->CPU texture
+    /// readbacks (e.g. 16 water textures/frame = ~4.65 MiB/frame) do not allocate
+    /// and zero a fresh heap `Vec` on every landing.
+    static TILED_SCRATCH: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(windows)]
 fn land_raw(
     ticket: &Ticket,
     layout: &gdk_formats::texture::Layout,
@@ -661,27 +669,38 @@ fn land_raw(
         count(STALE, 1);
         return;
     }
-    let mut tiled = vec![0u8; ticket.end - ticket.at];
+    let len = ticket.end - ticket.at;
+    let mut tiled = TILED_SCRATCH.with(|buf| buf.take());
+    tiled.resize(len, 0);
     // The bytes no subresource covers keep the title's; a page not
     // committed fails the read, and nothing lands.
-    if !crate::host::read_into(ticket.at as *const u8, &mut tiled) {
+    if !crate::host::read_into(ticket.at as *const u8, &mut tiled[..len]) {
         count(UNCOMMITTED, 1);
+        if tiled.capacity() <= (4 << 20) {
+            TILED_SCRATCH.with(|buf| *buf.borrow_mut() = tiled);
+        }
         return;
     }
     // SAFETY: the read-back buffer's persistent mapping, `bytes` long,
     // which the list that has run copied into; the buffer lives with its owner.
     let mapped = unsafe { std::slice::from_raw_parts(data as *const u8, bytes) };
-    if let Err((e, mip, slice)) = tile_all(layout, mips, subs, mapped, &mut tiled) {
+    if let Err((e, mip, slice)) = tile_all(layout, mips, subs, mapped, &mut tiled[..len]) {
         count(UNTILED, 1);
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| tracing::warn!(?e, mip, slice, desc = ?layout.desc, "a texture copied back could not be tiled (logged once)"));
+        if tiled.capacity() <= (4 << 20) {
+            TILED_SCRATCH.with(|buf| *buf.borrow_mut() = tiled);
+        }
         return;
     }
-    if TICKETS.while_valid(ticket, || write_title(ticket.at, &tiled)) {
+    if TICKETS.while_valid(ticket, || write_title(ticket.at, &tiled[..len])) {
         count(LANDED, 1);
-        count(BYTES, tiled.len() as u64);
+        count(BYTES, len as u64);
     } else {
         count(STALE, 1);
+    }
+    if tiled.capacity() <= (4 << 20) {
+        TILED_SCRATCH.with(|buf| *buf.borrow_mut() = tiled);
     }
 }
 

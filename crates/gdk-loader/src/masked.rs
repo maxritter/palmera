@@ -3,11 +3,62 @@
 //!
 //! Rosetta cannot resume a masked store after a partial page fault.
 //! The scanner identifies stores that need compatibility handling. It
-//! reads bytes, not decoded instructions, so a match inside another
-//! instruction's bytes is possible, though rare.
+//! matches bytes, then keeps a match only where decoding forward from the
+//! nearest function boundary in `.pdata` lands on it, so bytes inside
+//! another instruction (an immediate such as `mov eax, 0x397dc3c4`) are
+//! never patched.
 
 use gdk_pe::ImageInfo;
-use gdk_pe::layout::section_flags;
+use gdk_pe::layout::{exception_table, section_flags};
+
+/// Function starts and ends from `.pdata`, sorted: points where an
+/// instruction starts (or padding before one).
+fn function_bounds(info: &ImageInfo, bytes: &[u8]) -> Vec<u32> {
+    let Some((rva, size)) = exception_table(bytes) else {
+        return Vec::new();
+    };
+    let Some(table) = info
+        .rva_to_file_offset(rva)
+        .and_then(|at| bytes.get(at as usize..)?.get(..size as usize))
+    else {
+        return Vec::new();
+    };
+    let word = |e: &[u8; 12], i: usize| u32::from_le_bytes([e[i], e[i + 1], e[i + 2], e[i + 3]]);
+    let mut bounds: Vec<u32> = table
+        .as_chunks::<12>()
+        .0
+        .iter()
+        .filter_map(|e| {
+            let begin = word(e, 0);
+            let end = word(e, 4);
+            (begin != 0 && end >= begin).then_some([begin, end])
+        })
+        .flatten()
+        .collect();
+    bounds.sort_unstable();
+    bounds.dedup();
+    bounds
+}
+
+/// Whether an instruction starts at `rva`, decoding `code` (at `code_rva`)
+/// from the last bound in it before `rva`. With no bound in the section,
+/// the match is kept.
+fn starts_instruction(code: &[u8], code_rva: u32, bounds: &[u32], rva: u32) -> bool {
+    use iced_x86::{Decoder, DecoderOptions, Instruction};
+    let before = &bounds[..bounds.partition_point(|&b| b <= rva)];
+    let Some(&from) = before.last().filter(|&&b| b >= code_rva) else {
+        return true;
+    };
+    let Some(slice) = code.get((from - code_rva) as usize..) else {
+        return true;
+    };
+    let mut decoder = Decoder::with_ip(64, slice, u64::from(from), DecoderOptions::NONE);
+    let mut ins = Instruction::default();
+    while decoder.can_decode() && decoder.ip() < u64::from(rva) {
+        decoder.decode_out(&mut ins);
+    }
+    decoder.ip() == u64::from(rva)
+}
 
 /// One masked store found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -58,6 +109,7 @@ fn decode(code: &[u8], at: usize) -> Option<(MaskedKind, bool)> {
 /// Every masked store in the executable sections of `bytes` (the image
 /// file `info` was parsed from), by RVA.
 pub fn masked_stores(info: &ImageInfo, bytes: &[u8]) -> Vec<MaskedStore> {
+    let bounds = function_bounds(info, bytes);
     let mut found = Vec::new();
     for s in info
         .sections
@@ -68,7 +120,9 @@ pub fn masked_stores(info: &ImageInfo, bytes: &[u8]) -> Vec<MaskedStore> {
         let end = start.saturating_add(s.file_size as usize).min(bytes.len());
         let code = &bytes[start..end];
         for at in 0..code.len() {
-            if let Some((kind, wide)) = decode(code, at) {
+            if let Some((kind, wide)) = decode(code, at)
+                && starts_instruction(code, s.rva, &bounds, s.rva + at as u32)
+            {
                 found.push(MaskedStore {
                     rva: s.rva + at as u32,
                     kind,
@@ -144,6 +198,98 @@ mod tests {
         assert_eq!(decode(&[0xc4, 0xe2, 0x44, 0x8e, 0x30], 0), None);
         // Too short.
         assert_eq!(decode(&[0xc4, 0xe2, 0x45, 0x8e], 0), None);
+    }
+
+    #[test]
+    fn a_match_inside_an_immediate_is_not_an_instruction() {
+        // test bl, bl; mov eax, 0x397dc3c4; mov ecx, 0x11223344: bytes 3..
+        // look like `vextracti128 [rcx + disp32], ymm7, imm`, but start mid-instruction.
+        let code = [
+            0x84, 0xdb, 0xb8, 0xc4, 0xc3, 0x7d, 0x39, 0xb9, 0x44, 0x33, 0x22, 0x11,
+        ];
+        assert!(decode(&code, 3).is_some());
+        assert!(!starts_instruction(&code, 0x1000, &[0x1000], 0x1003));
+        assert!(starts_instruction(&code, 0x1000, &[0x1000], 0x1002));
+        // No bound before it: kept, as before.
+        assert!(starts_instruction(&code, 0x1000, &[], 0x1003));
+    }
+
+    #[test]
+    fn pdata_filters_false_positive_and_keeps_real_masked_store() {
+        // Build a synthetic PE32+ image with .text (RVA 0x1000) and .pdata (RVA 0x2000).
+        // .text contains:
+        //   0x1000: test bl, bl; mov eax, 0x397dc3c4; mov ecx, 0x11223344; ret (false positive at 0x1003)
+        //   0x1010: vpmaskmovd [rax], ymm6, ymm4; ret (real masked store at 0x1010)
+        let mut text = vec![0x90u8; 0x200];
+        let fake_fn = [
+            0x84, 0xdb, 0xb8, 0xc4, 0xc3, 0x7d, 0x39, 0xb9, 0x44, 0x33, 0x22, 0x11, 0xc3,
+        ];
+        text[0..fake_fn.len()].copy_from_slice(&fake_fn);
+        let real_fn = [0xc4, 0xe2, 0x45, 0x8e, 0x30, 0xc3];
+        text[0x10..0x10 + real_fn.len()].copy_from_slice(&real_fn);
+
+        // Two RUNTIME_FUNCTION entries (12 bytes each): [0x1000..0x100d] and [0x1010..0x1016].
+        let mut pdata = vec![0u8; 0x200];
+        let mut put_rf = |slot: usize, begin: u32, end: u32| {
+            let off = slot * 12;
+            pdata[off..off + 4].copy_from_slice(&begin.to_le_bytes());
+            pdata[off + 4..off + 8].copy_from_slice(&end.to_le_bytes());
+        };
+        put_rf(0, 0x1000, 0x100d);
+        put_rf(1, 0x1010, 0x1016);
+
+        let mut pe = vec![0u8; 0x200];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3c..0x40].copy_from_slice(&0x40u32.to_le_bytes());
+        pe[0x40..0x44].copy_from_slice(b"PE\0\0");
+        pe[0x44..0x46].copy_from_slice(&gdk_pe::MACHINE_AMD64.to_le_bytes());
+        pe[0x46..0x48].copy_from_slice(&2u16.to_le_bytes()); // 2 sections
+        pe[0x54..0x56].copy_from_slice(&240u16.to_le_bytes());
+        pe[0x56..0x58].copy_from_slice(&0x0022u16.to_le_bytes());
+        let opt = 0x58;
+        pe[opt..opt + 2].copy_from_slice(&0x20Bu16.to_le_bytes());
+        pe[opt + 24..opt + 32].copy_from_slice(&0x1_4000_0000u64.to_le_bytes());
+        pe[opt + 32..opt + 36].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[opt + 36..opt + 40].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[opt + 56..opt + 60].copy_from_slice(&0x3000u32.to_le_bytes());
+        pe[opt + 60..opt + 64].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[opt + 108..opt + 112].copy_from_slice(&16u32.to_le_bytes());
+        // DataDirectory[3] = EXCEPTION (.pdata at RVA 0x2000, size 24)
+        let exc = opt + 112 + 3 * 8;
+        pe[exc..exc + 4].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[exc + 4..exc + 8].copy_from_slice(&24u32.to_le_bytes());
+
+        // Section 0: .text
+        let s0 = opt + 240;
+        pe[s0..s0 + 5].copy_from_slice(b".text");
+        pe[s0 + 8..s0 + 12].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[s0 + 12..s0 + 16].copy_from_slice(&0x1000u32.to_le_bytes());
+        pe[s0 + 16..s0 + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[s0 + 20..s0 + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[s0 + 36..s0 + 40].copy_from_slice(&(section_flags::MEM_EXECUTE | 0x4000_0020).to_le_bytes());
+
+        // Section 1: .pdata
+        let s1 = s0 + 40;
+        pe[s1..s1 + 6].copy_from_slice(b".pdata");
+        pe[s1 + 8..s1 + 12].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[s1 + 12..s1 + 16].copy_from_slice(&0x2000u32.to_le_bytes());
+        pe[s1 + 16..s1 + 20].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[s1 + 20..s1 + 24].copy_from_slice(&0x400u32.to_le_bytes());
+        pe[s1 + 36..s1 + 40].copy_from_slice(&0x4000_0040u32.to_le_bytes());
+
+        pe.extend_from_slice(&text);
+        pe.extend_from_slice(&pdata);
+
+        let info = ImageInfo::parse(&pe).unwrap();
+        let found = masked_stores(&info, &pe);
+        assert_eq!(
+            found,
+            vec![MaskedStore {
+                rva: 0x1010,
+                kind: MaskedKind::Vpmaskmovd,
+                wide: true,
+            }]
+        );
     }
 
     #[test]

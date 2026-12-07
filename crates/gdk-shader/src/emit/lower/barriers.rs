@@ -127,6 +127,116 @@ pub(crate) fn split_wave_barriers_in(
     }
 }
 
+/// Exact intra-wave LDS hazard points `(block, inst_index)` for a compute
+/// program where every reachable block executes in wave lockstep (paired
+/// wave64 or single-wave64 `one_wave_exact`).
+///
+/// Places a fence/barrier before `(b, i)` only when a real hazard can exist
+/// since entry or the last barrier/fence:
+/// * RAW: an LDS read or atomic after an LDS write or atomic;
+/// * WAR: an LDS write or atomic after an LDS read or atomic;
+/// * WAW under different EXEC masks (e.g. a conditional init followed by a
+///   full-wave store).
+///
+/// Consecutive same-EXEC `ds_write`s (e.g. unrolled tile loads into LDS) and
+/// writes followed only by `s_barrier` or exit require zero extra fences.
+pub(crate) fn lds_hazard_barriers(
+    p: &Program,
+    st: &Structured,
+    reachable: &[bool],
+) -> Set<(usize, usize)> {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum WriteExec {
+        One(Bool),
+        Many,
+    }
+    #[derive(Clone, Copy, Default, PartialEq, Eq)]
+    struct Since {
+        read: bool,
+        written: Option<WriteExec>,
+    }
+    impl Since {
+        fn merge_write(a: Option<WriteExec>, b: Option<WriteExec>) -> Option<WriteExec> {
+            match (a, b) {
+                (None, x) | (x, None) => x,
+                (Some(WriteExec::One(x)), Some(WriteExec::One(y))) if x == y => {
+                    Some(WriteExec::One(x))
+                }
+                _ => Some(WriteExec::Many),
+            }
+        }
+        fn or(self, o: Since) -> Since {
+            Since {
+                read: self.read || o.read,
+                written: Self::merge_write(self.written, o.written),
+            }
+        }
+    }
+    let access = |inst: &Inst| {
+        let name = inst.name();
+        if !matches!(inst.fields, Fields::Ds { .. })
+            || name.starts_with("ds_swizzle")
+            || name.contains("permute")
+        {
+            return None;
+        }
+        Some((!name.starts_with("ds_write"), !name.starts_with("ds_read")))
+    };
+    let n = p.blocks.len();
+    let order = crate::ir::reverse_postorder(&p.blocks);
+    let mut out = vec![Since::default(); n];
+    loop {
+        let mut at = Set::default();
+        let mut changed = false;
+        for &b in &order {
+            if !reachable.get(b).copied().unwrap_or(false) {
+                continue;
+            }
+            let mut since = p.blocks[b]
+                .preds
+                .iter()
+                .filter(|&&q| reachable.get(q).copied().unwrap_or(false))
+                .fold(Since::default(), |a, &q| a.or(out[q]));
+            for (i, inst) in p.blocks[b].insts.iter().enumerate() {
+                if inst.name() == "s_barrier" {
+                    since = Since::default();
+                    continue;
+                }
+                let Some((reads, writes)) = access(inst) else {
+                    continue;
+                };
+                let exec = inst
+                    .read(Reg::S(EXEC))
+                    .and_then(|v| st.masks.get(&v).copied());
+                let raw = reads && since.written.is_some();
+                let war = writes && since.read;
+                let waw_diff_exec = writes
+                    && match (since.written, exec) {
+                        (None, _) => false,
+                        (Some(WriteExec::One(prev)), Some(cur)) if prev == cur => false,
+                        _ => true,
+                    };
+                if raw || war || waw_diff_exec {
+                    at.insert((b, i));
+                    since = Since::default();
+                }
+                if reads {
+                    since.read = true;
+                }
+                if writes {
+                    let w = Some(exec.map_or(WriteExec::Many, WriteExec::One));
+                    since.written = Since::merge_write(since.written, w);
+                }
+            }
+            let next = out[b].or(since);
+            changed |= std::mem::replace(&mut out[b], next) != next;
+        }
+        if !changed {
+            return at;
+        }
+    }
+}
+
 /// Per block, whether every lane of the group runs it together, the same
 /// number of times, however the host splits the group into waves, so that a
 /// group barrier can go there: outside the region of every branch whose

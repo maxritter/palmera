@@ -514,11 +514,18 @@ impl Scheduler {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Wakes up to `reads` idle workers, one per read that can start.
-    fn wake(&self, lanes: &Lanes, reads: usize) {
-        for _ in 0..reads.min(lanes.idle) {
+    /// Wakes `count` idle workers (call after releasing `lanes` so woken
+    /// workers do not immediately block on the held mutex).
+    fn wake_count(&self, count: usize) {
+        for _ in 0..count {
             self.work.notify_one();
         }
+    }
+
+    /// Wakes up to `reads` idle workers while `lanes` is still held (used
+    /// when the caller immediately waits on `finished`).
+    fn wake(&self, lanes: &Lanes, reads: usize) {
+        self.wake_count(reads.min(lanes.idle));
     }
 
     /// Waits for a read to finish (or a queue to close).
@@ -546,12 +553,13 @@ fn work(scheduler: &'static Scheduler) {
             lanes.idle -= 1;
             continue;
         };
-        // More reads wait: wake one idle worker more, which does the same in
-        // turn rather than waking every worker on every submit and finish.
-        if lanes.idle > 0 && lanes.lanes.values().any(|l| !l.reads.is_empty()) {
+        // More reads wait: wake one idle worker more after releasing `lanes`,
+        // which does the same in turn without bouncing off our held lock.
+        let wake_more = lanes.idle > 0 && lanes.lanes.values().any(|l| !l.reads.is_empty());
+        drop(lanes);
+        if wake_more {
             scheduler.work.notify_one();
         }
-        drop(lanes);
         let started = std::time::Instant::now();
         let result = execute(&job.request);
         lanes = scheduler.lock();
@@ -993,8 +1001,10 @@ fn queue(this: QueueRef, command: Command) {
     if lane.auto_submit && lane.unsubmitted.len() >= (lane.capacity / 2).max(1) {
         let capacity = lane.capacity;
         let reads = lanes.submit_as(id, false);
-        scheduler.wake(&lanes, reads);
+        let to_wake = reads.min(lanes.idle);
         let held = lanes.lanes.get(&id).map_or(0, |l| l.held.len());
+        drop(lanes);
+        scheduler.wake_count(to_wake);
         let n = AUTO_SUBMITS.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             tracing::info!(
@@ -1018,11 +1028,14 @@ extern "system" fn submit(this: QueueRef) {
     tracing::debug!(commands = pending, "dstorage: submit");
     let before = lanes.overtaken[0];
     let reads = lanes.submit(id);
-    scheduler.wake(&lanes, reads);
+    let to_wake = reads.min(lanes.idle);
     let [submits, reads, statuses] = lanes.overtaken;
+    let ordered = lanes.ordered;
+    drop(lanes);
+    scheduler.wake_count(to_wake);
     if submits != before && submits.is_power_of_two() {
-        let order = if lanes.ordered { "1" } else { "off" };
-        let place = if lanes.ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
+        let order = if ordered { "1" } else { "off" };
+        let place = if ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
         tracing::info!(
             "dstorage: {submits} Submits released held commands after later reads: reads reordered {reads}, \
              statuses matched {statuses} (MACBOX_DSTORAGE_ORDER={order}: {place})"
@@ -1207,9 +1220,16 @@ impl Scratch {
     /// `len` bytes, of whatever an earlier request left in them: the
     /// smallest kept buffer that is large enough, or a new one.
     fn new(len: usize) -> Scratch {
+        if len == 0 {
+            return Scratch {
+                buffer: Vec::new(),
+                len: 0,
+            };
+        }
+        let max_fit = len.saturating_mul(4).max(256 << 10);
         let mut pool = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
         let fit = (0..pool.len())
-            .filter(|&i| pool[i].len() >= len)
+            .filter(|&i| pool[i].len() >= len && pool[i].len() <= max_fit)
             .min_by_key(|&i| pool[i].len());
         let buffer = match fit {
             Some(i) => pool.swap_remove(i),
@@ -1236,22 +1256,29 @@ impl std::ops::DerefMut for Scratch {
 }
 
 impl Drop for Scratch {
-    /// Returns the buffer to the pool, dropping the smallest kept buffers
-    /// while the pool holds more than [`SCRATCH_KEPT`] bytes.
+    /// Returns the buffer to the pool, evicting the smallest kept buffers
+    /// while the pool holds more than [`SCRATCH_KEPT`] bytes. Evicted buffers
+    /// are deallocated outside the pool lock so other workers are never stalled.
     fn drop(&mut self) {
         let buffer = std::mem::take(&mut self.buffer);
-        if buffer.len() > SCRATCH_KEPT {
+        if buffer.is_empty() || buffer.len() > SCRATCH_KEPT {
             return;
         }
-        let mut pool = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
-        pool.push(buffer);
-        let mut kept: usize = pool.iter().map(Vec::len).sum();
-        while kept > SCRATCH_KEPT {
-            let Some(smallest) = (0..pool.len()).min_by_key(|&i| pool[i].len()) else {
-                break;
-            };
-            kept -= pool.swap_remove(smallest).len();
+        let mut evicted = Vec::new();
+        {
+            let mut pool = SCRATCH.lock().unwrap_or_else(|e| e.into_inner());
+            pool.push(buffer);
+            let mut kept: usize = pool.iter().map(Vec::len).sum();
+            while kept > SCRATCH_KEPT {
+                let Some(smallest) = (0..pool.len()).min_by_key(|&i| pool[i].len()) else {
+                    break;
+                };
+                let removed = pool.swap_remove(smallest);
+                kept -= removed.len();
+                evicted.push(removed);
+            }
         }
+        drop(evicted);
     }
 }
 
@@ -1308,23 +1335,44 @@ fn into_destination(
     }
     let offset = (request.page_offset & 0xffff) as usize;
     let count = (offset + len).div_ceil(PAGE);
-    // The title's page list, copied: the title may still be filling it
-    // (below), so each attempt is judged by the list it wrote through, not
-    // by a later read of it.
-    let list = || {
+    // Snapshot the title's page list on the stack for typical requests
+    // (up to 64 × 64 KiB = 4 MiB) to avoid per-request heap allocations;
+    // fall back to a heap `Vec` for larger destinations.
+    const INLINE_PAGES: usize = 64;
+    let mut stack = [0usize; INLINE_PAGES];
+    let mut heap = Vec::new();
+    fn snapshot_pages<'a>(
+        destination: *const usize,
+        count: usize,
+        stack: &'a mut [usize; INLINE_PAGES],
+        heap: &'a mut Vec<usize>,
+    ) -> &'a [usize] {
         // SAFETY: the title passes a page number per 64 KiB of destination,
         // which holds at least `len` bytes from `offset`.
-        unsafe { std::slice::from_raw_parts(request.destination.cast::<usize>(), count) }.to_vec()
-    };
+        let src = unsafe { std::slice::from_raw_parts(destination, count) };
+        if count <= INLINE_PAGES {
+            stack[..count].copy_from_slice(src);
+            &stack[..count]
+        } else {
+            heap.clear();
+            heap.extend_from_slice(src);
+            heap.as_slice()
+        }
+    }
+    let dst_pages = request.destination.cast::<usize>();
     // Consecutive pages of one allocation (the usual case): written in
     // place through one view.
-    if let Some(mut window) = super::xmem::page_window(&list(), offset, len) {
+    if let Some(mut window) = super::xmem::page_window(
+        snapshot_pages(dst_pages, count, &mut stack, &mut heap),
+        offset,
+        len,
+    ) {
         return fill(window.bytes()).map(drop);
     }
     let mut data = Scratch::new(len);
     let n = fill(&mut data)?;
-    let mut pages = list();
-    if super::xmem::write_physical(&pages, offset, &data[..n]) {
+    let mut pages = snapshot_pages(dst_pages, count, &mut stack, &mut heap);
+    if super::xmem::write_physical(pages, offset, &data[..n]) {
         return Ok(());
     }
     // Page number 0 is no page (numbers start at 0x10_0000): a list naming
@@ -1337,8 +1385,8 @@ fn into_destination(
     while pages.contains(&0) && rereads < LATE_LIST_TRIES {
         rereads += 1;
         std::thread::sleep(std::time::Duration::from_millis(1));
-        pages = list();
-        if !pages.contains(&0) && super::xmem::write_physical(&pages, offset, &data[..n]) {
+        pages = snapshot_pages(dst_pages, count, &mut stack, &mut heap);
+        if !pages.contains(&0) && super::xmem::write_physical(pages, offset, &data[..n]) {
             let late = LATE_LISTS.fetch_add(1, Ordering::Relaxed) + 1;
             if late.is_power_of_two() {
                 tracing::info!(
@@ -1358,7 +1406,7 @@ fn into_destination(
         pages = pages.len(),
         still_empty = pages.contains(&0),
         rereads,
-        unknown = super::xmem::unknown_pages(&pages),
+        unknown = super::xmem::unknown_pages(pages),
         list = format_args!("{:x?}", &pages[..pages.len().min(8)]),
         options = format_args!("{:#x}", request.options),
         file = source_name(request),
@@ -2253,5 +2301,26 @@ mod tests {
         }
         assert_eq!(xmem::XMemFreePhysicalPages(3, a.as_ptr()), 1);
         assert_eq!(xmem::XMemFreePhysicalPages(1, b.as_ptr()), 1);
+    }
+
+    #[test]
+    fn scratch_zero_length_skips_pool_and_tiny_reads_do_not_steal_large_buffers() {
+        let zero = Scratch::new(0);
+        assert!(zero.is_empty());
+        assert_eq!(zero.buffer.capacity(), 0);
+        drop(zero);
+
+        const BIG: usize = 5 << 20;
+        let big_ptr = {
+            let mut big = Scratch::new(BIG);
+            big[0] = 0x5a;
+            big.as_ptr() as usize
+        };
+        let tiny = Scratch::new(4096);
+        assert_ne!(tiny.as_ptr() as usize, big_ptr);
+        let big_again = Scratch::new(BIG);
+        assert_eq!(big_again.as_ptr() as usize, big_ptr);
+        drop(tiny);
+        drop(big_again);
     }
 }

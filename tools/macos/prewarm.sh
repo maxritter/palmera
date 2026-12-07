@@ -1,32 +1,163 @@
 #!/bin/sh
-# Pre-translate and pre-compile all created pipelines for a title into the
-# on-disk DXIL and Metal binary archive caches before playing.
+# Pre-translate and pre-compile pipelines for a title into the on-disk DXIL
+# shader cache and Metal binary archive cache before playing.
 #
 # Usage:
-#   tools/macos/prewarm.sh /path/to/your/title/executable.exe [extra run.sh args...]
+#   tools/macos/prewarm.sh [options] /path/to/your/title/executable.exe [extra run.sh args...]
 #
-# Optional environment overrides:
-#   MACBOX_PREWARM_TIMEOUT=600   max seconds to wait (default: 600)
-#   MACBOX_KEYS='30:Enter:0.6'   auto-advance past a title screen during prewarm
-#   MACBOX_CACHE_DIR=...         custom DXIL shader cache path
-#   MACBOX_METAL_CACHE=...       custom Metal binary archive cache path
+# Options:
+#   --mode auto|early|active|fast|all
+#       auto (default): uses `early` when `early-pipelines.txt` already exists
+#                       (compiles only recorded gameplay pipelines, fastest!),
+#                       or `active` on a cold cache (compiles compute, mesh, and
+#                       screen-pass pipelines without flooding 50,000+ unused
+#                       graphics variants).
+#       early:          precompile only `early-pipelines.txt` recorded pipelines.
+#       active / fast:  precompile `early-pipelines.txt` plus all compute, mesh,
+#                       and screen-pass pipelines.
+#       all:            precompile every created pipeline (prioritizing `early`
+#                       and active pipelines in Tier 1 ahead of Tier 2 background).
+#   --offline-shaders   first run `gdk-run translate --cache` on the title's
+#                       folder to pre-translate standalone DXBC/DXIL containers.
+#   --timeout <secs>    max seconds to wait (default: MACBOX_PREWARM_TIMEOUT or 600).
+#   --flush-wait <secs> quiet wait after compilation finishes so Metal binary
+#                       archive shards flush cleanly to disk (default: 20).
+#
+# Environment overrides:
+#   MACBOX_PREWARM=early|active|all  overrides `--mode`
+#   MACBOX_PREWARM_ALL=1             legacy alias for `--mode all`
+#   MACBOX_PREWARM_TIMEOUT=600       max seconds to wait
+#   MACBOX_KEYS='30:Enter:0.6'       auto-advance past a title screen during prewarm
+#   MACBOX_CACHE_DIR=...             custom DXIL / early-pipelines cache path
+#   MACBOX_METAL_CACHE=...           custom Metal binary archive cache path
 set -eu
 cd "$(dirname "$0")/../.."
-[ $# -ge 1 ] || {
-    echo "Usage: $0 /path/to/your/title/executable.exe [extra run.sh args...]" >&2
+
+usage() {
+    echo "Usage: $0 [--mode auto|early|active|fast|all] [--offline-shaders] [--timeout SECS] [--flush-wait SECS] /path/to/title.exe [extra run.sh args...]" >&2
     exit 1
 }
+
+MODE="${MACBOX_PREWARM:-}"
+OFFLINE_SHADERS=0
+TIMEOUT="${MACBOX_PREWARM_TIMEOUT:-600}"
+FLUSH_WAIT="${MACBOX_PREWARM_FLUSH_WAIT:-20}"
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --mode)
+            [ $# -ge 2 ] || usage
+            MODE="$2"
+            shift 2
+            ;;
+        --mode=*)
+            MODE="${1#*=}"
+            shift
+            ;;
+        --offline-shaders)
+            OFFLINE_SHADERS=1
+            shift
+            ;;
+        --timeout)
+            [ $# -ge 2 ] || usage
+            TIMEOUT="$2"
+            shift 2
+            ;;
+        --timeout=*)
+            TIMEOUT="${1#*=}"
+            shift
+            ;;
+        --flush-wait)
+            [ $# -ge 2 ] || usage
+            FLUSH_WAIT="$2"
+            shift 2
+            ;;
+        --flush-wait=*)
+            FLUSH_WAIT="${1#*=}"
+            shift
+            ;;
+        -h|--help)
+            usage
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            echo "macbox prewarm: unknown option: $1" >&2
+            usage
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+[ $# -ge 1 ] || usage
 EXE="$1"
 shift
-TIMEOUT="${MACBOX_PREWARM_TIMEOUT:-600}"
-LOG="$(mktemp -t macbox-prewarm.XXXXXX.log)"
-trap 'rm -f "$LOG"' EXIT
 
-echo "macbox prewarm: launching with MACBOX_PREWARM_ALL=1 (timeout=${TIMEOUT}s)..."
-echo "macbox prewarm: waiting for title to create and compile all pipelines..."
+# Resolve effective mode: respect explicit --mode / MACBOX_PREWARM, legacy
+# MACBOX_PREWARM_ALL=1, or auto-detect based on whether early-pipelines.txt exists.
+if [ -z "$MODE" ]; then
+    if [ "${MACBOX_PREWARM_ALL:-0}" = "1" ]; then
+        MODE="all"
+    else
+        MODE="auto"
+    fi
+fi
+
+EARLY_FILE=""
+if [ -n "${MACBOX_CACHE_DIR:-}" ]; then
+    EARLY_FILE="$MACBOX_CACHE_DIR/shaders/early-pipelines.txt"
+else
+    WINEPREFIX_EFF="${WINEPREFIX:-$HOME/Library/Caches/macbox-gdk/wineprefix}"
+    CANDIDATE="$WINEPREFIX_EFF/drive_c/users/$USER/AppData/Local/MacBox/cache/shaders/early-pipelines.txt"
+    [ -s "$CANDIDATE" ] && EARLY_FILE="$CANDIDATE"
+fi
+
+if [ "$MODE" = "auto" ]; then
+    if [ -n "$EARLY_FILE" ] && [ -s "$EARLY_FILE" ]; then
+        EARLY_COUNT=$(wc -l < "$EARLY_FILE" | tr -d ' ')
+        MODE="early"
+        echo "macbox prewarm: found $EARLY_COUNT recorded gameplay pipelines in early-pipelines.txt -> using mode=early"
+    else
+        MODE="active"
+        echo "macbox prewarm: no early-pipelines.txt yet (cold cache) -> using mode=active (compute/mesh/screen)"
+    fi
+fi
+
+case "$MODE" in
+    early|active|fast|all) ;;
+    *)
+        echo "macbox prewarm: invalid mode '$MODE' (expected auto, early, active, fast, or all)" >&2
+        exit 1
+        ;;
+esac
+
+if [ "$OFFLINE_SHADERS" = "1" ]; then
+    TITLE_DIR="$(dirname "$EXE")"
+    echo "macbox prewarm: pre-translating standalone DXBC/DXIL shaders in $TITLE_DIR..."
+    MACBOX_GPU="${MACBOX_GPU:-metal}" tools/macos/run.sh translate --cache "$TITLE_DIR"
+fi
+
+LOG="$(mktemp -t macbox-prewarm.XXXXXX.log)"
+PID=""
+cleanup() {
+    if [ -n "$PID" ] && kill -0 "$PID" 2>/dev/null; then
+        kill -TERM "$PID" 2>/dev/null || true
+        wait "$PID" 2>/dev/null || true
+    fi
+    rm -f "$LOG"
+}
+trap cleanup EXIT INT TERM
+
+echo "macbox prewarm: launching with MACBOX_PREWARM=$MODE (timeout=${TIMEOUT}s, flush_wait=${FLUSH_WAIT}s)..."
 
 MACBOX_GPU="${MACBOX_GPU:-metal}" \
-MACBOX_PREWARM_ALL=1 \
+MACBOX_PREWARM="$MODE" \
+MACBOX_PREWARM_BOOST=1 \
+MACBOX_PREWARM_PROGRESS=1 \
 MACBOX_LOG=info \
 MACBOX_METAL_RETINA=0 \
 MACBOX_WINDOW_MAX="${MACBOX_WINDOW_MAX:-1280x720}" \
@@ -35,26 +166,64 @@ PID=$!
 
 ELAPSED=0
 IDLE=0
-LAST_PIPES=""
+LAST_LINE=""
+NOTED_EARLY=0
+NOTED_EARLY_DONE=0
 while kill -0 "$PID" 2>/dev/null && [ "$ELAPSED" -lt "$TIMEOUT" ]; do
     sleep 5
     ELAPSED=$((ELAPSED + 5))
+
+    if [ "$NOTED_EARLY" -eq 0 ]; then
+        EARLY_LINE=$(grep 'title pipelines to start early' "$LOG" 2>/dev/null | tail -n 1 || true)
+        if [ -n "$EARLY_LINE" ]; then
+            echo "  [${ELAPSED}s] $EARLY_LINE"
+            NOTED_EARLY=1
+        fi
+    fi
+
+    if [ "$NOTED_EARLY_DONE" -eq 0 ]; then
+        EARLY_DONE_LINE=$(grep 'prewarm early pipelines complete' "$LOG" 2>/dev/null | tail -n 1 || true)
+        if [ -n "$EARLY_DONE_LINE" ]; then
+            echo "  [${ELAPSED}s] $EARLY_DONE_LINE"
+            NOTED_EARLY_DONE=1
+        fi
+    fi
+
+    PROG=$(grep 'prewarm progress' "$LOG" 2>/dev/null | tail -n 1 || true)
     PIPES=$(grep -o 'pipelines=\[[^]]*\]' "$LOG" 2>/dev/null | tail -n 1 || true)
-    if [ -n "$PIPES" ] && [ "$PIPES" != "$LAST_PIPES" ]; then
-        echo "  [${ELAPSED}s] $PIPES"
-        LAST_PIPES="$PIPES"
+    CUR="${PROG:-$PIPES}"
+    if [ -n "$CUR" ] && [ "$CUR" != "$LAST_LINE" ]; then
+        echo "  [${ELAPSED}s] $CUR"
+        LAST_LINE="$CUR"
         IDLE=0
-    elif [ -n "$PIPES" ]; then
+    elif [ -n "$CUR" ] || grep -q 'host pipelines all made' "$LOG" 2>/dev/null; then
         IDLE=$((IDLE + 5))
     fi
-    # Stop cleanly once `host pipelines all made` has fired and no new pipelines
-    # have appeared for 20 seconds (ensures binary archive shards finish flushing).
-    if [ "$IDLE" -ge 20 ] && grep -q 'host pipelines all made' "$LOG" 2>/dev/null; then
-        echo "macbox prewarm: all created pipelines compiled ($LAST_PIPES) in ${ELAPSED}s!"
-        break
+
+    # Stop cleanly once compilation has drained and stayed quiet for FLUSH_WAIT
+    # seconds so Metal's 15s binary archive save timer flushes every shard.
+    if [ "$IDLE" -ge "$FLUSH_WAIT" ]; then
+        if grep -q 'host pipelines all made' "$LOG" 2>/dev/null; then
+            echo "macbox prewarm: all queued pipelines compiled in ${ELAPSED}s!"
+            break
+        elif [ "$MODE" != "all" ] && [ "$NOTED_EARLY_DONE" -eq 1 ]; then
+            echo "macbox prewarm: all early/active pipelines compiled in ${ELAPSED}s!"
+            break
+        fi
     fi
 done
 
+if [ "$ELAPSED" -ge "$TIMEOUT" ] && kill -0 "$PID" 2>/dev/null; then
+    echo "macbox prewarm: reached timeout (${TIMEOUT}s); stopping cleanly." >&2
+fi
+
 kill -TERM "$PID" 2>/dev/null || true
 wait "$PID" 2>/dev/null || true
+PID=""
+
+METAL_CACHE_DIR="${MACBOX_METAL_CACHE:-$HOME/Library/Caches/macbox-gdk/metal-cache}"
+if [ -d "$METAL_CACHE_DIR" ]; then
+    METAL_SZ=$(du -sh "$METAL_CACHE_DIR" 2>/dev/null | awk '{print $1}')
+    echo "macbox prewarm: Metal archive cache $METAL_CACHE_DIR ($METAL_SZ)"
+fi
 echo "macbox prewarm: done. Your shader and Metal caches are now warm."

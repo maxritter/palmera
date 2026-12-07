@@ -56,6 +56,7 @@ pub(crate) use mac::take_uav_size_queries;
 pub(crate) use quad_swap::{QuadForm, quad_form, swizzle_pattern};
 pub(crate) use code_table::take_code_table_loads;
 pub(crate) use uav_order::take_halves_order;
+pub(crate) use barriers::lds_hazard_barriers;
 use barriers::{in_step, split_wave_barriers, split_wave_barriers_in};
 use mesh::prune_signature;
 
@@ -187,6 +188,8 @@ pub(crate) struct Lowered {
     /// title-memory page table, one entry per load.
     #[cfg(test)]
     pub raw_loads: [Vec<usize>; 2],
+    #[cfg(test)]
+    pub guarded_half_decodes: usize,
     /// Mac: the written raw buffer loads' offset (where a constant) and
     /// mask of the dwords each reads.
     #[cfg(test)]
@@ -378,6 +381,7 @@ struct Lower<'a> {
     /// Float constants and values from integers the lowering made
     /// ([`Mac::fast_math`]).
     known: fast_math::Known,
+    mask_uses: std::cell::OnceCell<unused_masks::MaskUses>,
     /// Values (missing in `vals`) whose low 16 bits are known: a 16-bit
     /// result written over a value with no DXIL form keeps its high half.
     low16: Map<Value, V>,
@@ -462,9 +466,16 @@ struct Lower<'a> {
     upper: bool,
     /// In `paired` mode: saved per-lane state of the inactive lane.
     twin: Option<Box<paired::Twin>>,
-    /// In `paired` mode: whether the last LDS access was a write (`Some(true)`),
-    /// read (`Some(false)`), or unknown (`None`).
-    lds_last: Option<bool>,
+    /// In `paired` mode: scalar/SCC values that may differ between lower (`n`)
+    /// and upper (`n + 32`) lanes (waterfall reads/loads and their dependents).
+    paired_per_lane_scalar: Set<Value>,
+    /// In `paired` mode: exact intra-wave LDS hazard sites `(block, inst)`
+    /// requiring a group-shared memory fence before execution.
+    paired_lds_fences: Set<(usize, usize)>,
+    /// In `paired` mode: wave-uniform descriptor handles cached per IR block
+    /// (created at `self.level`, which dominates all subsequent instructions in
+    /// the same IR block across both lanes).
+    paired_handles: Map<HandleKey, V>,
     /// Why such a program cannot run in halves.
     halves_refused: Option<Why>,
     /// [`Lower::relabelled_flat`], once made.
@@ -529,6 +540,10 @@ struct Lower<'a> {
     code_table: Option<(V, u32, u32)>,
     /// The null pair's view in the page table ([`Lower::memory_null`]).
     memory_null: Option<V>,
+    /// Last top-level 64 KiB page-table lookup in `cur_ir` (shared across lower
+    /// and upper lanes in paired mode so consecutive accesses or paired lanes
+    /// hitting the same 64 KiB page bypass both L1 and L2 dependent global loads).
+    last_mem_page: Option<PageCache>,
     /// Reads that cross a page (`pages`).
     pages: pages::Pages,
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
@@ -616,6 +631,19 @@ pub(super) const LOOP_LIMIT: u32 = 1 << 14;
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
 /// mask is written: structurisation's `active` masks hold only lanes that
 /// reach that block, so the ballot misses none.
+/// Cached 64 KiB title-memory page-table lookup within one IR block.
+#[derive(Clone, Copy)]
+struct PageCache {
+    ir_block: usize,
+    /// `((hi << 16) | (lo >> 16))` when `hi < 256`, else `u32::MAX` (never hits).
+    page_id: V,
+    view: V,
+    start: V,
+    entry: V,
+    block: V,
+    l1: V,
+}
+
 /// A page table lookup ([`Lower::memory`]).
 struct MemoryEntry {
     handle: V,
@@ -1073,6 +1101,14 @@ impl<'a> Lower<'a> {
                 }
             }
         }
+        let paired_lds_fences = if paired && s.lds_dwords > 0 {
+            let reachable = lockstep
+                .map(|l| l.blocks.clone())
+                .unwrap_or_else(|| vec![true; p.blocks.len()]);
+            lds_hazard_barriers(p, x.st, &reachable)
+        } else {
+            Set::default()
+        };
         Lower {
             s,
             keep,
@@ -1084,6 +1120,7 @@ impl<'a> Lower<'a> {
             vals: Map::default(),
             floats: Map::default(),
             known: Default::default(),
+            mask_uses: Default::default(),
             low16: Map::default(),
             block: vec![None; p.blocks.len()],
             cur: 0,
@@ -1131,7 +1168,9 @@ impl<'a> Lower<'a> {
             paired,
             upper: false,
             twin: paired.then(|| Box::new(paired::Twin::default())),
-            lds_last: None,
+            paired_per_lane_scalar: Set::default(),
+            paired_lds_fences,
+            paired_handles: Map::default(),
             halves_refused,
             relabelled: None,
             exchange: Default::default(),
@@ -1176,6 +1215,7 @@ impl<'a> Lower<'a> {
             section_out: Set::default(),
             code_table: None,
             memory_null: None,
+            last_mem_page: None,
             pages: Default::default(),
             counters: HashMap::new(),
             abort: None,
@@ -1854,7 +1894,12 @@ impl<'a> Lower<'a> {
             return Err(unsupported(0, why));
         }
         self.find_sections();
-        self.each_lane(|l| l.inputs())?;
+        if self.paired {
+            self.paired_per_lane_scalar = self.paired_per_lane_scalars();
+            self.paired_inputs()?;
+        } else {
+            self.inputs()?;
+        }
         // Mac (`Options::thread_counts`): EXEC on entry is the lanes a
         // dispatch counted in threads launches.
         if p.thread_counts {
@@ -1877,26 +1922,77 @@ impl<'a> Lower<'a> {
                 .filter(|&q| self.block[q].is_some())
                 .collect();
             self.exported[b] = !preds.is_empty() && preds.iter().all(|&q| self.exported_out(q));
-            self.each_lane(|l| {
+            if self.paired {
+                for (i, phi) in p.blocks[b].phis.iter().enumerate() {
+                    let shared_scalar = matches!(phi.reg, Reg::S(_) | Reg::Scc)
+                        && !self.paired_per_lane_scalar.contains(&phi.value);
+                    if shared_scalar {
+                        let val = match phi.reg {
+                            Reg::S(c) if c == EXEC || c == EXEC + 1 => Val::Missing("a lane mask"),
+                            _ if self.bad.contains_key(&phi.value) => {
+                                Val::Missing(self.bad[&phi.value])
+                            }
+                            Reg::Scc => {
+                                let v = self.s.m.phi(self.cur, self.s.t.i1);
+                                self.data_phis.push((v, b, i));
+                                Val::Bit(v)
+                            }
+                            _ => {
+                                let v = self.s.m.phi(self.cur, self.s.t.i32);
+                                self.data_phis.push((v, b, i));
+                                Val::I32(v)
+                            }
+                        };
+                        self.vals.insert(phi.value, val);
+                        if let Some(t) = self.twin.as_deref_mut() {
+                            t.vals.insert(phi.value, val);
+                        }
+                    } else {
+                        self.each_lane(|l| {
+                            let val = match phi.reg {
+                                Reg::S(c) if c == EXEC || c == EXEC + 1 => {
+                                    Val::Missing("a lane mask")
+                                }
+                                _ if l.bad.contains_key(&phi.value) => {
+                                    Val::Missing(l.bad[&phi.value])
+                                }
+                                Reg::Scc => {
+                                    let v = l.s.m.phi(l.cur, l.s.t.i1);
+                                    l.data_phis.push((v, b, i));
+                                    Val::Bit(v)
+                                }
+                                _ => {
+                                    let v = l.s.m.phi(l.cur, l.s.t.i32);
+                                    l.data_phis.push((v, b, i));
+                                    Val::I32(v)
+                                }
+                            };
+                            l.vals.insert(phi.value, val);
+                            Ok(())
+                        })?;
+                    }
+                }
+            } else {
                 for (i, phi) in p.blocks[b].phis.iter().enumerate() {
                     let val = match phi.reg {
                         Reg::S(c) if c == EXEC || c == EXEC + 1 => Val::Missing("a lane mask"),
-                        _ if l.bad.contains_key(&phi.value) => Val::Missing(l.bad[&phi.value]),
+                        _ if self.bad.contains_key(&phi.value) => {
+                            Val::Missing(self.bad[&phi.value])
+                        }
                         Reg::Scc => {
-                            let v = l.s.m.phi(l.cur, l.s.t.i1);
-                            l.data_phis.push((v, b, i));
+                            let v = self.s.m.phi(self.cur, self.s.t.i1);
+                            self.data_phis.push((v, b, i));
                             Val::Bit(v)
                         }
                         _ => {
-                            let v = l.s.m.phi(l.cur, l.s.t.i32);
-                            l.data_phis.push((v, b, i));
+                            let v = self.s.m.phi(self.cur, self.s.t.i32);
+                            self.data_phis.push((v, b, i));
                             Val::I32(v)
                         }
                     };
-                    l.vals.insert(phi.value, val);
+                    self.vals.insert(phi.value, val);
                 }
-                Ok(())
-            })?;
+            }
             let mut i = 0;
             self.mode16 = self.round16[b];
             while i < p.blocks[b].insts.len() {
@@ -1924,10 +2020,11 @@ impl<'a> Lower<'a> {
                 if let Some(end) = self.sections.get(&b).and_then(|s| s.get(&i)).map(|s| s.end) {
                     for j in i + 1..end {
                         self.level = self.cur;
-                        self.each_lane(|l| {
-                            l.section_inst(b, j, i);
-                            Ok(())
-                        })?;
+                        if self.paired {
+                            self.paired_section_inst(b, j, i);
+                        } else {
+                            self.section_inst(b, j, i);
+                        }
                     }
                     i = end;
                     continue;
@@ -2075,6 +2172,8 @@ impl<'a> Lower<'a> {
             early_depth_stencil: self.s.flags & flags::EARLY_DEPTH_STENCIL != 0,
             #[cfg(test)]
             raw_loads,
+            #[cfg(test)]
+            guarded_half_decodes: self.s.m.guarded_call_count("dx.op.legacyF16ToF32"),
             #[cfg(test)]
             raw_load_args,
             dxil: {
@@ -2369,6 +2468,9 @@ impl<'a> Lower<'a> {
         if let Some(&(param, dword)) = self.params.get(&v) {
             let val = self.user(param, dword);
             self.vals.insert(v, val);
+            if let Some(t) = self.twin.as_deref_mut() {
+                t.vals.insert(v, val);
+            }
             return Ok(val);
         }
         Err("a value defined after its use")
@@ -2882,12 +2984,16 @@ impl<'a> Lower<'a> {
                 self.as_float(x)
             }
         };
+        let flushed = self.known.flushed.contains(&f);
         if v.abs >> k & 1 != 0 {
             f = self.unary(6, f);
         }
         if v.neg >> k & 1 != 0 {
             let z = self.s.m.f32(0x8000_0000);
             f = self.s.m.bin(self.cur, Bin::Sub, z, f);
+        }
+        if flushed {
+            self.note_flushed(f);
         }
         Ok(f)
     }
@@ -2992,22 +3098,26 @@ impl<'a> Lower<'a> {
     }
 
     /// A 32-bit denormal as the console's float mode reads it: a zero of its
-    /// sign, decided on the bits (the host's own denormal mode varies).
+    /// sign, decided on the bits (the host's own denormal mode varies), or
+    /// by a compare with zero on a host that compares denormals as zeros
+    /// ([`Self::daz`]).
     fn ftz(&mut self, f: V) -> V {
         if let Some(r) = self.ftz_known(f) {
             return r;
         }
         let c = self.cur;
         let x = self.as_int(f);
-        let (exp, sign, zero) = (
-            self.s.m.i32(0x7F80_0000),
-            self.s.m.i32(0x8000_0000),
-            self.s.m.i32(0),
-        );
-        let e = self.s.m.bin(c, Bin::And, x, exp);
-        let den = self.s.m.cmp(c, pred::EQ, e, zero);
+        let tiny = if self.daz(&[f]) {
+            let zero = self.s.m.f32(0);
+            self.s.m.cmp(c, pred::OEQ, f, zero)
+        } else {
+            let (exp, zero) = (self.s.m.i32(0x7F80_0000), self.s.m.i32(0));
+            let e = self.s.m.bin(c, Bin::And, x, exp);
+            self.s.m.cmp(c, pred::EQ, e, zero)
+        };
+        let sign = self.s.m.i32(0x8000_0000);
         let s = self.s.m.bin(c, Bin::And, x, sign);
-        let r = self.s.m.select(c, den, s, x);
+        let r = self.s.m.select(c, tiny, s, x);
         let r = self.as_float(r);
         self.note_flushed(r);
         r
@@ -3018,8 +3128,15 @@ impl<'a> Lower<'a> {
     /// -0 ordered below +0 (RDNA2 ISA, `v_max_f32`), where the compare and
     /// select DXIL specifies gives either zero.
     fn max_min(&mut self, max: bool, a: V, b: V) -> V {
+        let flushed = |l: &Self, v: V| l.known.flushed.contains(&v) || l.known.from_int.contains(&v);
         let r = match self.max_min_known(max, a, b) {
             Some(r) => r,
+            None if flushed(self, a) && flushed(self, b) => self.max_min_flushed(max, a, b),
+            // Equal operands are the host's equal ones, denormals among them.
+            None if self.daz(&[a, b]) => {
+                let r = self.max_min_flushed(max, a, b);
+                self.ftz(r)
+            }
             None => {
                 let (a, b) = (self.ftz(a), self.ftz(b));
                 self.max_min_flushed(max, a, b)
@@ -3029,21 +3146,24 @@ impl<'a> Lower<'a> {
         r
     }
 
-    /// [`Self::max_min`] of operands without denormals.
+    /// Whether the host compares and adds `operands` with denormals read as
+    /// zeros where it may (Apple GPUs, [`Mac::fast_flush`]): none is a
+    /// constant, which its compiler would fold as IEEE numbers.
+    fn daz(&self, operands: &[V]) -> bool {
+        self.x.mac.fast_flush && !operands.iter().any(|&v| self.s.m.maybe_constant(v))
+    }
+
+    /// [`Self::max_min`] of operands without denormals: the host's, except
+    /// that of equal operands (two zeros, the one place it may choose) it
+    /// is +0 unless both are -0 (max), -0 unless neither (min).
     fn max_min_flushed(&mut self, max: bool, a: V, b: V) -> V {
         let c = self.cur;
         let r = self.binary(if max { 35 } else { 36 }, a, b);
         let (ia, ib) = (self.as_int(a), self.as_int(b));
-        let either = self.s.m.bin(c, Bin::Or, ia, ib);
-        let magnitude = self.s.m.i32(0x7FFF_FFFF);
-        let either = self.s.m.bin(c, Bin::And, either, magnitude);
-        let zero = self.s.m.i32(0);
-        let zeros = self.s.m.cmp(c, pred::EQ, either, zero);
-        // Of two zeros, +0 unless both are -0 (max), -0 unless neither (min).
-        let op = if max { Bin::And } else { Bin::Or };
-        let sign = self.s.m.bin(c, op, ia, ib);
-        let signed = self.as_float(sign);
-        self.s.m.select(c, zeros, signed, r)
+        let tie = self.s.m.bin(c, if max { Bin::And } else { Bin::Or }, ia, ib);
+        let tie = self.as_float(tie);
+        let equal = self.s.m.cmp(c, pred::OEQ, a, b);
+        self.s.m.select(c, equal, tie, r)
     }
 
     fn fmad(&mut self, a: V, b: V, c: V) -> V {
@@ -3277,11 +3397,12 @@ impl<'a> Lower<'a> {
     fn med3(&mut self, a: V, b: V, third: V) -> V {
         let c = self.cur;
         let (a, b, third) = (self.ftz(a), self.ftz(b), self.ftz(third));
-        let lo = self.max_min_flushed(false, a, b);
-        let hi = self.max_min_flushed(true, a, b);
-        let t = self.max_min_flushed(false, hi, third);
-        let median = self.max_min_flushed(true, lo, t);
-        let least = self.max_min_flushed(false, lo, third);
+        let mm = Self::max_min_flushed;
+        let lo = mm(self, false, a, b);
+        let hi = mm(self, true, a, b);
+        let t = mm(self, false, hi, third);
+        let median = mm(self, true, lo, t);
+        let least = mm(self, false, lo, third);
         let ab = self.s.m.cmp(c, pred::UNO, a, b);
         let nan3 = self.s.m.cmp(c, pred::UNO, third, third);
         let nan = self.s.m.bin(c, Bin::Or, ab, nan3);
@@ -3682,6 +3803,10 @@ impl<'a> Lower<'a> {
         let Fields::Valu(v) = &inst.fields else {
             unreachable!()
         };
+        // The host flushes its float arithmetic's denormal results (Apple GPUs).
+        if self.daz(&[]) && self.s.m.arith_of_unknowns(f, self.s.t.f32) {
+            self.note_flushed(f);
+        }
         let mut f = f;
         match v.omod {
             0 => {}
@@ -3793,7 +3918,7 @@ impl<'a> Lower<'a> {
         if !self.console_lanes {
             return self.compute_id("threadIdInGroup.i32", 95, c);
         }
-        let [x, y, _] = if self.paired {
+        let [x, y, z] = if self.paired {
             let StageIo::Cs(cs) = self.x.native.io else {
                 unreachable!("paired compute");
             };
@@ -3802,15 +3927,41 @@ impl<'a> Lower<'a> {
             self.s.threads.expect("compute")
         };
         let e = self.s.entry;
+        match c {
+            0 if x == 1 => return Val::I32(self.s.m.i32(0)),
+            1 if y == 1 => return Val::I32(self.s.m.i32(0)),
+            2 if z == 1 => return Val::I32(self.s.m.i32(0)),
+            _ => {}
+        }
         let f = self.relabelled_flat();
-        let (xk, yk, xy) = (self.s.m.i32(x), self.s.m.i32(y), self.s.m.i32(x * y));
-        Val::I32(match c {
-            0 => self.s.m.bin(e, Bin::URem, f, xk),
-            1 => {
-                let t = self.s.m.bin(e, Bin::UDiv, f, xk);
-                self.s.m.bin(e, Bin::URem, t, yk)
+        let udiv_k = |l: &mut Self, a: V, d: u32| {
+            if d == 1 {
+                a
+            } else if d.is_power_of_two() {
+                let sh = l.s.m.i32(d.trailing_zeros());
+                l.s.m.bin(e, Bin::LShr, a, sh)
+            } else {
+                let dk = l.s.m.i32(d);
+                l.s.m.bin(e, Bin::UDiv, a, dk)
             }
-            _ => self.s.m.bin(e, Bin::UDiv, f, xy),
+        };
+        let urem_k = |l: &mut Self, a: V, d: u32| {
+            if d.is_power_of_two() {
+                let m = l.s.m.i32(d - 1);
+                l.s.m.bin(e, Bin::And, a, m)
+            } else {
+                let dk = l.s.m.i32(d);
+                l.s.m.bin(e, Bin::URem, a, dk)
+            }
+        };
+        Val::I32(match c {
+            0 if y == 1 && z == 1 => f,
+            0 => urem_k(self, f, x),
+            1 => {
+                let t = udiv_k(self, f, x);
+                if z == 1 { t } else { urem_k(self, t, y) }
+            }
+            _ => udiv_k(self, f, x * y),
         })
     }
 
@@ -4928,6 +5079,25 @@ impl<'a> Lower<'a> {
                 let m = self.s.m.bin(c, Bin::Sub, m, one);
                 (self.s.m.bin(c, Bin::Shl, m, b), None)
             }
+            "s_pack_ll_b32_b16" | "s_pack_lh_b32_b16" | "s_pack_hh_b32_b16" => {
+                // D = {S1 half, S0 half}, `ll`/`lh`/`hh` naming the S0 and S1
+                // halves (RDNA2 ISA, SOP2 opcodes 50-52); no SCC.
+                let (a, b) = (src32(self, 0)?, src32(self, 1)?);
+                let k16 = self.s.m.i32(16);
+                let a = if name == "s_pack_hh_b32_b16" {
+                    self.s.m.bin(c, Bin::LShr, a, k16)
+                } else {
+                    let low = self.s.m.i32(0xFFFF);
+                    self.s.m.bin(c, Bin::And, a, low)
+                };
+                let b = if name == "s_pack_ll_b32_b16" {
+                    self.s.m.bin(c, Bin::Shl, b, k16)
+                } else {
+                    let high = self.s.m.i32(0xFFFF_0000);
+                    self.s.m.bin(c, Bin::And, b, high)
+                };
+                (self.s.m.bin(c, Bin::Or, a, b), None)
+            }
             _ => return Err(name),
         };
         self.set(lo, Val::I32(r));
@@ -5866,29 +6036,86 @@ impl<'a> Lower<'a> {
         (entry, block, l1)
     }
 
-    /// [`Self::memory`]'s lookup in the page table.
+    /// [`Self::memory`]'s lookup in the page table, bypassing both L1 and L2
+    /// dependent global loads when the address lies in the same 64 KiB page as
+    /// the previous top-level lookup in the same IR block (including across
+    /// lower and upper lanes in paired wave64 mode).
     fn memory_entry(&mut self, lo: V, hi: V, write: bool, coherent: bool) -> MemoryEntry {
-        let (entry, block, l1) = self.memory_page(lo, hi);
+        let was_top_level = self.cur == self.level;
         let c = self.cur;
-        let map = self.s.memory_handle();
         let k = |l: &mut Self, x: u32| l.s.m.i32(x);
-        let (k3, first) = (k(self, 3), k(self, 4096 * 4));
-        let at = self.s.m.bin(c, Bin::Shl, entry, k3);
-        let at = self.s.m.bin(c, Bin::Add, at, first);
-        // The entry's two dwords in one load: view, then start.
-        let (u, mask, al) = (self.s.m.undef(self.s.t.i32), self.s.m.i8(3), k(self, 4));
-        let r = self.raw_buffer_load(c, &[map, at, u, mask, al]);
-        let [view, start] = [0, 1].map(|j| {
-            let x = self.s.m.extract(c, r, j);
-            self.as_int(x)
-        });
+        let (k16, k256, invalid) = (k(self, 16), k(self, 256), k(self, u32::MAX));
+        let inside = self.s.m.cmp(c, pred::IULT, hi, k256);
+        let hi16 = self.s.m.bin(c, Bin::Shl, hi, k16);
+        let lo16 = self.s.m.bin(c, Bin::LShr, lo, k16);
+        let pid = self.s.m.bin(c, Bin::Or, hi16, lo16);
+        let page_id = self.s.m.select(c, inside, pid, invalid);
+
+        let load_l2 = |l: &mut Self, entry: V| -> (V, V) {
+            let c = l.cur;
+            let map = l.s.memory_handle();
+            let (k3, first) = (l.s.m.i32(3), l.s.m.i32(4096 * 4));
+            let at = l.s.m.bin(c, Bin::Shl, entry, k3);
+            let at = l.s.m.bin(c, Bin::Add, at, first);
+            // The entry's two dwords in one load: view, then start.
+            let (u, mask, al) = (l.s.m.undef(l.s.t.i32), l.s.m.i8(3), l.s.m.i32(4));
+            let r = l.raw_buffer_load(c, &[map, at, u, mask, al]);
+            let [view, start] = [0, 1].map(|j| {
+                let x = l.s.m.extract(c, r, j);
+                l.as_int(x)
+            });
+            (view, start)
+        };
+
+        let (view, start, entry, block, l1) = match self.last_mem_page {
+            Some(prev) if prev.ir_block == self.cur_ir => {
+                let same_pid = self.s.m.cmp(c, pred::EQ, pid, prev.page_id);
+                let hit = self.s.m.bin(c, Bin::And, inside, same_pid);
+                let t = self.s.m.bool(true);
+                let miss_cache = self.s.m.bin(c, Bin::Xor, hit, t);
+                let at = self.begin_guarded(Some(miss_cache));
+                let (entry_n, block_n, l1_n) = self.memory_page(lo, hi);
+                let (view_n, start_n) = load_l2(self, entry_n);
+                let merged = self.end_guarded(
+                    at,
+                    &[
+                        (view_n, prev.view),
+                        (start_n, prev.start),
+                        (entry_n, prev.entry),
+                        (block_n, prev.block),
+                        (l1_n, prev.l1),
+                    ],
+                );
+                (merged[0], merged[1], merged[2], merged[3], merged[4])
+            }
+            _ => {
+                let (entry, block, l1) = self.memory_page(lo, hi);
+                let (view, start) = load_l2(self, entry);
+                (view, start, entry, block, l1)
+            }
+        };
+
+        if was_top_level {
+            self.level = self.cur;
+            self.last_mem_page = Some(PageCache {
+                ir_block: self.cur_ir,
+                page_id,
+                view,
+                start,
+                entry,
+                block,
+                l1,
+            });
+        }
+
+        let c = self.cur;
         let null = self.memory_null();
         let miss = self.s.m.cmp(c, pred::EQ, view, null);
         // Views come in pairs: the raw SRV, then the raw UAV of one copy.
         // Globally coherent reads also use the UAV with `IsGloballyCoherent`
         // (`0x4000`) so they bypass non-coherent per-core read caches.
         let (view, props) = if write || coherent {
-            let one = k(self, 1);
+            let one = self.s.m.i32(1);
             let coh = if coherent { 0x4000 } else { 0 };
             (self.s.m.bin(c, Bin::Add, view, one), (11 | 0x1000 | coh, 0))
         } else {
@@ -6374,6 +6601,19 @@ impl<'a> Lower<'a> {
                 Ok(h)
             }
             Source::Loaded { load, first } => {
+                let per_lane = self.waterfall_loads.contains(load);
+                let uniform_paired = self.paired
+                    && !per_lane
+                    && self.x.p.blocks[load.0].insts[load.1]
+                        .reads
+                        .iter()
+                        .all(|&(_, r)| self.same_lane_val(r));
+                if uniform_paired {
+                    let pkey = (self.cur_ir, *load, *first, sampler, props);
+                    if let Some(&h) = self.paired_handles.get(&pkey) {
+                        return Ok(h);
+                    }
+                }
                 let key = (self.cur, *load, *first, sampler, props);
                 if let Some(&h) = self.handles.get(&key) {
                     return Ok(h);
@@ -6382,11 +6622,14 @@ impl<'a> Lower<'a> {
                 let index = self.buffer_guard(src, index, sampler, props);
                 // A waterfall loop's load at the first lane's offset reads
                 // each lane's own entry (see `resource::Waterfall`).
-                let per_lane = self.waterfall_loads.contains(load);
                 let h = self
                     .s
                     .heap_handle(self.cur, index, sampler, per_lane, props);
                 self.handles.insert(key, h);
+                if uniform_paired && self.cur == self.level {
+                    self.paired_handles
+                        .insert((self.cur_ir, *load, *first, sampler, props), h);
+                }
                 Ok(h)
             }
             Source::Constant(words) if sampler => {
@@ -11714,6 +11957,11 @@ impl<'a> Lower<'a> {
                     // A mask nothing else read as one (`Structured::joined`).
                     (None, _) => match self.x.st.joined.get(&arg) {
                         Some(&m) => self.boolean(m, qb).map_err(|w| unsupported(offset, w))?,
+                        None if self.x.native.stage == HwStage::Cs && !self.x.native.wave64
+                            && self.unused_mask_input(b, n, phi.value) =>
+                        {
+                            self.s.m.bool(false)
+                        }
                         None => return Err(unsupported(offset, UNTRACKED)),
                     },
                 };
@@ -11724,6 +11972,8 @@ impl<'a> Lower<'a> {
         Ok(())
     }
 }
+
+mod unused_masks;
 
 #[cfg(test)]
 mod tests;

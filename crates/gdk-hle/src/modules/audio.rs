@@ -381,6 +381,8 @@ const INPUT_INVALID: u32 = 4;
 struct Voice {
     decoder: Option<xma::Decoder>,
     pcm: VecDeque<i16>,
+    /// Reusable frame-decode scratch buffer to avoid per-frame allocations.
+    scratch_pcm: Vec<i16>,
     /// Samples per channel still to drop (start or loop subframe skips).
     skip: usize,
     ended: bool,
@@ -487,6 +489,7 @@ impl Xma {
         *slot = Some(Box::new(Voice {
             decoder: None,
             pcm: VecDeque::new(),
+            scratch_pcm: Vec::with_capacity(xma::FRAME_SAMPLES * context.channels()),
             skip: context.field(1, 24, 3) as usize * xma::SUBFRAME_SAMPLES,
             ended: false,
             trace: Trace {
@@ -608,11 +611,7 @@ fn pump(context: Context, voice: &mut Voice) {
         let write = context.field(0, 27, 5) % size;
         let address = context.get(7) as usize + write as usize * BLOCK_BYTES;
         let written = with_heap_bytes(address as u32, BLOCK_BYTES, |out| {
-            for pair in out.as_chunks_mut::<2>().0 {
-                let sample = voice.pcm.pop_front().unwrap_or(0);
-                voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
-                pair.copy_from_slice(&sample.to_le_bytes());
-            }
+            write_pcm_block(&mut voice.pcm, &mut voice.trace.peak, out);
         });
         if written.is_none() {
             return;
@@ -631,6 +630,26 @@ fn pump(context: Context, voice: &mut Voice) {
     }
 }
 
+/// Takes one output block from the queue, using its two contiguous runs.
+fn write_pcm_block(pcm: &mut VecDeque<i16>, peak: &mut i16, out: &mut [u8]) {
+    let samples = pcm.len().min(out.len() / 2);
+    let (front, back) = pcm.as_slices();
+    let front = &front[..samples.min(front.len())];
+    let back = &back[..samples - front.len()];
+    let (out, silence) = out.split_at_mut(samples * 2);
+    let (out_front, out_back) = out.as_chunks_mut::<2>().0.split_at_mut(front.len());
+    let mut loudest = *peak;
+    for (input, output) in [(front, out_front), (back, out_back)] {
+        for (&sample, bytes) in input.iter().zip(output) {
+            *bytes = sample.to_le_bytes();
+            loudest = loudest.max(sample.saturating_abs());
+        }
+    }
+    *peak = loudest;
+    silence.fill(0);
+    drop(pcm.drain(..samples));
+}
+
 /// Decodes the next frame of the current input into `voice.pcm`; false
 /// when there is nothing left to decode.
 fn decode(context: Context, voice: &mut Voice) -> bool {
@@ -644,9 +663,9 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         if valid & (1 << (1 - current)) == 0 {
             // Out of input: the overlap tail, then nothing.
             if let Some(decoder) = &mut voice.decoder {
-                let mut tail = Vec::new();
-                decoder.flush(&mut tail);
-                voice.pcm.extend(tail);
+                voice.scratch_pcm.clear();
+                decoder.flush(&mut voice.scratch_pcm);
+                voice.pcm.extend(&voice.scratch_pcm);
             }
             voice.ended = true;
             voice.trace.ended_ms = Some(voice.trace.since.elapsed().as_millis());
@@ -688,9 +707,10 @@ fn decode(context: Context, voice: &mut Voice) -> bool {
         const RATES: [u32; 4] = [24_000, 32_000, 44_100, 48_000];
         xma::Decoder::new(channels, RATES[context.field(1, 27, 2) as usize])
     });
-    let mut pcm = Vec::with_capacity(xma::FRAME_SAMPLES * channels);
+    let pcm = &mut voice.scratch_pcm;
+    pcm.clear();
     voice.trace.frames += 1;
-    if let Err(e) = decoder.decode(&frame.data, frame.bits, &mut pcm) {
+    if let Err(e) = decoder.decode(&frame.data, frame.bits, pcm) {
         voice.trace.bad_frames += 1;
         if voice.trace.bad_frames <= 2 {
             tracing::debug!(
@@ -777,6 +797,8 @@ fn wake_decoder() {
             std::thread::Builder::new()
                 .name("macbox XMA decoder".into())
                 .spawn(|| {
+                    #[cfg(windows)]
+                    super::apu::promote_audio_thread("xma-decoder");
                     loop {
                         if xma().pump() {
                             // A 256-byte output block lasts 2.7 ms at 48 kHz
@@ -1160,6 +1182,46 @@ mod tests {
             }
         }
         data
+    }
+
+    #[test]
+    fn pcm_blocks_read_both_runs_and_pad_only_the_short_block() {
+        let mut pcm = VecDeque::with_capacity(SAMPLES_PER_BLOCK + 4);
+        let capacity = pcm.capacity();
+        pcm.extend((0..capacity).map(|i| i as i16));
+        drop(pcm.drain(..capacity - 2));
+        let added: Vec<_> = (0..SAMPLES_PER_BLOCK)
+            .map(|i| if i == 11 { i16::MIN } else { -(i as i16) })
+            .collect();
+        pcm.extend(&added);
+        assert_eq!(
+            (pcm.as_slices().0.len(), pcm.as_slices().1.len()),
+            (2, SAMPLES_PER_BLOCK)
+        );
+
+        let mut expected = vec![capacity as i16 - 2, capacity as i16 - 1];
+        expected.extend(added);
+        let mut peak = 0;
+        let mut bytes = [0x55; BLOCK_BYTES];
+        write_pcm_block(&mut pcm, &mut peak, &mut bytes);
+        let to_samples = |block: &[u8]| {
+            block
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&word| i16::from_le_bytes(word))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(to_samples(&bytes), expected[..SAMPLES_PER_BLOCK]);
+        assert_eq!(peak, i16::MAX);
+        assert_eq!(pcm.len(), 2);
+
+        write_pcm_block(&mut pcm, &mut peak, &mut bytes);
+        let mut tail = vec![0; SAMPLES_PER_BLOCK];
+        tail[..2].copy_from_slice(&expected[SAMPLES_PER_BLOCK..]);
+        assert_eq!(to_samples(&bytes), tail);
+        assert_eq!(peak, i16::MAX);
+        assert!(pcm.is_empty());
     }
 
     /// A read block past the end of the ring (6 on a ring of four) is block
@@ -1554,6 +1616,7 @@ mod tests {
         let mut voice = Voice {
             decoder: None,
             pcm: VecDeque::new(),
+            scratch_pcm: Vec::new(),
             skip: 0,
             ended: false,
             trace: Trace {
