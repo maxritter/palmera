@@ -1338,13 +1338,17 @@ mod tests {
 
     fn append_marker(line: &str) {
         use std::io::Write;
+        // Lifecycle routines write from other threads, and Wine does not make
+        // appends through separate handles atomic, so serialize whole lines.
+        static MARKER_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = MARKER_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         if let Ok(path) = std::env::var(QUIT_MARKER_ENV)
             && let Ok(mut file) = std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
                 .open(path)
         {
-            let _ = writeln!(file, "{line}");
+            let _ = file.write_all(format!("{line}\n").as_bytes());
             let _ = file.flush();
         }
     }
@@ -1417,7 +1421,14 @@ mod tests {
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let marker = format!(r"Z:\tmp\palmera-quit-test-{}-{nanos}.log", std::process::id());
+        // The temp dir exists on Windows and under Wine; `Z:` exists only under Wine.
+        let marker = std::env::temp_dir()
+            .join(format!(
+                "palmera-quit-test-{}-{nanos}.log",
+                std::process::id()
+            ))
+            .to_string_lossy()
+            .into_owned();
         let exe = std::env::current_exe().unwrap();
         let out = std::process::Command::new(&exe)
             .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
