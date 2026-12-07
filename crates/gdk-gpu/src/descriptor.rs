@@ -501,68 +501,71 @@ fn sync(ran: Option<&dyn Fn() -> bool>) {
                         METAL_SYNC_TAKE_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     }
                     let heap_bytes = u64::from(heap.desc.count).saturating_mul(step) as usize;
-                    crate::watch::with_metal_physical_read(start as usize, heap_bytes, |in_direct_res| {
-                        let t_vq = timed.then(std::time::Instant::now);
-                        let mut ranges: Vec<(u32, u32)> = Vec::new();
-                        let mut reg_end = 0u64;
-                        let mut reg_ok = false;
-                        let mut slots_n = 0u64;
-                        let mut push_range = |first: u64, last: u64| {
-                            if first < last {
-                                slots_n += last - first;
-                                let mut c = first as u32;
-                                let end_u = last as u32;
-                                while c < end_u {
-                                    let next = (c + 512).min(end_u);
-                                    ranges.push((c, next));
-                                    c = next;
+                    // Query reservation membership and drop `METAL_PHYSICAL_RESERVATIONS.read()`
+                    // immediately: never hold it across `wrapped_run_end` (`WRAPS.read()`) or
+                    // `sync_ranges_parallel` (whose Rayon workers acquire `METAL_PHYSICAL_RESERVATIONS`
+                    // and `WRAPS`, which self-deadlocks under writer-blocking Windows `SRWLOCK`).
+                    let in_direct_res = crate::watch::with_metal_physical_read(start as usize, heap_bytes, |ok| ok);
+                    let t_vq = timed.then(std::time::Instant::now);
+                    let mut ranges: Vec<(u32, u32)> = Vec::new();
+                    let mut reg_end = 0u64;
+                    let mut reg_ok = false;
+                    let mut slots_n = 0u64;
+                    let mut push_range = |first: u64, last: u64| {
+                        if first < last {
+                            slots_n += last - first;
+                            let mut c = first as u32;
+                            let end_u = last as u32;
+                            while c < end_u {
+                                let next = (c + 512).min(end_u);
+                                ranges.push((c, next));
+                                c = next;
+                            }
+                        }
+                    };
+                    for (from, to) in runs {
+                        let (from, to) = (from as u64, to as u64);
+                        if in_direct_res {
+                            let first = (from.max(start) - start) / step;
+                            let last = (to.saturating_sub(start))
+                                .div_ceil(step)
+                                .min(u64::from(heap.desc.count));
+                            push_range(first, last);
+                            continue;
+                        }
+                        let mut at = from;
+                        while at < to {
+                            if at >= reg_end {
+                                if let Some(wend) = crate::metal::memory::wrapped_run_end(at as usize) {
+                                    reg_end = wend as u64;
+                                    reg_ok = true;
+                                } else {
+                                    let (rend, ok) = crate::host::source_region(at as usize);
+                                    reg_end = rend as u64;
+                                    reg_ok = ok;
                                 }
                             }
-                        };
-                        for (from, to) in runs {
-                            let (from, to) = (from as u64, to as u64);
-                            if in_direct_res {
-                                let first = (from.max(start) - start) / step;
-                                let last = (to.saturating_sub(start))
+                            let seg_end = reg_end.min(to);
+                            if reg_ok {
+                                let first = (at.max(start) - start) / step;
+                                let last = (seg_end.saturating_sub(start))
                                     .div_ceil(step)
                                     .min(u64::from(heap.desc.count));
                                 push_range(first, last);
-                                continue;
                             }
-                            let mut at = from;
-                            while at < to {
-                                if at >= reg_end {
-                                    if let Some(wend) = crate::metal::memory::wrapped_run_end(at as usize) {
-                                        reg_end = wend as u64;
-                                        reg_ok = true;
-                                    } else {
-                                        let (rend, ok) = crate::host::source_region(at as usize);
-                                        reg_end = rend as u64;
-                                        reg_ok = ok;
-                                    }
-                                }
-                                let seg_end = reg_end.min(to);
-                                if reg_ok {
-                                    let first = (at.max(start) - start) / step;
-                                    let last = (seg_end.saturating_sub(start))
-                                        .div_ceil(step)
-                                        .min(u64::from(heap.desc.count));
-                                    push_range(first, last);
-                                }
-                                at = seg_end.max(at + 1);
-                            }
+                            at = seg_end.max(at + 1);
                         }
-                        if let Some(t0) = t_vq {
-                            METAL_SYNC_VQ_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        }
-                        let t_rng = timed.then(std::time::Instant::now);
-                        if !ranges.is_empty() {
-                            twin.sync_ranges_parallel(&ranges, slots_n, start, step);
-                        }
-                        if let Some(t0) = t_rng {
-                            METAL_SYNC_RANGES_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                        }
-                    });
+                    }
+                    if let Some(t0) = t_vq {
+                        METAL_SYNC_VQ_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
+                    let t_rng = timed.then(std::time::Instant::now);
+                    if !ranges.is_empty() {
+                        twin.sync_ranges_parallel(&ranges, slots_n, start, step);
+                    }
+                    if let Some(t0) = t_rng {
+                        METAL_SYNC_RANGES_NS.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    }
                 }
                 let t_fg = timed.then(std::time::Instant::now);
                 twin.sync_forgotten(start, step);

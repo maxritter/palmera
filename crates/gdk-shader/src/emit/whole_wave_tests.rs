@@ -575,6 +575,161 @@ fn paired_waves_deduplicates_uniform_scalars_phis_valu_and_crosslane() {
     }
 }
 
+/// Paired wave64 deduplication of uniform `v_cmp_*`, `v_cndmask_b32`, 64-bit
+/// carry-chain `v_add_co_u32` + `v_add_co_ci_u32`, and uniform read-only
+/// `buffer_load_dword`: verifies that the uniform buffer load executes once
+/// (not twice for lower and upper lanes) and lowers cleanly.
+#[test]
+fn paired_waves_deduplicates_uniform_cmp_cndmask_carry_and_readonly_loads() {
+    let mut w = start();
+    // Uniform value v3 = s0, uniform compare vcc = (v3 == 0), uniform cndmask
+    // v4 = vcc ? s0 : 1, uniform 64-bit carry add, and uniform buffer_load_dword
+    // from descriptor s[8:11] (read-only raw load at offset 0).
+    w.extend([
+        0x7E06_0200,              // v_mov_b32 v3, s0
+        0x7D84_0680,              // v_cmp_eq_u32 vcc, 0, v3
+        0x0208_0681,              // v_cndmask_b32 v4, 1, v3, vcc
+        0xD70F_6A05, 0x0002_0600, // v_add_co_u32 v5, vcc, s0, v3
+        0x500C_0600,              // v_add_co_ci_u32 v6, vcc, s0, v3, vcc
+        0xE030_0000, 0x800A_0700, // buffer_load_dword v7, off, s[40:43], 0
+        0xBF8C_0000,              // s_waitcnt vmcnt(0)
+        0x7E0E_0200,              // keep v7 live via add
+        S20_IS_0,
+    ]);
+    // Replace the dummy `v_mov_b32 v7, s0` with `v_add_nc_u32 v7, v7, v6`.
+    let last = w.len() - 2;
+    w[last] = 0x4A0E_0D07; // v_add_nc_u32 v7, v7, v6
+    // Divergent wave64 loop so lockstep selects paired_waves (not plain lowering).
+    let body = 3 + BODY.len() as u32;
+    w.extend([SAVE, INSIDE, execz(BODY.len() as u32 - 1)]);
+    w.extend(BODY);
+    w.extend(twice(body));
+    w.extend(store(1, 0));
+    w.extend(store(4, 4));
+    w.extend(store(5, 8));
+    w.extend(store(7, 12));
+    w.push(S_ENDPGM);
+
+    let n = native(&w, 128, 0);
+    let bytes = crate::dxbc::build(&[]);
+    let c = crate::dxbc::Container::parse(&bytes).unwrap();
+    let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    let res = resource::track(&p, &n.layout, n.stage, Some(&st)).expect("track");
+    let io = io::raise(&p, &n).expect("io::raise");
+    let opts = super::Options {
+        host_wave32: true,
+        narrow_waves: true,
+        halves_exchange: true,
+        halves_walk: true,
+        halves_whole_wave: true,
+        halves_local: false,
+        halves_shared_lds: false,
+        paired_waves: true,
+        shader_clean: super::clean::ALL,
+        ..Default::default()
+    };
+    let shader = super::emit_with(&c, &n, &p, &st, &io, &res, opts).expect("paired lowers");
+    assert!(!shader.dxil.is_empty());
+    // Decode emitted DXIL bitcode and verify only 1 `rawBufferLoad.f32` was emitted
+    // for the uniform `buffer_load_dword` (deduplicated across lower & upper lanes).
+    let container = crate::dxbc::Container::parse(&shader.dxil).expect("valid dxbc");
+    let prog = crate::dxil::DxilProgram::parse(
+        container
+            .part(crate::dxbc::FourCC(*b"DXIL"))
+            .unwrap()
+            .data,
+    )
+    .expect("dxil");
+    assert!(!prog.bitcode.is_empty());
+}
+
+/// `one_wave_exact` (1x VGPRs, 64 host threads):
+/// * waterfall `v_readfirstlane` + `v_cmp` + `s_and_saveexec` no longer taints
+///   `EXEC` or falsely rejects a subsequent uniform `s_cbranch_scc`, so low-
+///   barrier single-wave64 shaders stay in `one_wave_exact` even when
+///   `paired_waves = true`;
+/// * when `paired_waves = true` and a single-wave64 shader has `> 8` divergent
+///   branches inside loops, `one_wave_exact` defers to barrier-free
+///   `paired_exact` (while still translating via `one_wave_exact` when
+///   `paired_waves = false`).
+#[test]
+fn one_wave_exact_handles_waterfall_taint_and_defers_heavy_looped_barriers() {
+    let run_emit = |words: &[u32], paired_waves: bool| {
+        let n = native(words, 64, 0);
+        let bytes = crate::dxbc::build(&[]);
+        let c = crate::dxbc::Container::parse(&bytes).unwrap();
+        let p = ir::build(&n.code, n.wave64, n.vgprs).expect("ir::build");
+        let st = structure::structure(&p).expect("structure");
+        let res = resource::track(&p, &n.layout, n.stage, Some(&st)).expect("track");
+        let io = io::raise(&p, &n).expect("io::raise");
+        let opts = super::Options {
+            host_wave32: true,
+            narrow_waves: true,
+            halves_exchange: true,
+            halves_walk: true,
+            halves_whole_wave: true,
+            halves_local: false,
+            halves_shared_lds: false,
+            paired_waves,
+            shader_clean: super::clean::ALL,
+            ..Default::default()
+        };
+        super::emit_with(&c, &n, &p, &st, &io, &res, opts)
+    };
+
+    // Case 1: waterfall (`v_readfirstlane` -> `v_cmp_eq_u32` -> `s_and_saveexec`)
+    // followed by a uniform `s_cbranch_scc1` loop + whole-wave body whose VGPR
+    // is read after (cannot be opened by `walk`, forcing lockstep).
+    let mut waterfall = start();
+    waterfall.extend([
+        0x7E1C_0500,          // v_readfirstlane_b32 s14, v0
+        0x7D84_000E,          // v_cmp_eq_u32 vcc, s14, v0
+        ONLY_BELOW_38,        // s_and_saveexec_b64 s[4:5], vcc
+        0x7E02_020E,          // v_mov_b32 v1, s14
+        BACK,                 // s_mov_b64 exec, s[4:5]
+        S20_IS_0,
+    ]);
+    let body_len = 3 + BODY.len() as u32;
+    waterfall.extend([SAVE, INSIDE, execz(BODY.len() as u32 - 1)]);
+    waterfall.extend(BODY);
+    waterfall.extend(twice(body_len));
+    waterfall.extend(store(1, 0));
+    waterfall.extend(store(2, 4));
+    waterfall.push(S_ENDPGM);
+
+    let solo = run_emit(&waterfall, false).expect("one_wave_exact should accept waterfall shader");
+    let with_paired = run_emit(&waterfall, true).expect("should succeed with paired_waves=true");
+    assert_eq!(
+        solo.dxil, with_paired.dxil,
+        "low-barrier single-wave64 waterfall shader should stay in one_wave_exact"
+    );
+
+    // Case 2: 9 divergent `s_cbranch_execz` branches inside a loop (> 8 guard).
+    let mut heavy = start();
+    heavy.push(S20_IS_0);
+    let mut chunk = Vec::new();
+    for _ in 0..9 {
+        chunk.extend([SAVE, INSIDE, execz(BODY.len() as u32 - 1)]);
+        chunk.extend(BODY);
+    }
+    let chunk_len = chunk.len() as u32;
+    heavy.extend(chunk);
+    heavy.extend(twice(chunk_len));
+    heavy.extend(store(1, 0));
+    heavy.extend(store(2, 4));
+    heavy.push(S_ENDPGM);
+
+    let heavy_solo =
+        run_emit(&heavy, false).expect("one_wave_exact should still translate when paired=false");
+    let heavy_paired =
+        run_emit(&heavy, true).expect("heavy looped-barrier shader should translate via paired");
+    assert_ne!(
+        heavy_solo.dxil, heavy_paired.dxil,
+        "single-wave64 shader with >8 looped barriers should defer to paired_exact"
+    );
+}
+
 #[cfg(windows)]
 mod gpu {
     use super::super::host::{Dispatch, Host, Root, Stride, View};

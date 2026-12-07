@@ -1912,6 +1912,39 @@ fn the_null_pair_is_read_once_in_the_entry_block() {
     );
 }
 
+/// Invocation-wide `PageCache` persists across separate IR blocks (e.g. a
+/// branch or loop), guarding every title-memory read's L1+L2 lookup behind its
+/// cached page-id check and eliminating the unused write-only `entry` slot on
+/// read-only shaders.
+#[test]
+fn invocation_wide_page_cache_guards_lookups_across_ir_blocks() {
+    let mut w = vec![
+        0x7E02_0280, // v_mov_b32 v1, 0
+    ];
+    w.extend(global(0x0C, 2, 1, 0, 0)); // block 0: global_load_dword v2, v1, s[0:1]
+    w.push(0xBF06_8002); // s_cmp_eq_u32 s2, 0
+    w.push(0xBF85_0003); // s_cbranch_scc1 +3 -> skip second load (separate IR block)
+    w.extend(global(0x0C, 3, 1, 0, 0x100)); // block 1: global_load_dword v3, v1, s[0:1]
+    w.push(0xBF8C_0000); // s_waitcnt
+    w.extend([0xE070_0000, 0x8002_0200]); // buffer_store_dword v2, off, s[8:11], 0
+    w.extend([0xE070_0004, 0x8002_0300]); // buffer_store_dword v3, off, s[8:11], 4
+    let l = lower_memory(&w);
+    let [loads, table] = &l.raw_loads;
+    assert_eq!(table.len(), 1 + 2 * 2, "{table:?}");
+    assert_eq!(loads.len(), 1 + 2 * 3, "{loads:?}");
+    assert_eq!(table[0], 0, "null view read once in entry block: {table:?}");
+    // Both lookups sit in their own guarded cold blocks (`> 0`), even though
+    // the two loads are in different IR blocks.
+    assert!(
+        table[1] > 0 && table[1] == table[2],
+        "first lookup L1+L2 share a guarded block: {table:?}"
+    );
+    assert!(
+        table[3] > table[1] && table[3] == table[4],
+        "second lookup in another IR block also sits in a guarded block: {table:?}"
+    );
+}
+
 /// A box32 node's last 48 bytes are read through its first 64 bytes'
 /// page-table lookup, and looked up again only in lanes whose node starts
 /// in the last 64 bytes of a page (`raw_load_past`): the head's lookup and

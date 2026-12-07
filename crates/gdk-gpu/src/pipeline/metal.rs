@@ -187,17 +187,12 @@ pub(crate) struct MetalPipeline {
     /// matching `layout.root.for_stage(v).samplers`), which the converter reads
     /// after that stage's root arguments (0: none).
     pub(crate) static_samplers: Vec<u64>,
-    /// Lazy `rectangle_gs` variant for no-input-layout `TRIANGLE`-topology PSOs
-    /// that the title draws with `IASetPrimitiveTopology(RECTANGLE_LIST)` (D3D12X).
-    rect_gs_src: Option<Box<RectGsSource>>,
+    /// Target formats/blend state for lazy `rectangle_gs` variant of
+    /// no-input-layout `TRIANGLE`-topology PSOs drawn with `RECTANGLE_LIST`
+    /// (D3D12X); containers are rebuilt on demand from `stages` + `layout` so
+    /// ordinary vertex PSOs never clone DXIL/container byte buffers.
+    rect_gs_targets: Option<RenderTargets>,
     rect_gs: std::sync::OnceLock<Option<(Handle, GeometrySizes)>>,
-}
-
-struct RectGsSource {
-    vs_dxil: Vec<u8>,
-    vs_container: Vec<u8>,
-    ps_container: Option<Vec<u8>>,
-    targets: RenderTargets,
 }
 
 impl MetalPipeline {
@@ -208,15 +203,28 @@ impl MetalPipeline {
         if let Some(s) = self.geometry {
             return Some((self.handle, s));
         }
-        let src = self.rect_gs_src.as_deref()?;
+        let targets = self.rect_gs_targets.as_ref()?;
         *self.rect_gs.get_or_init(|| {
             let m = crate::metal::metal()?;
-            let gs = gdk_shader::emit::rectangle_gs(&src.vs_dxil).ok()?;
+            let (vs_shader, vs_vis) = self.stages.first()?;
+            let vs_host = &vs_shader.translated()?.host;
+            let vs_container =
+                with_root_signature(&vs_host.dxil, &self.layout.root.for_stage(*vs_vis).serialize()).ok()?;
+            let ps_container = match self.stages.get(1) {
+                Some((ps_shader, ps_vis)) => {
+                    let ps_host = &ps_shader.translated()?.host;
+                    Some(
+                        with_root_signature(&ps_host.dxil, &self.layout.root.for_stage(*ps_vis).serialize()).ok()?,
+                    )
+                }
+                None => None,
+            };
+            let gs = gdk_shader::emit::rectangle_gs(&vs_host.dxil).ok()?;
             let p = m
                 .render_pipeline(
-                    Program::Geometry { vertex: &src.vs_container, geometry: &gs },
-                    src.ps_container.as_deref(),
-                    &src.targets,
+                    Program::Geometry { vertex: &vs_container, geometry: &gs },
+                    ps_container.as_deref(),
+                    targets,
                     &[],
                 )
                 .ok()?;
@@ -284,6 +292,11 @@ impl Drop for MetalPipeline {
             if h != 0 {
                 crate::metal::memory::bury(h);
             }
+        }
+        if let Some(Some((h, _))) = self.rect_gs.get()
+            && *h != 0
+        {
+            crate::metal::memory::bury(*h);
         }
     }
 }
@@ -516,7 +529,7 @@ impl MetalPipeline {
                     vertex_slots: 0,
                     rect_inputs: Vec::new(),
                     static_samplers: compute_samplers,
-                    rect_gs_src: None,
+                    rect_gs_targets: None,
                     rect_gs: std::sync::OnceLock::new(),
                 })),
                 Err(e) => {
@@ -576,17 +589,12 @@ impl MetalPipeline {
                 return refuse(2, "render pipeline", shaders);
             }
         };
-        let rect_gs_src = if !is_mesh
+        let rect_gs_targets = if !is_mesh
             && inputs.is_empty()
             && geometry.is_none()
             && !host.get(1).is_some_and(|(ps, _)| gdk_shader::emit::needs_vertex_deltas(&ps.dxil))
         {
-            Some(Box::new(RectGsSource {
-                vs_dxil: host[0].0.dxil.clone(),
-                vs_container: containers[0].clone(),
-                ps_container: containers.get(1).cloned(),
-                targets,
-            }))
+            Some(targets)
         } else {
             None
         };
@@ -607,7 +615,7 @@ impl MetalPipeline {
             vertex_slots,
             rect_inputs,
             static_samplers,
-            rect_gs_src,
+            rect_gs_targets,
             rect_gs: std::sync::OnceLock::new(),
         }))
     }

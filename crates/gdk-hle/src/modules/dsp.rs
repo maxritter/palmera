@@ -106,31 +106,59 @@ struct DspJob {
     ticket: u32,
 }
 
-fn dsp_workers() -> &'static [mpsc::Sender<DspJob>] {
-    static WORKERS: OnceLock<Vec<mpsc::Sender<DspJob>>> = OnceLock::new();
+struct InFlightGuard(Arc<(Mutex<u32>, Condvar)>);
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        let (lock, cv) = &*self.0;
+        let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        if *n == 0 {
+            cv.notify_all();
+        }
+    }
+}
+
+fn finish_dsp_job(job: DspJob) {
+    let _guard = InFlightGuard(Arc::clone(&job.in_flight));
+    run_dsp_job(&job);
+}
+
+fn dsp_workers() -> &'static [Option<mpsc::Sender<DspJob>>] {
+    static WORKERS: OnceLock<Vec<Option<mpsc::Sender<DspJob>>>> = OnceLock::new();
     WORKERS.get_or_init(|| {
         (0..DSP_WORKERS)
             .map(|idx| {
                 let (tx, rx) = mpsc::channel::<DspJob>();
-                let _ = std::thread::Builder::new()
+                match std::thread::Builder::new()
                     .name(format!("macbox DSP worker {idx}"))
                     .spawn(move || {
                         #[cfg(windows)]
                         super::apu::promote_audio_thread("dsp-worker");
                         while let Ok(job) = rx.recv() {
-                            run_dsp_job(&job);
-                            let (lock, cv) = &*job.in_flight;
-                            let mut n = lock.lock().unwrap_or_else(|e| e.into_inner());
-                            *n -= 1;
-                            if *n == 0 {
-                                cv.notify_all();
-                            }
+                            finish_dsp_job(job);
                         }
-                    });
-                tx
+                    }) {
+                    Ok(_) => Some(tx),
+                    Err(e) => {
+                        tracing::warn!(idx, error = %e, "audio DSP worker spawn failed; using inline fallback");
+                        None
+                    }
+                }
             })
             .collect()
     })
+}
+
+fn dispatch_dsp_job(worker: Option<&mpsc::Sender<DspJob>>, job: DspJob) {
+    match worker {
+        Some(tx) => {
+            if let Err(mpsc::SendError(job)) = tx.send(job) {
+                finish_dsp_job(job);
+            }
+        }
+        None => finish_dsp_job(job),
+    }
 }
 
 fn run_dsp_job(job: &DspJob) {
@@ -382,7 +410,7 @@ pub extern "system" fn XDspSubmitCommand(
                 ticket: next,
             };
             let workers = dsp_workers();
-            let _ = workers[stream.id % workers.len()].send(job);
+            dispatch_dsp_job(workers[stream.id % workers.len()].as_ref(), job);
             if !ticket.is_null() {
                 // SAFETY: optional out parameter.
                 unsafe { ticket.write(next) };
@@ -590,7 +618,7 @@ mod tests {
             gains: [1.0, 0.0],
             ticket: 1,
         };
-        dsp_workers()[0].send(job).unwrap();
+        dispatch_dsp_job(dsp_workers()[0].as_ref(), job);
         let (lock, cv) = &*in_flight;
         let mut n = lock.lock().unwrap();
         while *n > 0 {
@@ -602,5 +630,39 @@ mod tests {
             let want = input[n - 2] * 0.5 * gain() * (1.0 - n as f32 / 0x400 as f32);
             assert!((output[n] - want).abs() < 1e-3, "sample {n}: {} vs {want}", output[n]);
         }
+    }
+
+    #[test]
+    fn disconnected_dsp_worker_falls_back_inline_without_deadlocking() {
+        let ir = convolve::layout(&[0.0, 0.0, 0.5]);
+        let convolver = Arc::new(Mutex::new(convolve::Convolver::new(&ir).unwrap()));
+        let in_flight = Arc::new((Mutex::new(2u32), Condvar::new()));
+        let status = Box::new(Status {
+            submitted: AtomicU32::new(2),
+            completed: AtomicU32::new(0),
+            reserved: 0,
+            result: AtomicI32::new(S_OK),
+        });
+        let input: Vec<f32> = (0..0x400).map(|i| (i % 5) as f32 / 5.0).collect();
+        let mut output = vec![0f32; 0x400];
+        let (dead_tx, rx) = mpsc::channel::<DspJob>();
+        drop(rx);
+        let make_job = |ticket, out_ptr: *mut f32| DspJob {
+            convolver: Arc::clone(&convolver),
+            in_flight: Arc::clone(&in_flight),
+            status: (&raw const *status) as usize,
+            input: input.as_ptr() as usize,
+            output: out_ptr as usize,
+            samples: 0x400,
+            frames: 0x400,
+            channels: 1,
+            gains: [1.0, 1.0],
+            ticket,
+        };
+        dispatch_dsp_job(Some(&dead_tx), make_job(1, output.as_mut_ptr()));
+        dispatch_dsp_job(None, make_job(2, output.as_mut_ptr()));
+        assert_eq!(*in_flight.0.lock().unwrap(), 0);
+        assert_eq!(status.completed.load(Ordering::Acquire), 2);
+        assert_eq!(status.result.load(Ordering::Acquire), S_OK);
     }
 }

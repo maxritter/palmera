@@ -352,6 +352,37 @@ impl Lower<'_> {
         })
     }
 
+    /// Whether every non-EXEC read of `inst` is a uniform non-mask value equal
+    /// in lower and upper lanes, and lower and upper lanes share the same EXEC
+    /// guard at `(b, i)`.
+    fn same_reads_and_guard(&mut self, b: usize, i: usize, inst: &Inst, check_guard: bool) -> bool {
+        let reads_same = inst.reads.iter().all(|&(r, val)| {
+            if matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1) {
+                return true;
+            }
+            if matches!(r, Reg::S(c) if c == VCC || c == VCC + 1 || c == crate::ir::M0)
+                || self.x.st.masks.contains_key(&val)
+                || self.x.st.highs.contains_key(&val)
+            {
+                return false;
+            }
+            self.same_lane_val(val)
+        });
+        if !reads_same {
+            return false;
+        }
+        if !check_guard {
+            return true;
+        }
+        let Ok(g_lo) = self.guard(b, i) else {
+            return false;
+        };
+        self.swap_lanes();
+        let g_hi = self.guard(b, i);
+        self.swap_lanes();
+        matches!(g_hi, Ok(g) if g == g_lo)
+    }
+
     /// Whether `inst` is a pure VGPR-writing VALU instruction whose reads and
     /// execution guard are identical in lower and upper lanes, so it can run
     /// once and mirror its result to `twin`.
@@ -369,10 +400,156 @@ impl Lower<'_> {
             return false;
         }
         let name = inst.name();
+        if name.starts_with("v_cmp_") || name.starts_with("v_cmpx_") {
+            return self.same_reads_and_guard(b, i, inst, false);
+        }
+        if name == "v_cndmask_b32" {
+            if inst.writes.is_empty()
+                || !inst.writes.iter().all(|&(r, w)| {
+                    matches!(r, Reg::V(_))
+                        && !self.x.st.masks.contains_key(&w)
+                        && !self.x.st.highs.contains_key(&w)
+                })
+            {
+                return false;
+            }
+            let cond_code = match v.src.get(2) {
+                Some(&Operand::Scalar { code, .. }) => Some(code),
+                Some(&Operand::Const(_)) => None,
+                _ => return false,
+            };
+            // Verify non-mask data reads (src0, src1, and guarded dst) match.
+            let data_same = inst.reads.iter().all(|&(r, val)| {
+                if matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1) {
+                    return true;
+                }
+                if let Some(cc) = cond_code
+                    && matches!(r, Reg::S(c) if c == cc || c == cc + 1)
+                {
+                    return true;
+                }
+                if matches!(r, Reg::S(c) if c == VCC || c == VCC + 1 || c == crate::ir::M0)
+                    || self.x.st.masks.contains_key(&val)
+                    || self.x.st.highs.contains_key(&val)
+                {
+                    return false;
+                }
+                self.same_lane_val(val)
+            });
+            if !data_same {
+                return false;
+            }
+            if let Some(cc) = cond_code {
+                let Some(m) = inst.read(Reg::S(cc)).and_then(|mv| {
+                    self.x
+                        .st
+                        .masks
+                        .get(&mv)
+                        .or_else(|| self.x.st.other.get(&mv))
+                        .copied()
+                }) else {
+                    return false;
+                };
+                let c = self.cur;
+                let Ok(c_lo) = self.boolean(m, c) else {
+                    return false;
+                };
+                self.swap_lanes();
+                let c_hi = self.boolean(m, c);
+                self.swap_lanes();
+                if !matches!(c_hi, Ok(ch) if ch == c_lo) {
+                    return false;
+                }
+            }
+            let Ok(g_lo) = self.guard(b, i) else {
+                return false;
+            };
+            self.swap_lanes();
+            let g_hi = self.guard(b, i);
+            self.swap_lanes();
+            return matches!(g_hi, Ok(g) if g == g_lo);
+        }
         if matches!(
             name,
-            "v_cndmask_b32"
-                | "v_div_fmas_f32"
+            "v_add_co_u32"
+                | "v_sub_co_u32"
+                | "v_subrev_co_u32"
+                | "v_add_co_ci_u32"
+                | "v_sub_co_ci_u32"
+                | "v_subrev_co_ci_u32"
+        ) {
+            let carry_out = match v.carry {
+                Some(Operand::Scalar { code, .. }) => Some(code),
+                _ => None,
+            };
+            let carry_in = if name.ends_with("_ci_u32") {
+                match v.src.get(2) {
+                    Some(&Operand::Scalar { code, .. }) => Some(code),
+                    _ => return false,
+                }
+            } else {
+                None
+            };
+            if inst.writes.is_empty()
+                || !inst.writes.iter().all(|&(r, w)| {
+                    matches!(r, Reg::V(_))
+                        && !self.x.st.masks.contains_key(&w)
+                        && !self.x.st.highs.contains_key(&w)
+                        || carry_out
+                            .is_some_and(|cc| matches!(r, Reg::S(c) if c == cc || c == cc + 1))
+                })
+            {
+                return false;
+            }
+            let data_same = inst.reads.iter().all(|&(r, val)| {
+                if matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1) {
+                    return true;
+                }
+                if let Some(cc) = carry_in
+                    && matches!(r, Reg::S(c) if c == cc || c == cc + 1)
+                {
+                    return true;
+                }
+                if matches!(r, Reg::S(c) if c == VCC || c == VCC + 1 || c == crate::ir::M0)
+                    || self.x.st.masks.contains_key(&val)
+                    || self.x.st.highs.contains_key(&val)
+                {
+                    return false;
+                }
+                self.same_lane_val(val)
+            });
+            if !data_same {
+                return false;
+            }
+            if let Some(cc) = carry_in {
+                let Some(m) = inst
+                    .read(Reg::S(cc))
+                    .and_then(|mv| self.x.st.masks.get(&mv).copied())
+                else {
+                    return false;
+                };
+                let c = self.cur;
+                let Ok(c_lo) = self.boolean(m, c) else {
+                    return false;
+                };
+                self.swap_lanes();
+                let c_hi = self.boolean(m, c);
+                self.swap_lanes();
+                if !matches!(c_hi, Ok(ch) if ch == c_lo) {
+                    return false;
+                }
+            }
+            let Ok(g_lo) = self.guard(b, i) else {
+                return false;
+            };
+            self.swap_lanes();
+            let g_hi = self.guard(b, i);
+            self.swap_lanes();
+            return matches!(g_hi, Ok(g) if g == g_lo);
+        }
+        if matches!(
+            name,
+            "v_div_fmas_f32"
                 | "v_div_fmas_f64"
                 | "v_readlane_b32"
                 | "v_readfirstlane_b32"
@@ -400,28 +577,58 @@ impl Lower<'_> {
         {
             return false;
         }
-        let reads_same = inst.reads.iter().all(|&(r, val)| {
-            if matches!(r, Reg::S(c) if c == EXEC || c == EXEC + 1) {
-                return true;
-            }
-            if matches!(r, Reg::S(c) if c == VCC || c == VCC + 1 || c == crate::ir::M0)
-                || self.x.st.masks.contains_key(&val)
-                || self.x.st.highs.contains_key(&val)
-            {
-                return false;
-            }
-            self.same_lane_val(val)
-        });
-        if !reads_same {
+        self.same_reads_and_guard(b, i, inst, true)
+    }
+
+    /// Whether `inst` is a pure read-only buffer, global, or non-derivative
+    /// image load whose operands and execution guard are identical in lower
+    /// and upper lanes, so it can execute once and mirror its result to `twin`.
+    fn can_dedup_load(&mut self, b: usize, i: usize, inst: &Inst) -> bool {
+        if self.waterfall_loads.contains(&(b, i)) {
             return false;
         }
-        let Ok(g_lo) = self.guard(b, i) else {
-            return false;
+        let name = inst.name();
+        let eligible = match &inst.fields {
+            Fields::Buffer {
+                lds, tfe, cache, ..
+            } => {
+                !*lds
+                    && !*tfe
+                    && !cache.glc
+                    && !cache.slc
+                    && (name.starts_with("buffer_load_") || name.starts_with("tbuffer_load_"))
+            }
+            Fields::Flat { lds, cache, .. } => {
+                !*lds && !cache.glc && !cache.slc && name.starts_with("global_load_")
+            }
+            Fields::Image { cache, .. } => {
+                !cache.glc
+                    && !cache.slc
+                    && (name.starts_with("image_load")
+                        || name.starts_with("image_gather")
+                        || name.starts_with("image_get_resinfo")
+                        || name.starts_with("image_sample_l")
+                        || name.starts_with("image_sample_lz")
+                        || name.starts_with("image_sample_c_l")
+                        || name.starts_with("image_sample_c_lz")
+                        || name.starts_with("image_sample_d")
+                        || name.starts_with("image_sample_c_d")
+                        || name == "image_bvh_intersect_ray"
+                        || name == "image_bvh64_intersect_ray")
+            }
+            _ => false,
         };
-        self.swap_lanes();
-        let g_hi = self.guard(b, i);
-        self.swap_lanes();
-        matches!(g_hi, Ok(g) if g == g_lo)
+        if !eligible
+            || inst.writes.is_empty()
+            || !inst.writes.iter().all(|&(r, w)| {
+                matches!(r, Reg::V(_))
+                    && !self.x.st.masks.contains_key(&w)
+                    && !self.x.st.highs.contains_key(&w)
+            })
+        {
+            return false;
+        }
+        self.same_reads_and_guard(b, i, inst, true)
     }
 
     /// Lowers a whole-wave section instruction in paired mode: wave-uniform
@@ -537,6 +744,9 @@ impl Lower<'_> {
             if let Some(&v) = self.low16.get(&w) {
                 t.low16.insert(w, v);
             }
+            if let Some(&v) = self.lane_bits.get(&w) {
+                t.lane_bits.insert(w, v);
+            }
             if let Some(&why) = self.lane_fail.get(&w) {
                 t.lane_fail.insert(w, why);
             }
@@ -612,6 +822,16 @@ impl Lower<'_> {
         }
         if matches!(inst.fields, Fields::Valu(_)) && self.can_dedup_valu(b, i, inst) {
             self.inst(b, i)?;
+            self.mirror(inst);
+            return Ok(());
+        }
+        if matches!(
+            inst.fields,
+            Fields::Buffer { .. } | Fields::Flat { .. } | Fields::Image { .. }
+        ) && self.can_dedup_load(b, i, inst)
+        {
+            self.inst(b, i)?;
+            self.level = self.cur;
             self.mirror(inst);
             return Ok(());
         }

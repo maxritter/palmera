@@ -365,13 +365,14 @@ pub extern "system" fn XApuConnect(
     } else {
         (Vec::new(), Vec::new())
     };
+    let use_sync = workers.is_empty();
     let sync = Mutex::new(SyncDecoders {
-        streams: if worker_count == 0 {
+        streams: if use_sync {
             (0..streams).map(|_| None).collect()
         } else {
             Vec::new()
         },
-        pcm: if worker_count == 0 {
+        pcm: if use_sync {
             vec![0f32; MAX_FRAMES * 2]
         } else {
             Vec::new()
@@ -412,7 +413,7 @@ fn spawn_workers(
     for idx in 0..worker_count {
         let (tx, rx) = mpsc::channel::<WorkerJob>();
         let state = Arc::clone(state);
-        let handle = std::thread::Builder::new()
+        match std::thread::Builder::new()
             .name(format!("macbox APU worker {idx}"))
             .spawn(move || {
                 promote_audio_thread("apu-worker");
@@ -437,10 +438,23 @@ fn spawn_workers(
                         unsafe { SetEvent(event_addr as HANDLE) };
                     }
                 }
-            })
-            .expect("spawn APU worker thread");
-        senders.push(Some(tx));
-        handles.push(handle);
+            }) {
+            Ok(handle) => {
+                senders.push(Some(tx));
+                handles.push(handle);
+            }
+            Err(e) => {
+                tracing::warn!(idx, error = %e, "APU worker spawn failed; falling back to sync decoding");
+                drop(tx);
+                for s in &mut senders {
+                    s.take();
+                }
+                for h in handles.drain(..) {
+                    let _ = h.join();
+                }
+                return (Vec::new(), Vec::new());
+            }
+        }
     }
     (senders, handles)
 }
@@ -594,8 +608,32 @@ pub extern "system" fn XApuEnqueueCommand(
 
     if !connection.workers.is_empty() {
         let idx = stream % connection.workers.len();
-        if let Some(tx) = &connection.workers[idx] {
-            let _ = tx.send(WorkerJob { id, payload });
+        let unsent = match &connection.workers[idx] {
+            Some(tx) => tx.send(WorkerJob { id, payload }).err().map(|e| e.0),
+            None => Some(WorkerJob { id, payload }),
+        };
+        if let Some(job) = unsent {
+            // Worker channel closed unexpectedly: complete inline so `state.queued[stream]`
+            // and the title's result polling/event can never wedge.
+            let result = {
+                let mut sync = connection.sync.lock().unwrap_or_else(|e| e.into_inner());
+                if sync.streams.len() <= stream {
+                    sync.streams.resize_with(stream + 1, || None);
+                }
+                if sync.pcm.len() < MAX_FRAMES * 2 {
+                    sync.pcm.resize(MAX_FRAMES * 2, 0.0);
+                }
+                let SyncDecoders { streams, pcm } = &mut *sync;
+                run_job(job.id, job.payload, connection.options, &mut streams[stream], pcm)
+            };
+            {
+                let mut state = lock(connection);
+                state.results.push_back(result);
+            }
+            if id.options & SIGNAL != 0 && !connection.event.is_null() {
+                // SAFETY: our event.
+                unsafe { SetEvent(connection.event) };
+            }
         }
     } else {
         let result = {
@@ -1179,6 +1217,86 @@ mod tests {
             }
         }
         assert_eq!(results, vec![(DEACTIVATE, S_OK), (PROCESS, INVALID_STREAM)]);
+        assert_eq!(XApuDisconnect(handle), S_OK);
+    }
+
+    #[test]
+    fn disconnected_apu_worker_falls_back_inline_without_wedging() {
+        let mut encoder = OpusEncoder::new(48_000, 1, Application::Audio).unwrap();
+        let input = vec![0.25f32; 960];
+        let mut packet = vec![0u8; 4000];
+        let n = encoder.encode(&input, 960, &mut packet).unwrap();
+
+        let layout = Layout::from_size_align(64 << 10, 16).unwrap();
+        // SAFETY: non-zero layout.
+        let memory = unsafe { std::alloc::alloc_zeroed(layout) };
+        assert!(!memory.is_null());
+        let state = Arc::new(Mutex::new(State {
+            stream_count: 2,
+            queued: vec![0; 2],
+            results: VecDeque::new(),
+            commands: 0,
+            dequeued: 0,
+        }));
+        let (dead_tx, rx) = mpsc::channel::<WorkerJob>();
+        drop(rx);
+        let handle = Box::into_raw(Box::new(Connection {
+            memory,
+            layout,
+            event: std::ptr::null_mut(),
+            options: 0,
+            per_stream: 4,
+            state,
+            sync: Mutex::new(SyncDecoders {
+                streams: Vec::new(),
+                pcm: Vec::new(),
+            }),
+            workers: vec![Some(dead_tx)],
+            worker_threads: Vec::new(),
+        }));
+        // SAFETY: inside `memory`.
+        unsafe { std::ptr::copy_nonoverlapping(packet.as_ptr(), memory, n) };
+        let activate = Activate {
+            id: id(ACTIVATE, 0),
+            channels: 1,
+            init_length: 0,
+            init: std::ptr::null(),
+            start_pitch: 1.0,
+            processing_length: 0,
+            processing: std::ptr::null_mut(),
+        };
+        assert_eq!(
+            XApuEnqueueCommand(handle, (&raw const activate).cast(), std::ptr::null_mut()),
+            S_OK
+        );
+        let proc_cmd = Process {
+            id: id(PROCESS, 0),
+            pitch_ramp: 0.0,
+            target_pitch: 1.0,
+            first_frame: 0,
+            frame_count: 960,
+            input_length: n as u32,
+            input: memory,
+            output_length: 960 * 4,
+            output: memory.wrapping_add(0x1000),
+        };
+        assert_eq!(
+            XApuEnqueueCommand(handle, (&raw const proc_cmd).cast(), std::ptr::null_mut()),
+            S_OK
+        );
+        for expected_kind in [ACTIVATE, PROCESS] {
+            let mut res = std::mem::MaybeUninit::<ApuResult>::zeroed();
+            assert_eq!(XApuDequeueResult(handle, res.as_mut_ptr()), S_OK);
+            // SAFETY: initialized by `XApuDequeueResult`.
+            let r = unsafe { res.assume_init() };
+            let (kind, err, frames) = (r.id.kind, r.error, r.frames);
+            assert_eq!((kind, err), (expected_kind, S_OK));
+            if kind == PROCESS {
+                assert_eq!(frames, 960);
+            }
+        }
+        // SAFETY: valid connection handle.
+        assert_eq!(lock(unsafe { &*handle }).queued[0], 0);
         assert_eq!(XApuDisconnect(handle), S_OK);
     }
 }

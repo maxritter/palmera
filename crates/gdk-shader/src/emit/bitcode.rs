@@ -167,6 +167,8 @@ enum Op {
     AtomicRmw(Rmw, V, V),
     /// Pointer, expected, new; returns `{i32, i1}`.
     CmpXchg(V, V, V),
+    /// Stack allocation in address space 0: element count (`i32 1`).
+    Alloca(V),
 }
 
 #[derive(Debug, Clone)]
@@ -243,6 +245,9 @@ pub(crate) struct Module {
     /// calls through these handles are pure for `bitcode::opt` CSE across
     /// blocks and stores.
     pub immutable_handles: crate::structure::Set<V>,
+    /// Unfilled SSA phis proven to have no constant incoming arms (so
+    /// `maybe_constant` does not treat every loop/join value as a constant).
+    pub non_const_phis: crate::structure::Set<V>,
 }
 
 impl Module {
@@ -337,7 +342,7 @@ impl Module {
             if let Some(&r) = seen.get(&v) {
                 return r;
             }
-            if seen.len() > 256 {
+            if seen.len() > 1024 {
                 return true;
             }
             seen.insert(v, true);
@@ -351,7 +356,15 @@ impl Module {
                     let name = &m.funcs[*f as usize].name;
                     ["unary.", "binary.", "tertiary."].iter().any(|k| name.starts_with(&format!("dx.op.{k}"))) && all(args)
                 }
-                Op::Phi(_) => true,
+                Op::Phi(inc) => {
+                    if m.non_const_phis.contains(&v) {
+                        false
+                    } else if inc.is_empty() {
+                        true
+                    } else {
+                        inc.iter().any(|&(x, _)| walk(m, x, seen))
+                    }
+                }
                 _ => false,
             };
             seen.insert(v, r);
@@ -367,7 +380,7 @@ impl Module {
         let V::Inst(i) = v else { return false };
         let inst = &self.insts[i as usize];
         let args = match &inst.op {
-            Op::Bin(Bin::Add | Bin::Sub | Bin::Mul, a, b) => vec![*a, *b],
+            Op::Bin(Bin::Add | Bin::Sub | Bin::Mul | Bin::SDiv, a, b) => vec![*a, *b],
             Op::Call(f, args) if self.funcs[*f as usize].name.starts_with("dx.op.tertiary.") && self.int_value(args[0]) == Some(46) => args[1..].to_vec(),
             _ => return false,
         };
@@ -544,6 +557,41 @@ impl Module {
         let ty = self.ptr_in(elem, space);
         let zero = self.i32(0);
         self.push(block, ty, Op::Gep(arr, ptr, vec![zero, index]))
+    }
+    /// Function-local scalar slot in address space 0, placed at the start of
+    /// the entry block so host compilers promote it to SSA registers (`mem2reg`).
+    pub fn alloca_entry(&mut self, elem: Ty) -> V {
+        let ptr_ty = self.ptr_in(elem, 0);
+        let one = self.i32(1);
+        let id = self.insts.len() as u32;
+        self.insts.push(Inst {
+            ty: ptr_ty,
+            op: Op::Alloca(one),
+        });
+        let pos = self.blocks[0]
+            .body
+            .iter()
+            .position(|&i| !matches!(self.insts[i as usize].op, Op::Alloca(_)))
+            .unwrap_or(self.blocks[0].body.len());
+        self.blocks[0].body.insert(pos, id);
+        V::Inst(id)
+    }
+    /// Stores a constant initial `value` into an entry-block `alloca` slot,
+    /// placed right after the entry block's leading `alloca` instructions so
+    /// every path observes the initial value before any load.
+    pub fn store_entry(&mut self, ptr: V, value: V) {
+        let void = self.void();
+        let id = self.insts.len() as u32;
+        self.insts.push(Inst {
+            ty: void,
+            op: Op::Store(ptr, value),
+        });
+        let pos = self.blocks[0]
+            .body
+            .iter()
+            .position(|&i| !matches!(self.insts[i as usize].op, Op::Alloca(_)))
+            .unwrap_or(self.blocks[0].body.len());
+        self.blocks[0].body.insert(pos, id);
     }
     pub fn load(&mut self, block: usize, ptr: V) -> V {
         let TypeDef::Ptr(ty, _) = self.types[self.type_of(ptr).0 as usize] else {
@@ -1803,6 +1851,19 @@ impl Module {
                     Op::CmpXchg(p, c, n) => {
                         w.record(46, &[rel(*p), rel(*c), rel(*n), 0, 6, 1, 6, 0]);
                     }
+                    // LLVM 3.7 `FUNC_CODE_INST_ALLOCA` (19): pointer type, size
+                    // type, absolute size value id, alignment `log2(4) + 1 = 3`.
+                    Op::Alloca(size) => {
+                        w.record(
+                            19,
+                            &[
+                                u64::from(inst.ty.0),
+                                u64::from(self.type_of(*size).0),
+                                u64::from(abs(*size)),
+                                3,
+                            ],
+                        );
+                    }
                 }
                 if Some(inst.ty) != void_ty {
                     inst_id += 1;
@@ -1928,7 +1989,7 @@ fn for_each_operand(op: &Op, mut f: impl FnMut(V)) {
             f(*a);
             f(*b);
         }
-        Op::Cast(_, v) | Op::Extract(v, _) | Op::Load(v) => f(*v),
+        Op::Cast(_, v) | Op::Extract(v, _) | Op::Load(v) | Op::Alloca(v) => f(*v),
         Op::Select(a, b, c) | Op::CmpXchg(a, b, c) => {
             f(*a);
             f(*b);

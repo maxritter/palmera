@@ -363,6 +363,10 @@ pub(crate) struct Recording {
     pass_vb_valid: u32,
     /// True once a draw in the currently open render pass used a depth-writing pipeline.
     pass_wrote_depth: bool,
+    /// Base `MetalTexture` handles of the open or most recently closed render
+    /// pass's color & depth attachments (cleared on compute/clear/segment close).
+    last_pass_handles: [Handle; 9],
+    last_pass_handles_len: u8,
     /// Epoch-validated per-segment wrap & root-view translation caches (cleared
     /// on segment close or `unmap_epoch` change so every hit is already pinned
     /// in `self.current.pins`; `grow_epoch` clears only `root_entries`).
@@ -840,6 +844,43 @@ impl Recording {
         Some(p)
     }
 
+    fn record_last_pass_handles(&mut self) {
+        let mut n = 0usize;
+        for c in self.colors.iter().flatten() {
+            if let Some(t) = crate::metal::texture::texture(c.resource)
+                && n < 8
+            {
+                self.last_pass_handles[n] = t.handle;
+                n += 1;
+            }
+        }
+        if let Some(d) = self.depth
+            && let Some(t) = crate::metal::texture::texture(d.resource)
+            && n < 9
+        {
+            self.last_pass_handles[n] = t.handle;
+            n += 1;
+        }
+        self.last_pass_handles_len = n as u8;
+    }
+
+    fn touches_last_pass_attachment(&self, res: This) -> bool {
+        let n = self.last_pass_handles_len as usize;
+        if n == 0 {
+            return true;
+        }
+        if self.pass.is_some()
+            && (self.colors.iter().flatten().any(|c| c.resource == res)
+                || self.depth.is_some_and(|d| d.resource == res))
+        {
+            return true;
+        }
+        let Some(th) = crate::metal::texture::texture(res).map(|t| t.handle) else {
+            return false;
+        };
+        self.last_pass_handles[..n].contains(&th)
+    }
+
     fn end_pass(&mut self) {
         if self.pass.take().is_some() {
             self.current.stream.end_pass();
@@ -867,6 +908,7 @@ impl Recording {
 
     fn emit_clear(&mut self, c: PendingClear) {
         self.flush_compute_wave();
+        self.last_pass_handles_len = 0;
         let mut a = c.a;
         let first = a.slice;
         let layered = c.slice_count > 1 && c.tex.kind != crate::metal::texture::kind::THREE;
@@ -1254,6 +1296,7 @@ impl Recording {
         self.flush_pending_clears();
         self.end_pass();
         self.flush_compute_wave();
+        self.last_pass_handles_len = 0;
         if !self.texback_targets.is_empty() {
             self.current.stream.barrier();
             for target in self.texback_targets.drain(..) {
@@ -1917,6 +1960,7 @@ impl Recording {
         );
         self.pass = Some(key);
         self.reset_pass_state();
+        self.record_last_pass_handles();
         true
     }
 
@@ -2762,10 +2806,18 @@ extern "system" fn dispatch_x(this: This, x: u32, y: u32, z: u32, flags: u32) {
 /// pass's fragment stage (`waitForFence:rfence beforeStages:Fragment`).
 const BARRIER_RENDER_FRAG_ONLY_BIT: u64 = 1u64 << 37;
 
+/// Header flag on `Kind::Barrier` (matching `K_BARRIER_NO_ATT_HAZARD` in
+/// `metal-bridge.sh`): no barrier in this batch transitions a color or depth
+/// attachment of the preceding render pass out of a tile-only write state, so
+/// `K_END_PASS` can safely merge consecutive same-target passes across it
+/// without risking Apple Silicon TBDR bindless depth/color sampling hazards.
+const BARRIER_NO_ATT_HAZARD_BIT: u64 = 1u64 << 38;
+
 extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barrier) -> u32 {
     let mut syncs: Vec<(Arc<MetalTexture>, bool)> = Vec::new();
     let mut touched: Vec<This> = Vec::new();
     let mut target_break_touched: Vec<This> = Vec::new();
+    let mut att_write_break_touched: Vec<This> = Vec::new();
     let mut global_barrier = count == 0 || barriers.is_null();
     let mut ends_pass = global_barrier;
     let mut hard_global = global_barrier;
@@ -2835,6 +2887,7 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                     }
                     if !is_buf {
                         all_buffers = false;
+                        att_write_break_touched.push(b.first);
                     }
                 }
                 continue;
@@ -2874,6 +2927,9 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                     || (before == 0x4 && after == 0x4));
             if !stays_in_tile {
                 target_break_touched.push(b.first);
+                if before == 0 || (before & (0x4 | 0x10)) != 0 {
+                    att_write_break_touched.push(b.first);
+                }
             }
             let tex = crate::metal::texture::texture(b.first);
             let is_buf_res = crate::resource::buffer_bytes(b.first).is_some();
@@ -2973,6 +3029,11 @@ extern "system" fn barrier(this: This, count: u32, barriers: *const super::Barri
                 flags |= crate::metal::Stream::BARRIER_NO_RENDER_BIT;
             } else if !global_barrier && needs_render_barrier && render_frag_only {
                 flags |= BARRIER_RENDER_FRAG_ONLY_BIT;
+            }
+            let hits_last_att = !att_write_break_touched.is_empty()
+                && att_write_break_touched.iter().any(|&res| r.touches_last_pass_attachment(res));
+            if !global_barrier && !hits_last_att && syncs.is_empty() {
+                flags |= BARRIER_NO_ATT_HAZARD_BIT;
             }
             if wave_plan_enabled() && r.wave.active && !hard_global && syncs.is_empty() && r.pass.is_none() {
                 if needs_compute_barrier {
@@ -3076,6 +3137,7 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
     let mut needs_compute_barrier = false;
     let mut needs_render_barrier = false;
     let mut touched: Vec<This> = Vec::new();
+    let mut att_write_break_touched: Vec<This> = Vec::new();
     let mut syncs: Vec<(Arc<MetalTexture>, bool)> = Vec::new();
 
     // SAFETY: the title passes `count` 16-byte `D3D12_BARRIER_GROUP` entries.
@@ -3139,6 +3201,9 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
                         continue;
                     }
                     touched.push(tb.resource);
+                    if tb.access_before == 0 || (tb.access_before & (0x8 | 0x20)) != 0 {
+                        att_write_break_touched.push(tb.resource);
+                    }
                     let tex = crate::metal::texture::texture(tb.resource);
                     let before_uav = tb.access_before & ACCESS_UAV != 0;
                     let after_uav = tb.access_after & ACCESS_UAV != 0;
@@ -3242,6 +3307,11 @@ extern "system" fn barrier_groups(this: This, count: u32, groups_ptr: *const u8)
             }
             if !global_barrier && !needs_render_barrier {
                 flags |= crate::metal::Stream::BARRIER_NO_RENDER_BIT;
+            }
+            let hits_last_att = !att_write_break_touched.is_empty()
+                && att_write_break_touched.iter().any(|&res| r.touches_last_pass_attachment(res));
+            if !global_barrier && !hits_last_att && syncs.is_empty() {
+                flags |= BARRIER_NO_ATT_HAZARD_BIT;
             }
             if wave_plan_enabled() && r.wave.active && !global_barrier && syncs.is_empty() && r.pass.is_none() {
                 if needs_compute_barrier {

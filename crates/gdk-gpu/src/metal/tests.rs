@@ -153,13 +153,15 @@ fn pipeline_archive_shards_are_written_then_hit_and_their_failures_reported() {
     }
     let exe = std::env::current_exe().unwrap();
     let mut outcome = Ok(());
-    for (phase, cache) in [("write", &good), ("hit", &good), ("blocked", &blocked)] {
-        let out = std::process::Command::new(&exe)
-            .args(["--exact", &format!("metal::tests::{NAME}"), "--nocapture", "--test-threads=1"])
+    for (phase, cache) in [("write", &good), ("hit", &good), ("reload", &good), ("blocked", &blocked)] {
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["--exact", &format!("metal::tests::{NAME}"), "--nocapture", "--test-threads=1"])
             .env(ARCHIVE_PHASE, phase)
-            .env("MACBOX_METAL_CACHE", cache)
-            .output()
-            .unwrap();
+            .env("MACBOX_METAL_CACHE", cache);
+        if phase == "reload" {
+            cmd.env("MACBOX_METAL_ARCHIVE_IDLE_S", "1");
+        }
+        let out = cmd.output().unwrap();
         let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         if !out.status.success() || !text.contains("1 passed") {
             outcome = Err(format!("phase {phase} failed:\n{text}"));
@@ -203,6 +205,18 @@ fn archive_phase(phase: &str) {
             draw();
             let after = m.archive_stats(false);
             assert!(after.hits > before.hits, "the pipeline was not found in the shard: {after:?}");
+            assert_eq!(after.misses, before.misses, "{after:?}");
+        }
+        "reload" => {
+            assert_eq!(before.shards_loaded, 1, "{before:?}");
+            // Wait past MACBOX_METAL_ARCHIVE_IDLE_S=1 and flush to exercise
+            // idle archive unload + page-cache eviction, then verify on-demand
+            // parallel reload still hits the shard with zero misses.
+            std::thread::sleep(std::time::Duration::from_millis(1200));
+            let _ = m.archive_stats(true);
+            draw();
+            let after = m.archive_stats(false);
+            assert!(after.hits > before.hits, "reloaded archive missed pipeline: {after:?}");
             assert_eq!(after.misses, before.misses, "{after:?}");
         }
         "blocked" => {
@@ -2247,7 +2261,11 @@ fn merged_render_passes_preserve_tile_content_across_barrier() {
     s.barrier_scoped(Stream::BARRIER_NO_INDIRECT_BIT | Stream::BARRIER_SCOPE_BUF_ONLY_BIT);
     s.pass(&[(load_att, [0.0; 4])], None, None, (32, 32), 1, 1);
     s.end_pass();
-    // Render texture/target barrier: must split the encoder to flush tiles.
+    // Unrelated-texture barrier (`K_BARRIER_NO_ATT_HAZARD`): also eligible for merging.
+    s.barrier_scoped(Stream::BARRIER_NO_INDIRECT_BIT | Stream::BARRIER_SCOPE_TEX_ONLY_BIT | (1u64 << 38));
+    s.pass(&[(load_att, [0.0; 4])], None, None, (32, 32), 1, 1);
+    s.end_pass();
+    // Attachment-touching render texture/target barrier: must split the encoder to flush tiles.
     s.barrier_scoped(Stream::BARRIER_NO_INDIRECT_BIT | Stream::BARRIER_SCOPE_TEX_ONLY_BIT);
     s.pass(&[(load_att, [0.0; 4])], None, None, (32, 32), 1, 1);
     s.end_pass();
@@ -2261,6 +2279,86 @@ fn merged_render_passes_preserve_tile_content_across_barrier() {
     assert!((i32::from(px[0]) - 64).abs() <= 2 && (i32::from(px[1]) - 128).abs() <= 2 && (i32::from(px[2]) - 191).abs() <= 2, "px={px:?}");
     m.release(rt.handle);
     m.release(rb.handle);
+}
+
+/// Ten disjoint-target barrier-free render passes (exceeding the 8-fence
+/// parallel render pool) and inline compute `uint4` buffer copy/fill + 2D
+/// texture copies (float and uint) execute cleanly with bit-exact outputs.
+#[test]
+fn parallel_disjoint_render_passes_and_inline_compute_copies_are_exact() {
+    let Some(m) = bridge("parallel_disjoint_render_passes_and_inline_compute_copies_are_exact") else { return };
+    let errors_before = m.errors();
+    let mut rts = Vec::with_capacity(10);
+    for _ in 0..10 {
+        rts.push(
+            m.texture(TextureArgs {
+                kind: texture::kind::TWO, format: format::mtl::RGBA8_UNORM, width: 16, height: 16,
+                usage: 1 | 2 | 4, storage: 2, ..Default::default()
+            }).expect("rt"),
+        );
+    }
+    let tex_dst_f = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::RGBA8_UNORM, width: 16, height: 16,
+        usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("tex_dst_f");
+    let tex_src_u = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::R32_UINT, width: 16, height: 16,
+        usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("tex_src_u");
+    let tex_dst_u = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::R32_UINT, width: 16, height: 16,
+        usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("tex_dst_u");
+    const BUF_LEN: usize = 512 * 1024;
+    let b0 = m.new_buffer(BUF_LEN).expect("b0");
+    let b1 = m.new_buffer(BUF_LEN).expect("b1");
+    let rb = m.new_buffer(65536).expect("rb");
+
+    let mut s = Stream::default();
+    // 10 disjoint barrier-free render passes exercise parallel rfence pooling and wrap-around join.
+    for (i, rt) in rts.iter().enumerate() {
+        let v = (i as f32 + 1.0) / 16.0;
+        let att = stream::Attachment { texture: rt.handle, load: 1, store: 0, ..Default::default() };
+        s.pass(&[(att, [v, 0.5, 0.25, 1.0])], None, None, (16, 16), 1, 1);
+        s.end_pass();
+    }
+    // Enter compute via clear_uav, then run inline uint4 fill/copy (512 KiB) and 2D texture copies.
+    s.clear_uav(2, tex_src_u.handle, 0, 16 | (16 << 32), 1, [0x1357_9bdf, 0, 0, 0]);
+    s.fill(b0.handle, 0, BUF_LEN as u64, 0x5a);
+    s.copy((b0.handle, 0), (b1.handle, 0), BUF_LEN as u64);
+    s.copy_texture((rts[9].handle, 0, 0), [0; 3], [16, 16, 1], (tex_dst_f.handle, 0, 0), [0; 3]);
+    s.copy_texture((tex_src_u.handle, 0, 0), [0; 3], [16, 16, 1], (tex_dst_u.handle, 0, 0), [0; 3]);
+    s.barrier();
+    // Read back all 10 RTs + copied float & uint textures into disjoint 4 KiB slices of `rb`.
+    for (i, rt) in rts.iter().enumerate() {
+        s.download(rt.handle, 0, 0, [0; 3], [16, 16, 1], rb.handle, (i as u64) * 4096, 256, 4096);
+    }
+    s.download(tex_dst_f.handle, 0, 0, [0; 3], [16, 16, 1], rb.handle, 10 * 4096, 256, 4096);
+    s.download(tex_dst_u.handle, 0, 0, [0; 3], [16, 16, 1], rb.handle, 11 * 4096, 256, 4096);
+
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), errors_before, "GPU error in parallel render / inline copy test");
+
+    // SAFETY: GPU finished; inspect readbacks and 512 KiB copied buffer.
+    unsafe {
+        for i in 0..10usize {
+            let px = std::slice::from_raw_parts((rb.cpu + i * 4096) as *const u8, 4);
+            let want = (((i as f32 + 1.0) / 16.0) * 255.0).round() as i32;
+            assert!((i32::from(px[0]) - want).abs() <= 2 && (i32::from(px[1]) - 128).abs() <= 2, "rt[{i}]={px:?}");
+        }
+        let fpx = std::slice::from_raw_parts((rb.cpu + 10 * 4096) as *const u8, 4);
+        assert!((i32::from(fpx[0]) - 159).abs() <= 2 && (i32::from(fpx[1]) - 128).abs() <= 2, "tex_dst_f={fpx:?}");
+        let upx = *((rb.cpu + 11 * 4096) as *const u32);
+        assert_eq!(upx, 0x1357_9bdf, "tex_dst_u");
+        let b1_words = std::slice::from_raw_parts(b1.cpu as *const u32, BUF_LEN / 4);
+        assert_eq!(b1_words[0], 0x5a5a_5a5a, "b1 start");
+        assert_eq!(b1_words[BUF_LEN / 4 - 1], 0x5a5a_5a5a, "b1 end");
+    }
+    for rt in rts { m.release(rt.handle); }
+    for h in [tex_dst_f.handle, tex_src_u.handle, tex_dst_u.handle, b0.handle, b1.handle, rb.handle] {
+        m.release(h);
+    }
 }
 
 /// Coalesced Metal command buffers can carry many title lists' indirect draws
@@ -2431,6 +2529,274 @@ fn metalfx_frame_interpolator_sanitizes_sentinel_motion_vectors() {
     assert!(r.is_finite() && g.is_finite() && b.is_finite(), "non-finite FG pixel ({r}, {g}, {b})");
     assert!((r - 1.0).abs() < 0.2 && (g - 0.5).abs() < 0.2 && (b - 0.25).abs() < 0.2, "unexpected FG pixel ({r}, {g}, {b})");
     for hnd in [prev.handle, curr.handle, depth.handle, motion.handle, out.handle, rb.handle] {
+        m.release(hnd);
+    }
+}
+
+/// Native `K_SYNC_DEPTH` write-syncs (`mode 0/2/4` via compute-to-scratch),
+/// `MTLTextureType2DArray` batched inline `K_COPY_TEXTURE`, and transitive
+/// multi-copy buffer RAW chains (`b0->b1`, `b2->b3`, `b1->b4`) execute with
+/// zero GPU errors and bit-exact outputs.
+#[test]
+fn native_depth_sync_compute_stage_and_2darray_inline_copies_are_exact() {
+    let Some(m) = bridge("native_depth_sync_compute_stage_and_2darray_inline_copies_are_exact") else { return };
+    let errors_before = m.errors();
+    let (w, h) = (32u32, 32u32);
+    let make_2d = |fmt: u64, usage: u64| {
+        m.texture(TextureArgs {
+            kind: texture::kind::TWO, format: fmt, width: u64::from(w), height: u64::from(h),
+            usage, storage: 2, ..Default::default()
+        }).expect("tex2d")
+    };
+    let twin_d16 = make_2d(format::mtl::R16_UINT, 1 | 2);
+    let out_d16 = make_2d(format::mtl::R16_UINT, 1 | 2);
+    let depth_16 = make_2d(format::mtl::DEPTH16_UNORM, 1 | 4);
+    let twin_d32 = make_2d(format::mtl::R32_UINT, 1 | 2);
+    let out_d32 = make_2d(format::mtl::R32_UINT, 1 | 2);
+    let depth_32 = make_2d(format::mtl::DEPTH32_FLOAT, 1 | 4);
+    let twin_s8 = make_2d(format::mtl::R8_UINT, 1 | 2);
+    let out_s8 = make_2d(format::mtl::R8_UINT, 1 | 2);
+    let ds_32_8 = make_2d(format::mtl::DEPTH32_FLOAT_STENCIL8, 1 | 4 | 16);
+    let ds_st_view = m.texture_view(ViewArgs {
+        texture: ds_32_8.handle,
+        format: format::mtl::X32_STENCIL8,
+        kind: texture::kind::TWO,
+        level: 0,
+        levels: 1,
+        slice: 0,
+        slices: 1,
+        ..Default::default()
+    }).expect("stencil view");
+
+    let arr_src = m.texture(TextureArgs {
+        kind: texture::kind::TWO_ARRAY, format: format::mtl::R32_UINT,
+        width: 16, height: 16, layers: 4, usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("arr_src");
+    let arr_dst = m.texture(TextureArgs {
+        kind: texture::kind::TWO_ARRAY, format: format::mtl::R32_UINT,
+        width: 16, height: 16, layers: 4, usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("arr_dst");
+    let arr_f_src = m.texture(TextureArgs {
+        kind: texture::kind::TWO_ARRAY, format: format::mtl::RGBA8_UNORM,
+        width: 16, height: 16, layers: 4, usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("arr_f_src");
+    let arr_f_dst = m.texture(TextureArgs {
+        kind: texture::kind::TWO_ARRAY, format: format::mtl::RGBA8_UNORM,
+        width: 16, height: 16, layers: 4, usage: 1 | 2, storage: 2, ..Default::default()
+    }).expect("arr_f_dst");
+
+    let b0 = m.new_buffer(4096).expect("b0");
+    let b1 = m.new_buffer(4096).expect("b1");
+    let b2 = m.new_buffer(4096).expect("b2");
+    let b3 = m.new_buffer(4096).expect("b3");
+    let b4 = m.new_buffer(4096).expect("b4");
+    let rb = m.new_buffer(65536).expect("rb");
+
+    let d32_bits: u32 = 0.375f32.to_bits();
+    let d16_val: u32 = 0x8000;
+    let s8_val: u32 = 0xa5;
+
+    let mut s = Stream::default();
+    // 1. Seed twin UAVs inside compute, then run native write-syncs (modes 0/2/4) -> read-syncs (1/3/5).
+    s.clear_uav(2, twin_d16.handle, 0, u64::from(w) | (u64::from(h) << 32), 1, [d16_val, 0, 0, 0]);
+    s.clear_uav(2, twin_d32.handle, 0, u64::from(w) | (u64::from(h) << 32), 1, [d32_bits, 0, 0, 0]);
+    s.clear_uav(2, twin_s8.handle, 0, u64::from(w) | (u64::from(h) << 32), 1, [s8_val, 0, 0, 0]);
+    s.sync_depth(0, twin_d16.handle, depth_16.handle, w, h);
+    s.sync_depth(2, twin_d32.handle, depth_32.handle, w, h);
+    s.sync_depth(4, twin_s8.handle, ds_32_8.handle, w, h);
+    s.sync_depth(1, depth_16.handle, out_d16.handle, w, h);
+    s.sync_depth(3, depth_32.handle, out_d32.handle, w, h);
+    s.sync_depth(5, ds_st_view.handle, out_s8.handle, w, h);
+
+    // 2. Seed 2DArray uint + float textures and batch 4 disjoint slice copies + same-texture cross-slice copy.
+    s.clear_uav(5, arr_src.handle, 0, 16 | (16 << 32), 4, [0x2468_ace0, 0, 0, 0]);
+    s.clear_uav(4, arr_f_src.handle, 0, 16 | (16 << 32), 4, [0.25f32.to_bits(), 0.75f32.to_bits(), 0.5f32.to_bits(), 1.0f32.to_bits()]);
+    for sl in 0..4u32 {
+        s.copy_texture((arr_src.handle, 0, sl), [0; 3], [16, 16, 1], (arr_dst.handle, 0, sl), [0; 3]);
+    }
+    s.copy_texture((arr_f_src.handle, 0, 1), [0; 3], [16, 16, 1], (arr_f_dst.handle, 0, 2), [0; 3]);
+    s.copy_texture((arr_f_dst.handle, 0, 2), [0; 3], [16, 16, 1], (arr_f_dst.handle, 0, 3), [0; 3]);
+
+    // 3. Transitive RAW chain (`b0->b1`, `b2->b3`, `b1->b4`) inside compute: `b4` must see `b0`'s bytes.
+    s.fill(b0.handle, 0, 4096, 0x3c);
+    s.fill(b1.handle, 0, 4096, 0x00);
+    s.fill(b2.handle, 0, 4096, 0x7e);
+    s.fill(b4.handle, 0, 4096, 0x00);
+    s.copy((b0.handle, 0), (b1.handle, 0), 4096);
+    s.copy((b2.handle, 0), (b3.handle, 0), 4096);
+    s.copy((b1.handle, 0), (b4.handle, 0), 4096);
+    s.barrier();
+
+    s.download(out_d16.handle, 0, 0, [0; 3], [w, h, 1], rb.handle, 0, 256, 8192);
+    s.download(out_d32.handle, 0, 0, [0; 3], [w, h, 1], rb.handle, 8192, 256, 8192);
+    s.download(out_s8.handle, 0, 0, [0; 3], [w, h, 1], rb.handle, 16384, 256, 8192);
+    s.download(arr_dst.handle, 0, 3, [0; 3], [16, 16, 1], rb.handle, 24576, 256, 4096);
+    s.download(arr_f_dst.handle, 0, 3, [0; 3], [16, 16, 1], rb.handle, 28672, 256, 4096);
+
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), errors_before, "GPU errors in depth sync / 2DArray copy test");
+
+    // SAFETY: GPU completed; verify bit-exact readbacks.
+    unsafe {
+        let got_d16 = *(rb.cpu as *const u16);
+        assert_eq!(u32::from(got_d16), d16_val, "native D16 write->read sync mismatch");
+        let got_d32 = *((rb.cpu + 8192) as *const u32);
+        assert_eq!(got_d32, d32_bits, "native D32 write->read sync mismatch");
+        let got_s8 = *((rb.cpu + 16384) as *const u8);
+        assert_eq!(u32::from(got_s8), s8_val, "native S8 write->read sync mismatch");
+        let got_arr_u = *((rb.cpu + 24576) as *const u32);
+        assert_eq!(got_arr_u, 0x2468_ace0, "2DArray uint slice 3 copy mismatch");
+        let got_arr_f = std::slice::from_raw_parts((rb.cpu + 28672) as *const u8, 4);
+        assert!(
+            (i32::from(got_arr_f[0]) - 64).abs() <= 2
+                && (i32::from(got_arr_f[1]) - 191).abs() <= 2
+                && (i32::from(got_arr_f[2]) - 128).abs() <= 2,
+            "2DArray float cross-slice copy mismatch: {got_arr_f:?}"
+        );
+        let b3_w = *(b3.cpu as *const u32);
+        let b4_w = *(b4.cpu as *const u32);
+        assert_eq!(b3_w, 0x7e7e_7e7e, "b3 mismatch");
+        assert_eq!(b4_w, 0x3c3c_3c3c, "transitive RAW b0->b1->b4 missed barrier");
+    }
+
+    for hnd in [
+        twin_d16.handle, out_d16.handle, depth_16.handle,
+        twin_d32.handle, out_d32.handle, depth_32.handle,
+        twin_s8.handle, out_s8.handle, ds_st_view.handle, ds_32_8.handle,
+        arr_src.handle, arr_dst.handle, arr_f_src.handle, arr_f_dst.handle,
+        b0.handle, b1.handle, b2.handle, b3.handle, b4.handle, rb.handle,
+    ] {
+        m.release(hnd);
+    }
+}
+
+/// Eighteen disjoint barrier-free render passes (exercising the 32-fence
+/// parallel render pool) and `fg_snap_r32f_mv` tiled depth clamping on a
+/// non-multiple-of-16 grid (`136x136`) stay bit-exact and finite.
+#[test]
+fn parallel_render_pool_32_and_fg_tile_snap_edge_clamping() {
+    let Some(m) = bridge("parallel_render_pool_32_and_fg_tile_snap_edge_clamping") else { return };
+    let errors_before = m.errors();
+    let mut rts = Vec::with_capacity(18);
+    for _ in 0..18 {
+        rts.push(
+            m.texture(TextureArgs {
+                kind: texture::kind::TWO, format: format::mtl::RGBA8_UNORM, width: 16, height: 16,
+                usage: 1 | 4, storage: 2, ..Default::default()
+            }).expect("rt"),
+        );
+    }
+    let rb = m.new_buffer(18 * 4096).expect("rb");
+    let mut s = Stream::default();
+    for (i, rt) in rts.iter().enumerate() {
+        let v = (i as f32 + 1.0) / 20.0;
+        let att = stream::Attachment { texture: rt.handle, load: 1, store: 0, ..Default::default() };
+        s.pass(&[(att, [v, 0.25, 0.75, 1.0])], None, None, (16, 16), 1, 1);
+        s.end_pass();
+    }
+    s.barrier();
+    for (i, rt) in rts.iter().enumerate() {
+        s.download(rt.handle, 0, 0, [0; 3], [16, 16, 1], rb.handle, (i as u64) * 4096, 256, 4096);
+    }
+    let serial = m.submit(&mut s).expect("submit 18 rts");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "18-RT submit timed out");
+    assert_eq!(m.errors(), errors_before, "GPU errors in 18-RT parallel pass test");
+    // SAFETY: GPU finished; check all 18 disjoint RTs.
+    unsafe {
+        for i in 0..18usize {
+            let px = std::slice::from_raw_parts((rb.cpu + i * 4096) as *const u8, 4);
+            let want = (((i as f32 + 1.0) / 20.0) * 255.0).round() as i32;
+            assert!((i32::from(px[0]) - want).abs() <= 2, "rt[{i}]={px:?} want={want}");
+        }
+    }
+    for rt in rts {
+        m.release(rt.handle);
+    }
+    m.release(rb.handle);
+
+    // Non-multiple-of-16 (136x136) FG interpolation exercises `tg_d[18][18]` halo clamping on partial edge tiles.
+    let (w, h) = (136u32, 136u32);
+    let make_col = || {
+        m.texture(TextureArgs {
+            kind: texture::kind::TWO, format: format::mtl::RGBA16_FLOAT,
+            width: u64::from(w), height: u64::from(h), usage: 1 | 4, storage: 0, ..Default::default()
+        }).expect("col")
+    };
+    let prev = make_col();
+    let curr = make_col();
+    let depth = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::R32_FLOAT,
+        width: u64::from(w), height: u64::from(h), usage: 1, storage: 0, ..Default::default()
+    }).expect("depth");
+    let motion = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::RG16_FLOAT,
+        width: u64::from(w), height: u64::from(h), usage: 1, storage: 0, ..Default::default()
+    }).expect("motion");
+    let out = m.texture(TextureArgs {
+        kind: texture::kind::TWO, format: format::mtl::RGBA16_FLOAT,
+        width: u64::from(w), height: u64::from(h), usage: 1 | 2 | 4, storage: 2, ..Default::default()
+    }).expect("out");
+    let bpr = (w * 8).next_multiple_of(256);
+    let fg_rb = m.new_buffer((bpr * h).next_multiple_of(65536) as usize).expect("fg_rb");
+    let mut col_px = vec![0u16; (w * h * 4) as usize];
+    for px in col_px.chunks_exact_mut(4) {
+        px.copy_from_slice(&[0x3800, 0x3c00, 0x3400, 0x3c00]); // (0.5, 1.0, 0.25, 1.0)
+    }
+    let mut depth_px = vec![0.4f32; (w * h) as usize];
+    let mut mv_px = vec![0u16; (w * h * 2) as usize];
+    // Inject sentinel MVs right along the partial edge tile (x=130..136, y=130..136).
+    for y in 130..136 {
+        for x in 130..136 {
+            let idx = ((y * w + x) * 2) as usize;
+            mv_px[idx] = 0xf0e0;
+            mv_px[idx + 1] = 0xf0e0;
+        }
+    }
+    m.texture_region(prev.handle, true, (w, h), col_px.as_mut_ptr().cast(), (w * 8) as usize);
+    m.texture_region(curr.handle, true, (w, h), col_px.as_mut_ptr().cast(), (w * 8) as usize);
+    m.texture_region(depth.handle, true, (w, h), depth_px.as_mut_ptr().cast(), (w * 4) as usize);
+    m.texture_region(motion.handle, true, (w, h), mv_px.as_mut_ptr().cast(), (w * 4) as usize);
+
+    let mut fs = Stream::default();
+    fs.metalfx_interpolate(&stream::MetalfxInterpolate {
+        color: curr.handle,
+        prev_color: prev.handle,
+        depth: depth.handle,
+        motion: motion.handle,
+        ui: 0,
+        output: out.handle,
+        motion_scale: [1.0, 1.0],
+        jitter: [0.0, 0.0],
+        delta_time: 1.0 / 30.0,
+        near_plane: 0.1,
+        far_plane: 1000.0,
+        fov_deg: 60.0,
+        aspect_ratio: 1.0,
+        reset_history: true,
+        depth_reversed: true,
+        ui_composited: false,
+    });
+    fs.barrier();
+    fs.download(out.handle, 0, 0, [0; 3], [w, h, 1], fg_rb.handle, 0, u64::from(bpr), u64::from(bpr * h));
+    let fser = m.submit(&mut fs).expect("submit 136x136 fg");
+    assert!(m.wait(fser, Duration::from_secs(5)) >= fser, "136x136 FG timed out");
+    assert_eq!(m.errors(), errors_before, "GPU errors in 136x136 FG edge-clamp test");
+    // SAFETY: GPU completed; verify corner pixel (135, 135) is finite & close to (0.5, 1.0, 0.25).
+    let f16_to_f32 = |v: u16| -> f32 {
+        let sign = ((v >> 15) as u32) << 31;
+        let exp = (v >> 10) & 0x1f;
+        let mant = (v & 0x3ff) as u32;
+        if exp == 0 { f32::from_bits(sign) }
+        else if exp == 31 { f32::from_bits(sign | 0x7f80_0000 | (mant << 13)) }
+        else { f32::from_bits(sign | (((exp as u32) + 112) << 23) | (mant << 13)) }
+    };
+    let row_off = (135 * bpr + 135 * 8) as usize;
+    let px = unsafe { std::slice::from_raw_parts((fg_rb.cpu + row_off) as *const u16, 4) };
+    let (r, g, b) = (f16_to_f32(px[0]), f16_to_f32(px[1]), f16_to_f32(px[2]));
+    assert!(r.is_finite() && g.is_finite() && b.is_finite(), "non-finite edge pixel ({r}, {g}, {b})");
+    assert!((r - 0.5).abs() < 0.2 && (g - 1.0).abs() < 0.2 && (b - 0.25).abs() < 0.2, "unexpected edge pixel ({r}, {g}, {b})");
+    for hnd in [prev.handle, curr.handle, depth.handle, motion.handle, out.handle, fg_rb.handle] {
         m.release(hnd);
     }
 }

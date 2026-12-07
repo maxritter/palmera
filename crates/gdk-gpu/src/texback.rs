@@ -767,6 +767,21 @@ impl MetalTarget {
 #[cfg(windows)]
 static METAL_FREE: Mutex<Vec<(usize, crate::metal::Handle, usize)>> = Mutex::new(Vec::new());
 
+/// Releases idle pooled Metal read-back buffers under memory pressure.
+#[cfg(windows)]
+pub(crate) fn trim_metal_pool() {
+    let drained: Vec<_> = {
+        let mut free = METAL_FREE.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *free)
+    };
+    for (_, handle, _) in drained {
+        crate::metal::memory::bury(handle);
+    }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn trim_metal_pool() {}
+
 /// Recorded Metal GPU->CPU texture copy-back awaiting GPU completion.
 #[cfg(windows)]
 pub(crate) struct MetalBack {
@@ -790,8 +805,10 @@ unsafe impl Sync for MetalBack {}
 impl Drop for MetalBack {
     fn drop(&mut self) {
         if self.buffer != 0 {
+            let ws = crate::metal::working_set();
+            let cap = if ws > 0 && ws <= (20 << 30) { 8 } else { 16 };
             let mut free = METAL_FREE.lock().unwrap_or_else(|e| e.into_inner());
-            if free.len() < 32 {
+            if free.len() < cap {
                 free.push((self.alloc_bytes, self.buffer, self.data));
             } else {
                 drop(free);

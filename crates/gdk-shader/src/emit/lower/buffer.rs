@@ -854,9 +854,14 @@ impl Lower<'_> {
             return Ok(());
         }
         for k in 0..count {
-            let x = self.s.m.extract(c, r, k);
-            let x = self.as_int(x);
+            let f = self.s.m.extract(c, r, k);
+            let x = self.as_int(f);
             self.write(inst, Reg::V(reg + k as u8), x, guard);
+            if guard.is_none()
+                && let Some(new) = inst.write(Reg::V(reg + k as u8))
+            {
+                self.floats.insert(new, f);
+            }
         }
         Ok(())
     }

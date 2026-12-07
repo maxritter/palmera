@@ -424,6 +424,16 @@ fn one_wave_exact(
             }
         }
     }
+    // Never propagate scalar taint through lane masks (`EXEC`, `VCC`,
+    // `st.masks`/`st.highs`) or VGPRs — otherwise a waterfall loop's `v_cmp` +
+    // `s_and_saveexec` taints `EXEC` and falsely rejects every subsequent
+    // uniform `s_cbranch_scc0/1`.
+    let is_scalar_data = |r: Reg, v: Value| {
+        matches!(r, Reg::Scc)
+            || matches!(r, Reg::S(c) if c != crate::ir::EXEC && c != crate::ir::EXEC + 1)
+                && !st.masks.contains_key(&v)
+                && !st.highs.contains_key(&v)
+    };
     let mut phi_unsafe: Set<Value> = per_lane_scalar.iter().chain(&mask_scc).copied().collect();
     loop {
         let mut changed = false;
@@ -432,15 +442,17 @@ fn one_wave_exact(
                 continue;
             }
             for phi in &block.phis {
-                if phi.args.iter().any(|a| per_lane_scalar.contains(a))
-                    && per_lane_scalar.insert(phi.value)
-                {
-                    changed = true;
-                }
-                if phi.args.iter().any(|a| phi_unsafe.contains(a))
-                    && phi_unsafe.insert(phi.value)
-                {
-                    changed = true;
+                if is_scalar_data(phi.reg, phi.value) {
+                    if phi.args.iter().any(|a| per_lane_scalar.contains(a))
+                        && per_lane_scalar.insert(phi.value)
+                    {
+                        changed = true;
+                    }
+                    if phi.args.iter().any(|a| phi_unsafe.contains(a))
+                        && phi_unsafe.insert(phi.value)
+                    {
+                        changed = true;
+                    }
                 }
                 if phi.args.iter().any(|a| mem_scalar.contains(a))
                     && mem_scalar.insert(phi.value)
@@ -449,17 +461,27 @@ fn one_wave_exact(
                 }
             }
             for inst in &block.insts {
-                if inst.reads.iter().any(|&(_, v)| per_lane_scalar.contains(&v)) {
-                    for &(_, w) in &inst.writes {
-                        if per_lane_scalar.insert(w) {
-                            changed = true;
+                if matches!(inst.fields, Fields::Sop { .. } | Fields::Smem { .. }) {
+                    if inst
+                        .reads
+                        .iter()
+                        .any(|&(r, v)| is_scalar_data(r, v) && per_lane_scalar.contains(&v))
+                    {
+                        for &(wr, w) in &inst.writes {
+                            if is_scalar_data(wr, w) && per_lane_scalar.insert(w) {
+                                changed = true;
+                            }
                         }
                     }
-                }
-                if inst.reads.iter().any(|&(_, v)| phi_unsafe.contains(&v)) {
-                    for &(_, w) in &inst.writes {
-                        if phi_unsafe.insert(w) {
-                            changed = true;
+                    if inst
+                        .reads
+                        .iter()
+                        .any(|&(r, v)| is_scalar_data(r, v) && phi_unsafe.contains(&v))
+                    {
+                        for &(wr, w) in &inst.writes {
+                            if is_scalar_data(wr, w) && phi_unsafe.insert(w) {
+                                changed = true;
+                            }
                         }
                     }
                 }
@@ -629,6 +651,25 @@ fn one_wave_exact(
     // around consecutive same-EXEC writes or immediately adjacent to s_barrier).
     if cs.lds_bytes() > 0 {
         plan.barriers = lower::lds_hazard_barriers(p, &st, &reachable);
+    }
+
+    // When `paired_waves` is available, avoid `one_wave_exact` if it would
+    // place many threadgroup barriers inside loops (where barrier-free paired
+    // ballots win over 1x VGPR occupancy).
+    if options.paired_waves {
+        let looped_branches = plan
+            .branches
+            .iter()
+            .filter(|&(&b, gb)| plan.looped[b] && !matches!(gb.cond, GroupCond::Const(_)))
+            .count();
+        let looped_lds = plan
+            .barriers
+            .iter()
+            .filter(|&&(b, _)| plan.looped[b])
+            .count();
+        if looped_branches + looped_lds > 8 {
+            return None;
+        }
     }
 
     let strict = Options {

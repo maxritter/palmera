@@ -514,18 +514,12 @@ impl Scheduler {
         self.lanes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Wakes `count` idle workers (call after releasing `lanes` so woken
-    /// workers do not immediately block on the held mutex).
-    fn wake_count(&self, count: usize) {
-        for _ in 0..count {
+    /// Wakes up to `reads` idle workers while `lanes` is held so `lanes.idle`
+    /// cannot race with the condition-variable signal.
+    fn wake(&self, lanes: &Lanes, reads: usize) {
+        for _ in 0..reads.min(lanes.idle) {
             self.work.notify_one();
         }
-    }
-
-    /// Wakes up to `reads` idle workers while `lanes` is still held (used
-    /// when the caller immediately waits on `finished`).
-    fn wake(&self, lanes: &Lanes, reads: usize) {
-        self.wake_count(reads.min(lanes.idle));
     }
 
     /// Waits for a read to finish (or a queue to close).
@@ -553,13 +547,13 @@ fn work(scheduler: &'static Scheduler) {
             lanes.idle -= 1;
             continue;
         };
-        // More reads wait: wake one idle worker more after releasing `lanes`,
-        // which does the same in turn without bouncing off our held lock.
-        let wake_more = lanes.idle > 0 && lanes.lanes.values().any(|l| !l.reads.is_empty());
-        drop(lanes);
-        if wake_more {
+        // More reads wait: wake one idle worker more while `lanes` is held,
+        // which does the same in turn rather than waking every worker on every
+        // submit and finish.
+        if lanes.idle > 0 && lanes.lanes.values().any(|l| !l.reads.is_empty()) {
             scheduler.work.notify_one();
         }
+        drop(lanes);
         let started = std::time::Instant::now();
         let result = execute(&job.request);
         lanes = scheduler.lock();
@@ -974,7 +968,9 @@ fn queue(this: QueueRef, command: Command) {
             break;
         }
         // Full with reads held for a Submit the title cannot make while it
-        // waits here: they go now, page lists as they are.
+        // waits here: they go now, page lists as they are. Re-check capacity
+        // before waiting because flushing status entries can immediately free
+        // slots even when no read is running.
         if !lane.held.is_empty() {
             static WARNED: AtomicBool = AtomicBool::new(false);
             if !WARNED.swap(true, Ordering::Relaxed) {
@@ -982,15 +978,22 @@ fn queue(this: QueueRef, command: Command) {
             }
             let reads = lanes.submit(id);
             scheduler.wake(&lanes, reads);
-        } else if !lane.auto_submit && !lane.unsubmitted.is_empty() {
+            continue;
+        } else if (!lane.auto_submit || (lane.reads.is_empty() && lane.running.is_empty()))
+            && !lane.unsubmitted.is_empty()
+        {
             // mac: full of requests that wait for a Submit the title cannot
-            // make while it waits here (`MACBOX_DSTORAGE_OPTIONS`).
-            static WARNED: AtomicBool = AtomicBool::new(false);
-            if !WARNED.swap(true, Ordering::Relaxed) {
-                tracing::warn!("dstorage: a full queue with auto-submit disabled submitted before the title's Submit");
+            // make while it waits here (`MACBOX_DSTORAGE_OPTIONS`), or a tiny
+            // queue filled before auto-submit triggered.
+            if !lane.auto_submit {
+                static WARNED: AtomicBool = AtomicBool::new(false);
+                if !WARNED.swap(true, Ordering::Relaxed) {
+                    tracing::warn!("dstorage: a full queue with auto-submit disabled submitted before the title's Submit");
+                }
             }
             let reads = lanes.submit(id);
             scheduler.wake(&lanes, reads);
+            continue;
         }
         lanes = scheduler.wait_finished(lanes);
     }
@@ -1001,10 +1004,9 @@ fn queue(this: QueueRef, command: Command) {
     if lane.auto_submit && lane.unsubmitted.len() >= (lane.capacity / 2).max(1) {
         let capacity = lane.capacity;
         let reads = lanes.submit_as(id, false);
-        let to_wake = reads.min(lanes.idle);
+        scheduler.wake(&lanes, reads);
         let held = lanes.lanes.get(&id).map_or(0, |l| l.held.len());
         drop(lanes);
-        scheduler.wake_count(to_wake);
         let n = AUTO_SUBMITS.fetch_add(1, Ordering::Relaxed) + 1;
         if n.is_power_of_two() {
             tracing::info!(
@@ -1028,11 +1030,10 @@ extern "system" fn submit(this: QueueRef) {
     tracing::debug!(commands = pending, "dstorage: submit");
     let before = lanes.overtaken[0];
     let reads = lanes.submit(id);
-    let to_wake = reads.min(lanes.idle);
+    scheduler.wake(&lanes, reads);
     let [submits, reads, statuses] = lanes.overtaken;
     let ordered = lanes.ordered;
     drop(lanes);
-    scheduler.wake_count(to_wake);
     if submits != before && submits.is_power_of_two() {
         let order = if ordered { "1" } else { "off" };
         let place = if ordered { "they keep their enqueue order" } else { "they go behind the later reads" };
@@ -2322,5 +2323,89 @@ mod tests {
         assert_eq!(big_again.as_ptr() as usize, big_ptr);
         drop(tiny);
         drop(big_again);
+    }
+
+    #[test]
+    fn full_queue_of_statuses_flushes_without_deadlocking() {
+        let create: extern "system" fn(*mut c_void, *const QueueDesc, *const Guid, Out) -> HRESULT =
+            call(factory(), 0x50);
+        let desc = QueueDesc {
+            source_type: 0,
+            capacity: 4,
+            priority: 0,
+            name: c"status-full".as_ptr(),
+            options: AUTO_SUBMIT_DISABLED,
+        };
+        let mut queue = std::ptr::null_mut();
+        assert_eq!(create(factory(), &desc, std::ptr::null(), &mut queue), S_OK);
+        // Force `auto_submit = false` regardless of `MACBOX_DSTORAGE_OPTIONS` so
+        // this regression always tests the full-queue forced-submit path.
+        let id = unsafe { &*queue.cast::<Instance<Queue>>() }.state.id;
+        {
+            let mut lanes = scheduler().unwrap().lock();
+            lanes.lanes.get_mut(&id).unwrap().auto_submit = false;
+        }
+        let array = status_array(8);
+        // Enqueuing 8 status entries into a 4-slot queue must flush and re-check
+        // capacity instead of blocking forever on `wait_finished` with 0 reads.
+        for i in 0..8u32 {
+            enqueue_status(queue, array, i);
+        }
+        void(queue, 0x30);
+        for i in 0..8u32 {
+            assert_eq!(wait(array, i), S_OK);
+        }
+        void(queue, 0x40);
+    }
+
+    #[test]
+    fn concurrent_submits_never_miss_wakeups() {
+        use std::sync::Arc;
+        let plain = Arc::new(pattern(8192));
+        let packed = Arc::new(miniz_oxide::deflate::compress_to_vec_zlib(&plain, 6));
+        let handles: Vec<_> = (0..4)
+            .map(|t| {
+                let plain = Arc::clone(&plain);
+                let packed = Arc::clone(&packed);
+                std::thread::spawn(move || {
+                    let (queue, array) = (new_queue(if t % 2 == 0 { 0 } else { 1 }), status_array(32));
+                    let mut outputs = vec![vec![0u8; plain.len()]; 32];
+                    for (i, out) in outputs.iter_mut().enumerate() {
+                        let req = if (i + t) % 2 == 0 {
+                            request(
+                                ZLIB | MEMORY_SOURCE,
+                                out.as_mut_ptr().cast(),
+                                out.len(),
+                                packed.as_ptr().cast(),
+                                0,
+                                packed.len(),
+                            )
+                        } else {
+                            request(
+                                MEMORY_SOURCE,
+                                out.as_mut_ptr().cast(),
+                                out.len(),
+                                plain.as_ptr().cast(),
+                                0,
+                                plain.len(),
+                            )
+                        };
+                        enqueue(queue, &req);
+                        enqueue_status(queue, array, i as u32);
+                        void(queue, 0x30);
+                    }
+                    for i in 0..32u32 {
+                        assert_eq!(wait(array, i), S_OK);
+                    }
+                    for out in &outputs {
+                        assert_eq!(out, &*plain);
+                    }
+                    void(queue, 0x40);
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().unwrap();
+        }
     }
 }

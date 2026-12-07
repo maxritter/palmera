@@ -879,7 +879,7 @@ impl MetalHeap {
             return;
         }
         let timed = crate::metal::queue::stats_timing_on();
-        let (changed, scanned) = if slots_n >= 8_192 {
+        let (changed, scanned) = if slots_n >= 4_096 {
             use rayon::prelude::*;
             let workers = rayon::current_num_threads().clamp(1, 12);
             let buckets = split_scan_ranges(ranges, self.count, workers);
@@ -2917,6 +2917,45 @@ pub(crate) fn evict_textures(targets: &[Arc<crate::metal::texture::MetalTexture>
         }
     }
     drop(dropped);
+}
+
+/// Marks every descriptor-heap slot currently pinning one of `targets` as
+/// forgotten and queues it for immediate re-mirroring on the next `sync_heaps`
+/// without blanking the live entry (so the GPU keeps sampling the old texture
+/// until `sync_heaps` + `upload_viewed` + `take_late` atomically swap in the
+/// resized replacement).
+pub(crate) fn refresh_textures(targets: &[Arc<crate::metal::texture::MetalTexture>]) {
+    if targets.is_empty() {
+        return;
+    }
+    let ptrs: std::collections::HashSet<usize> = targets.iter().map(|t| Arc::as_ptr(t) as usize).collect();
+    let heaps: Vec<Arc<MetalHeap>> = {
+        let live = LIVE.lock().unwrap_or_else(|e| e.into_inner());
+        live.iter().flatten().filter_map(|(_, w)| w.upgrade()).collect()
+    };
+    for h in heaps {
+        let mut woken: Vec<u32> = Vec::new();
+        for stripe in h.slot_locks.iter() {
+            let map = stripe.lock().unwrap_or_else(|e| e.into_inner());
+            if map.is_empty() {
+                continue;
+            }
+            for (&idx, t) in map.iter() {
+                if ptrs.contains(&(Arc::as_ptr(t) as usize)) {
+                    woken.push(idx);
+                }
+            }
+        }
+        if !woken.is_empty() {
+            for &idx in &woken {
+                if (idx as usize) < h.keys.len() {
+                    h.keys[idx as usize].store(FORGOTTEN_KEY, Ordering::Release);
+                }
+            }
+            h.forgotten.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&woken);
+            h.forgotten_epoch.store(u64::MAX, Ordering::Release);
+        }
+    }
 }
 
 /// A buffer entry for `size` bytes of title memory at `address`: its GPU

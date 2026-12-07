@@ -476,6 +476,10 @@ struct Lower<'a> {
     /// (created at `self.level`, which dominates all subsequent instructions in
     /// the same IR block across both lanes).
     paired_handles: Map<HandleKey, V>,
+    /// IR SSA values that could evaluate to a compile-time constant (used when
+    /// `fast_flush` is enabled so unfilled data phis with runtime incoming arms
+    /// are not conservatively treated as constants by `maybe_constant`).
+    ir_maybe_const: Set<Value>,
     /// Why such a program cannot run in halves.
     halves_refused: Option<Why>,
     /// [`Lower::relabelled_flat`], once made.
@@ -540,11 +544,7 @@ struct Lower<'a> {
     code_table: Option<(V, u32, u32)>,
     /// The null pair's view in the page table ([`Lower::memory_null`]).
     memory_null: Option<V>,
-    /// Last top-level 64 KiB page-table lookup in `cur_ir` (shared across lower
-    /// and upper lanes in paired mode so consecutive accesses or paired lanes
-    /// hitting the same 64 KiB page bypass both L1 and L2 dependent global loads).
-    last_mem_page: Option<PageCache>,
-    /// Reads that cross a page (`pages`).
+    /// Reads that cross a page and invocation-wide page cache (`pages`).
     pages: pages::Pages,
     /// Loop headers' iteration counters (see [`LOOP_LIMIT`]): the phi by
     /// IR block, and its incoming (value, DXIL block) pairs.
@@ -631,32 +631,6 @@ pub(super) const LOOP_LIMIT: u32 = 1 << 14;
 /// compares, bit tests) are ballots of the lanes' booleans, taken where the
 /// mask is written: structurisation's `active` masks hold only lanes that
 /// reach that block, so the ballot misses none.
-/// Cached 64 KiB title-memory page-table lookup within one IR block.
-#[derive(Clone, Copy)]
-struct PageCache {
-    ir_block: usize,
-    /// `((hi << 16) | (lo >> 16))` when `hi < 256`, else `u32::MAX` (never hits).
-    page_id: V,
-    view: V,
-    start: V,
-    entry: V,
-    block: V,
-    l1: V,
-}
-
-/// A page table lookup ([`Lower::memory`]).
-struct MemoryEntry {
-    handle: V,
-    offset: V,
-    /// Block × 4096 + page in the block.
-    entry: V,
-    block: V,
-    /// The level-1 index: address bits 28-39.
-    l1: V,
-    /// No host copy holds the page.
-    miss: V,
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MaskData {
     /// Compute: host lane n is console lane n (the program declares the
@@ -1171,6 +1145,11 @@ impl<'a> Lower<'a> {
             paired_per_lane_scalar: Set::default(),
             paired_lds_fences,
             paired_handles: Map::default(),
+            ir_maybe_const: if x.mac.fast_flush {
+                fast_math::ir_maybe_const_values(p, x.io)
+            } else {
+                Set::default()
+            },
             halves_refused,
             relabelled: None,
             exchange: Default::default(),
@@ -1215,7 +1194,6 @@ impl<'a> Lower<'a> {
             section_out: Set::default(),
             code_table: None,
             memory_null: None,
-            last_mem_page: None,
             pages: Default::default(),
             counters: HashMap::new(),
             abort: None,
@@ -1939,6 +1917,7 @@ impl<'a> Lower<'a> {
                             }
                             _ => {
                                 let v = self.s.m.phi(self.cur, self.s.t.i32);
+                                self.note_phi_non_const(v, phi);
                                 self.data_phis.push((v, b, i));
                                 Val::I32(v)
                             }
@@ -1963,6 +1942,7 @@ impl<'a> Lower<'a> {
                                 }
                                 _ => {
                                     let v = l.s.m.phi(l.cur, l.s.t.i32);
+                                    l.note_phi_non_const(v, phi);
                                     l.data_phis.push((v, b, i));
                                     Val::I32(v)
                                 }
@@ -1986,6 +1966,7 @@ impl<'a> Lower<'a> {
                         }
                         _ => {
                             let v = self.s.m.phi(self.cur, self.s.t.i32);
+                            self.note_phi_non_const(v, phi);
                             self.data_phis.push((v, b, i));
                             Val::I32(v)
                         }
@@ -2984,16 +2965,41 @@ impl<'a> Lower<'a> {
                 self.as_float(x)
             }
         };
-        let flushed = self.known.flushed.contains(&f);
-        if v.abs >> k & 1 != 0 {
-            f = self.unary(6, f);
+        let has_abs = v.abs >> k & 1 != 0;
+        let has_neg = v.neg >> k & 1 != 0;
+        if (has_abs || has_neg)
+            && self.x.mac.fast_flush
+            && let Some(&bits) = self.known.consts.get(&f)
+        {
+            let mut bits = bits;
+            if has_abs {
+                bits &= 0x7FFF_FFFF;
+            }
+            if has_neg {
+                bits ^= 0x8000_0000;
+            }
+            let c_f = self.s.m.f32(bits);
+            self.known.consts.insert(c_f, bits);
+            if bits & 0x7F80_0000 != 0 || bits & 0x7FFF_FFFF == 0 {
+                self.note_flushed(c_f);
+            }
+            return Ok(c_f);
         }
-        if v.neg >> k & 1 != 0 {
+        let flushed = self.is_flushed(f);
+        let finite = self.is_finite(f);
+        if has_abs {
+            f = self.unary(6, f);
+            self.note_nonneg(f);
+        }
+        if has_neg {
             let z = self.s.m.f32(0x8000_0000);
             f = self.s.m.bin(self.cur, Bin::Sub, z, f);
         }
         if flushed {
             self.note_flushed(f);
+        }
+        if finite {
+            self.note_finite(f);
         }
         Ok(f)
     }
@@ -3062,14 +3068,17 @@ impl<'a> Lower<'a> {
     /// The f32 of the f16 in the low bits of `h` (`dx.op.legacyF16ToF32`), in
     /// `block`.
     fn f16_to_f32(&mut self, block: usize, h: V) -> V {
-        self.s.op(
+        let r = self.s.op(
             block,
             "legacyF16ToF32",
             Attr::ReadNone,
             self.s.t.f32,
             131,
             &[h],
-        )
+        );
+        // Even the smallest non-zero f16 subnormal (2^-24) is normal in f32.
+        self.note_flushed(r);
+        r
     }
 
     /// The f16 of the f32 `f`, rounded to nearest even, in the low bits
@@ -3095,75 +3104,6 @@ impl<'a> Lower<'a> {
             op,
             &[a],
         )
-    }
-
-    /// A 32-bit denormal as the console's float mode reads it: a zero of its
-    /// sign, decided on the bits (the host's own denormal mode varies), or
-    /// by a compare with zero on a host that compares denormals as zeros
-    /// ([`Self::daz`]).
-    fn ftz(&mut self, f: V) -> V {
-        if let Some(r) = self.ftz_known(f) {
-            return r;
-        }
-        let c = self.cur;
-        let x = self.as_int(f);
-        let tiny = if self.daz(&[f]) {
-            let zero = self.s.m.f32(0);
-            self.s.m.cmp(c, pred::OEQ, f, zero)
-        } else {
-            let (exp, zero) = (self.s.m.i32(0x7F80_0000), self.s.m.i32(0));
-            let e = self.s.m.bin(c, Bin::And, x, exp);
-            self.s.m.cmp(c, pred::EQ, e, zero)
-        };
-        let sign = self.s.m.i32(0x8000_0000);
-        let s = self.s.m.bin(c, Bin::And, x, sign);
-        let r = self.s.m.select(c, tiny, s, x);
-        let r = self.as_float(r);
-        self.note_flushed(r);
-        r
-    }
-
-    /// The hardware's maximum (`max`) or minimum of two floats: as DXIL's
-    /// FMax/FMin, but of the operands with denormals read as zeros and with
-    /// -0 ordered below +0 (RDNA2 ISA, `v_max_f32`), where the compare and
-    /// select DXIL specifies gives either zero.
-    fn max_min(&mut self, max: bool, a: V, b: V) -> V {
-        let flushed = |l: &Self, v: V| l.known.flushed.contains(&v) || l.known.from_int.contains(&v);
-        let r = match self.max_min_known(max, a, b) {
-            Some(r) => r,
-            None if flushed(self, a) && flushed(self, b) => self.max_min_flushed(max, a, b),
-            // Equal operands are the host's equal ones, denormals among them.
-            None if self.daz(&[a, b]) => {
-                let r = self.max_min_flushed(max, a, b);
-                self.ftz(r)
-            }
-            None => {
-                let (a, b) = (self.ftz(a), self.ftz(b));
-                self.max_min_flushed(max, a, b)
-            }
-        };
-        self.note_flushed(r);
-        r
-    }
-
-    /// Whether the host compares and adds `operands` with denormals read as
-    /// zeros where it may (Apple GPUs, [`Mac::fast_flush`]): none is a
-    /// constant, which its compiler would fold as IEEE numbers.
-    fn daz(&self, operands: &[V]) -> bool {
-        self.x.mac.fast_flush && !operands.iter().any(|&v| self.s.m.maybe_constant(v))
-    }
-
-    /// [`Self::max_min`] of operands without denormals: the host's, except
-    /// that of equal operands (two zeros, the one place it may choose) it
-    /// is +0 unless both are -0 (max), -0 unless neither (min).
-    fn max_min_flushed(&mut self, max: bool, a: V, b: V) -> V {
-        let c = self.cur;
-        let r = self.binary(if max { 35 } else { 36 }, a, b);
-        let (ia, ib) = (self.as_int(a), self.as_int(b));
-        let tie = self.s.m.bin(c, if max { Bin::And } else { Bin::Or }, ia, ib);
-        let tie = self.as_float(tie);
-        let equal = self.s.m.cmp(c, pred::OEQ, a, b);
-        self.s.m.select(c, equal, tie, r)
     }
 
     fn fmad(&mut self, a: V, b: V, c: V) -> V {
@@ -3391,26 +3331,6 @@ impl<'a> Lower<'a> {
         self.s.m.select(c, keep, r, t)
     }
 
-    /// The median of three. With a NaN among them the hardware gives the
-    /// minimum of the three instead (the host's minimum skips NaNs, so that
-    /// is the smallest number among them).
-    fn med3(&mut self, a: V, b: V, third: V) -> V {
-        let c = self.cur;
-        let (a, b, third) = (self.ftz(a), self.ftz(b), self.ftz(third));
-        let mm = Self::max_min_flushed;
-        let lo = mm(self, false, a, b);
-        let hi = mm(self, true, a, b);
-        let t = mm(self, false, hi, third);
-        let median = mm(self, true, lo, t);
-        let least = mm(self, false, lo, third);
-        let ab = self.s.m.cmp(c, pred::UNO, a, b);
-        let nan3 = self.s.m.cmp(c, pred::UNO, third, third);
-        let nan = self.s.m.bin(c, Bin::Or, ab, nan3);
-        let r = self.s.m.select(c, nan, least, median);
-        self.note_flushed(r);
-        r
-    }
-
     /// `a - floor(a)`, which on the hardware never reaches 1.0: where it
     /// would round to it (a tiny negative `a`), the result is `below_one`,
     /// the largest value under 1.0 in the operation's width. Hosts differ
@@ -3483,29 +3403,6 @@ impl<'a> Lower<'a> {
         let hi = self.s.m.bin(c, Bin::LShr, m, k32);
         self.s.flags |= flags::INT64;
         self.s.m.cast(c, Cast::Trunc, hi, self.s.t.i32)
-    }
-
-    /// `0 × anything = 0`, as in D3D9. As on RDNA2, a denormal operand counts
-    /// as zero, so the test is on the exponent bits rather than a float
-    /// compare (whose result would depend on the host's denormal mode).
-    fn legacy_mul(&mut self, a: V, b: V) -> V {
-        if let Some(r) = self.legacy_mul_known(a, b) {
-            return r;
-        }
-        let c = self.cur;
-        let m = self.s.m.bin(c, Bin::Mul, a, b);
-        let exp = self.s.m.i32(0x7F80_0000);
-        let izero = self.s.m.i32(0);
-        let is_zero = |l: &mut Self, v: V| {
-            let bits = l.as_int(v);
-            let e = l.s.m.bin(c, Bin::And, bits, exp);
-            l.s.m.cmp(c, pred::EQ, e, izero)
-        };
-        let az = is_zero(self, a);
-        let bz = is_zero(self, b);
-        let z = self.s.m.bin(c, Bin::Or, az, bz);
-        let zero = self.s.m.f32(0);
-        self.s.m.select(c, z, zero, m)
     }
 
     // ---- lane booleans ----
@@ -3833,14 +3730,55 @@ impl<'a> Lower<'a> {
         let Some(Operand::Vector { reg, .. }) = v.dst else {
             return Err("a float result outside a VGPR");
         };
-        let x = self.as_int(f);
-        self.write(inst, Reg::V(reg), x, guard);
-        if guard.is_none()
-            && Self::sdwa_dst(inst).is_none()
+        if Self::sdwa_dst(inst).is_none()
             && let Some(new) = inst.write(Reg::V(reg))
         {
-            self.floats.insert(new, f);
+            let res_f = match guard {
+                Some(g) => {
+                    let o = inst.read(Reg::V(reg));
+                    let read = o.is_some_and(|o| self.read_phis.contains(&o));
+                    let old_f = match o {
+                        Some(ov) => match self.floats.get(&ov).copied() {
+                            Some(of) => of,
+                            None => match self.i32_of(ov) {
+                                Ok(oi) => self.as_float(oi),
+                                Err(_) => {
+                                    let z = self.s.m.f32(0);
+                                    self.known.consts.insert(z, 0);
+                                    z
+                                }
+                            },
+                        },
+                        None => {
+                            let z = self.s.m.f32(0);
+                            self.known.consts.insert(z, 0);
+                            z
+                        }
+                    };
+                    if let Some(o) = o.filter(|_| !read) {
+                        self.read_phis.remove(&o);
+                    }
+                    let sel = self.s.m.select(self.cur, g, f, old_f);
+                    if self.is_flushed(f) && self.is_flushed(old_f) {
+                        self.note_flushed(sel);
+                    }
+                    if self.is_nonneg(f) && self.is_nonneg(old_f) {
+                        self.note_nonneg(sel);
+                    }
+                    if self.is_finite(f) && self.is_finite(old_f) {
+                        self.note_finite(sel);
+                    }
+                    sel
+                }
+                None => f,
+            };
+            let x = self.as_int(res_f);
+            self.vals.insert(new, Val::I32(x));
+            self.floats.insert(new, res_f);
+            return Ok(());
         }
+        let x = self.as_int(f);
+        self.write(inst, Reg::V(reg), x, guard);
         Ok(())
     }
 
@@ -5906,55 +5844,7 @@ impl<'a> Lower<'a> {
         coherent: bool,
         active: Option<V>,
     ) -> (V, V) {
-        let e = self.memory_entry(lo, hi, write, coherent);
-        let c = self.cur;
-        // Writes always mark (written or missed pages), reads only misses.
-        let marks = match (write, active) {
-            (true, Some(a)) => Some(a),
-            (true, None) => None,
-            (false, Some(a)) => Some(self.s.m.bin(c, Bin::And, e.miss, a)),
-            (false, None) => Some(e.miss),
-        };
-        // A miss marks its page's entry, or with no block its region's
-        // level-1 index (bits 0-4095, block 0's entries, which no copy has).
-        let missed = self.memory_mark_index(e.entry, e.block, e.l1);
-        let first = self.s.m.select(c, e.miss, missed, e.entry);
-        let bitmap = self.s.memory_dirty_handle();
-        if write {
-            self.mark_memory_bit_if_clear(bitmap, first, marks);
-        } else {
-            let at = self.begin_guarded(marks);
-            self.mark_memory_bit(bitmap, first);
-            self.end_guarded(at, &[]);
-        }
-        if write && bytes > 1 {
-            // A multi-byte write crossing a 64 KiB boundary can enter another
-            // 256 MiB region or cross 4 GiB, so look up its last byte in the
-            // page table rather than offsetting `e.entry`.
-            let c = self.cur;
-            let k = |l: &mut Self, x: u32| l.s.m.i32(x);
-            let (last, k16, mask) = (k(self, bytes - 1), k(self, 16), k(self, 0xFFFF));
-            let (end_lo, end_hi) = self.add64(lo, hi, last, false);
-            let end_hi = self.s.m.bin(c, Bin::And, end_hi, mask);
-            let a = self.s.m.bin(c, Bin::LShr, lo, k16);
-            let b = self.s.m.bin(c, Bin::LShr, end_lo, k16);
-            let crossed = self.s.m.cmp(c, pred::NE, a, b);
-            let t = self.s.m.bool(true);
-            let not_miss = self.s.m.bin(c, Bin::Xor, e.miss, t);
-            let mut cross = self.s.m.bin(c, Bin::And, not_miss, crossed);
-            if let Some(a) = active {
-                cross = self.s.m.bin(c, Bin::And, cross, a);
-            }
-            let at = self.begin_guarded(Some(cross));
-            let (entry2, block2, l1_2) = self.memory_page(end_lo, end_hi);
-            let second = self.memory_mark_index(entry2, block2, l1_2);
-            self.mark_memory_bit(bitmap, second);
-            self.end_guarded(at, &[]);
-        }
-        if !write && bytes > 4 && self.x.mac.cross_page_reads && !self.pages.one_page {
-            self.page_tail(lo, hi, bytes, e.handle, e.offset, active);
-        }
-        (e.handle, e.offset)
+        self.memory_cached(lo, hi, bytes, write, coherent, active)
     }
 
     /// Bitmap bit for a page-table lookup: `l1` in block 0 when the 256 MiB
@@ -6034,104 +5924,6 @@ impl<'a> Lower<'a> {
         let entry = self.s.m.bin(c, Bin::Shl, block, k12);
         let entry = self.s.m.bin(c, Bin::Or, entry, page);
         (entry, block, l1)
-    }
-
-    /// [`Self::memory`]'s lookup in the page table, bypassing both L1 and L2
-    /// dependent global loads when the address lies in the same 64 KiB page as
-    /// the previous top-level lookup in the same IR block (including across
-    /// lower and upper lanes in paired wave64 mode).
-    fn memory_entry(&mut self, lo: V, hi: V, write: bool, coherent: bool) -> MemoryEntry {
-        let was_top_level = self.cur == self.level;
-        let c = self.cur;
-        let k = |l: &mut Self, x: u32| l.s.m.i32(x);
-        let (k16, k256, invalid) = (k(self, 16), k(self, 256), k(self, u32::MAX));
-        let inside = self.s.m.cmp(c, pred::IULT, hi, k256);
-        let hi16 = self.s.m.bin(c, Bin::Shl, hi, k16);
-        let lo16 = self.s.m.bin(c, Bin::LShr, lo, k16);
-        let pid = self.s.m.bin(c, Bin::Or, hi16, lo16);
-        let page_id = self.s.m.select(c, inside, pid, invalid);
-
-        let load_l2 = |l: &mut Self, entry: V| -> (V, V) {
-            let c = l.cur;
-            let map = l.s.memory_handle();
-            let (k3, first) = (l.s.m.i32(3), l.s.m.i32(4096 * 4));
-            let at = l.s.m.bin(c, Bin::Shl, entry, k3);
-            let at = l.s.m.bin(c, Bin::Add, at, first);
-            // The entry's two dwords in one load: view, then start.
-            let (u, mask, al) = (l.s.m.undef(l.s.t.i32), l.s.m.i8(3), l.s.m.i32(4));
-            let r = l.raw_buffer_load(c, &[map, at, u, mask, al]);
-            let [view, start] = [0, 1].map(|j| {
-                let x = l.s.m.extract(c, r, j);
-                l.as_int(x)
-            });
-            (view, start)
-        };
-
-        let (view, start, entry, block, l1) = match self.last_mem_page {
-            Some(prev) if prev.ir_block == self.cur_ir => {
-                let same_pid = self.s.m.cmp(c, pred::EQ, pid, prev.page_id);
-                let hit = self.s.m.bin(c, Bin::And, inside, same_pid);
-                let t = self.s.m.bool(true);
-                let miss_cache = self.s.m.bin(c, Bin::Xor, hit, t);
-                let at = self.begin_guarded(Some(miss_cache));
-                let (entry_n, block_n, l1_n) = self.memory_page(lo, hi);
-                let (view_n, start_n) = load_l2(self, entry_n);
-                let merged = self.end_guarded(
-                    at,
-                    &[
-                        (view_n, prev.view),
-                        (start_n, prev.start),
-                        (entry_n, prev.entry),
-                        (block_n, prev.block),
-                        (l1_n, prev.l1),
-                    ],
-                );
-                (merged[0], merged[1], merged[2], merged[3], merged[4])
-            }
-            _ => {
-                let (entry, block, l1) = self.memory_page(lo, hi);
-                let (view, start) = load_l2(self, entry);
-                (view, start, entry, block, l1)
-            }
-        };
-
-        if was_top_level {
-            self.level = self.cur;
-            self.last_mem_page = Some(PageCache {
-                ir_block: self.cur_ir,
-                page_id,
-                view,
-                start,
-                entry,
-                block,
-                l1,
-            });
-        }
-
-        let c = self.cur;
-        let null = self.memory_null();
-        let miss = self.s.m.cmp(c, pred::EQ, view, null);
-        // Views come in pairs: the raw SRV, then the raw UAV of one copy.
-        // Globally coherent reads also use the UAV with `IsGloballyCoherent`
-        // (`0x4000`) so they bypass non-coherent per-core read caches.
-        let (view, props) = if write || coherent {
-            let one = self.s.m.i32(1);
-            let coh = if coherent { 0x4000 } else { 0 };
-            (self.s.m.bin(c, Bin::Add, view, one), (11 | 0x1000 | coh, 0))
-        } else {
-            (view, (11, 0))
-        };
-        let handle = self.s.heap_handle(c, view, false, true, props);
-        // Pages written here are marked in the page table's bitmap.
-        self.s.view_index.remove(&handle);
-        MemoryEntry {
-            handle,
-            offset: self.s.m.bin(c, Bin::Sub, lo, start),
-            entry,
-            block,
-            l1,
-            miss,
-        }
     }
 
     /// Block 0's first entry in the page table, the null pair's view: no
@@ -7499,10 +7291,22 @@ impl<'a> Lower<'a> {
                 // Mac (`fast_math`): one operand twice is one value.
                 let bb = if self.same_sources(inst) { a } else { f(self, 1)? };
                 let r = match name {
-                    "v_add_f32" => self.s.m.bin(c, Bin::Add, a, bb),
+                    "v_add_f32" => {
+                        let r = self.s.m.bin(c, Bin::Add, a, bb);
+                        if self.is_nonneg(a) && self.is_nonneg(bb) {
+                            self.note_nonneg(r);
+                        }
+                        r
+                    }
                     "v_sub_f32" => self.s.m.bin(c, Bin::Sub, a, bb),
                     "v_subrev_f32" => self.s.m.bin(c, Bin::Sub, bb, a),
-                    "v_mul_f32" => self.s.m.bin(c, Bin::Mul, a, bb),
+                    "v_mul_f32" => {
+                        let r = self.s.m.bin(c, Bin::Mul, a, bb);
+                        if a == bb || (self.is_nonneg(a) && self.is_nonneg(bb)) {
+                            self.note_nonneg(r);
+                        }
+                        r
+                    }
                     "v_mul_legacy_f32" => self.legacy_mul(a, bb),
                     "v_max_f32" => self.max_min(true, a, bb),
                     _ => self.max_min(false, a, bb),
@@ -7513,6 +7317,9 @@ impl<'a> Lower<'a> {
                 // shortcut: DXIL has no fused f32 multiply-add; FMad lets the driver fuse.
                 let (a, bb, cc) = (f(self, 0)?, f(self, 1)?, f(self, 2)?);
                 let r = self.fmad(a, bb, cc);
+                if self.is_nonneg(a) && self.is_nonneg(bb) && self.is_nonneg(cc) {
+                    self.note_nonneg(r);
+                }
                 float(self, r)
             }
             "v_fmac_f32" | "v_mac_f32" | "v_mac_legacy_f32" => {
@@ -7530,14 +7337,32 @@ impl<'a> Lower<'a> {
                     }
                 };
                 let r = match name {
-                    "v_fmac_f32" => self.fmad(a, bb, acc),
+                    "v_fmac_f32" => {
+                        let r = self.fmad(a, bb, acc);
+                        if self.is_nonneg(a) && self.is_nonneg(bb) && self.is_nonneg(acc) {
+                            self.note_nonneg(r);
+                        }
+                        r
+                    }
                     "v_mac_f32" => {
                         let m = self.s.m.bin(c, Bin::Mul, a, bb);
-                        self.s.m.bin(c, Bin::Add, m, acc)
+                        let r = self.s.m.bin(c, Bin::Add, m, acc);
+                        if self.is_nonneg(a) && self.is_nonneg(bb) && self.is_nonneg(acc) {
+                            self.note_nonneg(r);
+                        }
+                        r
                     }
                     _ => {
-                        let m = self.legacy_mul(a, bb);
-                        self.s.m.bin(c, Bin::Add, m, acc)
+                        let m = if self.legacy_mul_add_plain(a, bb, acc) {
+                            self.s.m.bin(c, Bin::Mul, a, bb)
+                        } else {
+                            self.legacy_mul(a, bb)
+                        };
+                        let r = self.s.m.bin(c, Bin::Add, m, acc);
+                        if self.is_nonneg(a) && self.is_nonneg(bb) && self.is_nonneg(acc) {
+                            self.note_nonneg(r);
+                        }
+                        r
                     }
                 };
                 float(self, r)
@@ -7546,12 +7371,15 @@ impl<'a> Lower<'a> {
                 let a = f(self, 0)?;
                 let bb = if self.same_sources(inst) { a } else { f(self, 1)? };
                 let cc = f(self, 2)?;
-                let m = if name == "v_mad_legacy_f32" {
+                let m = if name == "v_mad_legacy_f32" && !self.legacy_mul_add_plain(a, bb, cc) {
                     self.legacy_mul(a, bb)
                 } else {
                     self.s.m.bin(c, Bin::Mul, a, bb)
                 };
                 let r = self.s.m.bin(c, Bin::Add, m, cc);
+                if self.is_nonneg(a) && self.is_nonneg(bb) && self.is_nonneg(cc) {
+                    self.note_nonneg(r);
+                }
                 float(self, r)
             }
             "v_max3_f32" | "v_min3_f32" | "v_med3_f32" => {
@@ -7598,6 +7426,15 @@ impl<'a> Lower<'a> {
                     22 => self.fract(a, 1.0, f32::from_bits(0x3F7F_FFFF)),
                     _ => self.unary(op, a),
                 };
+                if matches!(op, 23..=29) {
+                    // Log2, Sqrt, Rsqrt, and integer-rounding ops can never
+                    // produce an f32 denormal.
+                    self.note_flushed(r);
+                }
+                if op == 21 {
+                    // 2^x is always non-negative (+0.0 for -inf, never -0.0).
+                    self.note_nonneg(r);
+                }
                 float(self, r)
             }
             "v_cvt_i32_f32" | "v_cvt_u32_f32" | "v_cvt_flr_i32_f32" | "v_cvt_rpi_i32_f32" => {
@@ -7653,6 +7490,7 @@ impl<'a> Lower<'a> {
                 let scale = self.s.m.f32(65_536.0f32.to_bits());
                 let r = self.fmad(hi, scale, lo);
                 self.note_from_int(r);
+                self.note_nonneg(r);
                 float(self, r)
             }
             "v_cvt_f32_i32" | "v_cvt_f32_ubyte0" | "v_cvt_f32_ubyte1" | "v_cvt_f32_ubyte2"
@@ -7671,6 +7509,9 @@ impl<'a> Lower<'a> {
                 };
                 let r = self.s.m.cast(c, op, a, self.s.t.f32);
                 self.note_from_int(r);
+                if op == Cast::UiToFp {
+                    self.note_nonneg(r);
+                }
                 float(self, r)
             }
             "v_cvt_off_f32_i4" => {

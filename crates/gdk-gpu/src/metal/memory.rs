@@ -127,6 +127,9 @@ static MISSES: AtomicU64 = AtomicU64::new(0);
 static WRAPPED: AtomicU64 = AtomicU64::new(0);
 static REFUSED: AtomicU64 = AtomicU64::new(0);
 static WRAP_EPOCH: AtomicU64 = AtomicU64::new(0);
+/// Incremented whenever any wrap is removed from `WRAPS` (even if never GPU-touched),
+/// so `texture::evict_unused` skips live-mip demotion scans when nothing was unmapped.
+static UNWRAP_EPOCH: AtomicU64 = AtomicU64::new(0);
 /// Incremented whenever any touched wrap or span is removed/replaced; paired
 /// with [`REMOVED_RING`] so `queue::pump` skips `stream.resolved` unless one
 /// of the segment's own `wrap_id`s was removed.
@@ -181,6 +184,11 @@ fn note_removed_wraps(wrap_ids: &[u64]) {
 /// Incremented each time a new wrap is added.
 pub(crate) fn wrap_epoch() -> u64 {
     WRAP_EPOCH.load(Ordering::Acquire)
+}
+
+/// Incremented each time any wrap is unmapped from `WRAPS`.
+pub(crate) fn unwrap_epoch() -> u64 {
+    UNWRAP_EPOCH.load(Ordering::Acquire)
 }
 
 /// Current `(unmap_epoch, grow_epoch)` snapshot for segment validation and
@@ -439,7 +447,8 @@ pub(crate) fn translate_root_view(va: u64) -> Option<Place> {
 /// across an aligned 8 MiB chunk so adjacent buffers share one `MTLBuffer`.
 /// Under `WRAPS`' read lock (`map`).
 fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_end: usize, lo_limit: usize) -> Option<Place> {
-    const ROOT_COALESCE: usize = 8 << 20;
+    let ws = super::working_set();
+    let root_coalesce: usize = if ws > 0 && ws <= (16 << 30) { 2 << 20 } else { 4 << 20 };
     let place_of = |start: usize, w: &Wrap| {
         touch_used(w);
         let offset = va - start;
@@ -520,11 +529,12 @@ fn span_for_root_view(map: &BTreeMap<usize, Wrap>, va: usize, first: usize, run_
     let orig_start = run_start;
     let orig_end = cur;
     // If we already must make an owned `MTLBuffer` wrap across physical-page
-    // slices, coalesce across the aligned 8 MiB chunk (stopping at gaps or
-    // non-slice wraps) so adjacent buffers share one residency allocation.
-    if !same_section && all_slices && cur.saturating_sub(run_start) < ROOT_COALESCE {
-        let chunk_lo = run_start & !(ROOT_COALESCE - 1);
-        let chunk_hi = chunk_lo.saturating_add(ROOT_COALESCE).max(cur);
+    // slices, coalesce across an aligned 2-4 MiB chunk (stopping at gaps or
+    // non-slice wraps) so adjacent buffers share one residency allocation
+    // without inflating wired residency on low-RAM Macs.
+    if !same_section && all_slices && cur.saturating_sub(run_start) < root_coalesce {
+        let chunk_lo = run_start & !(root_coalesce - 1);
+        let chunk_hi = chunk_lo.saturating_add(root_coalesce).max(cur);
         while run_start > chunk_lo {
             let Some((&prev_start, prev)) = map.range(..run_start).next_back() else { break };
             if prev.owned || prev_start + prev.len != run_start || prev_start < chunk_lo {
@@ -685,11 +695,19 @@ fn select_evictable_spans(
 /// keeping `MTLResidencySet` bounded during long streaming / driving sessions
 /// without ever invalidating active descriptor slots.
 fn evict_cold_spans(frame: u64) {
-    const OWNED_BYTES_LIMIT: u64 = 16 << 20;
-    const OWNED_COUNT_LIMIT: usize = 24;
-    const MAX_EVICT: usize = 256;
+    let ws = super::working_set();
+    let (owned_bytes_limit, owned_count_limit, base_age): (u64, usize, u64) = if ws > 0 && ws <= (16 << 30) {
+        (4 << 20, 12, 15)
+    } else if ws > 0 && ws < (32 << 30) {
+        (8 << 20, 16, 20)
+    } else {
+        (16 << 20, 24, 30)
+    };
+    const MAX_EVICT: usize = 32;
     let candidates = {
-        let spans = SPANS.read().unwrap_or_else(|e| e.into_inner());
+        let Ok(spans) = SPANS.try_read() else {
+            return;
+        };
         if spans.is_empty() {
             return;
         }
@@ -698,11 +716,15 @@ fn evict_cold_spans(frame: u64) {
             .map(|(&(s, l), w)| (s, l, w.owned, w.last_used.load(Ordering::Relaxed)))
             .collect();
         let owned_cnt = snap.iter().filter(|x| x.2).count();
-        let min_age = if owned_cnt > 128 { 30 } else { 60 };
+        let min_age = if owned_cnt > 128 || super::texture::under_memory_pressure() {
+            (base_age / 2).max(8)
+        } else {
+            base_age
+        };
         let mut is_pinned = |s: usize, l: usize| {
             spans.get(&(s, l)).is_some_and(|w| crate::descriptor::metal::has_live_uses(w.wrap_id))
         };
-        select_evictable_spans(&snap, frame, min_age, OWNED_BYTES_LIMIT, OWNED_COUNT_LIMIT, MAX_EVICT, &mut is_pinned)
+        select_evictable_spans(&snap, frame, min_age, owned_bytes_limit, owned_count_limit, MAX_EVICT, &mut is_pinned)
     };
     if candidates.is_empty() {
         return;
@@ -713,8 +735,14 @@ fn evict_cold_spans(frame: u64) {
     let mut removed_wrap_ids: Vec<u64> = Vec::new();
     {
         // Lock order: `BUILDING.write` -> `SPANS.write` -> `descriptor::metal`.
-        let _building = BUILDING.write().unwrap_or_else(|e| e.into_inner());
-        let mut spans = SPANS.write().unwrap_or_else(|e| e.into_inner());
+        // Non-blocking: if `sync_ranges_parallel` or `pump` holds `BUILDING.read()`,
+        // skip this frame immediately rather than stalling `macbox metal submit` or `sync_heaps`.
+        let Ok(_building) = BUILDING.try_write() else {
+            return;
+        };
+        let Ok(mut spans) = SPANS.try_write() else {
+            return;
+        };
         for key in candidates {
             let Some(w) = spans.get(&key) else { continue };
             let min_age = if w.owned { 4 } else { 30 };
@@ -1075,13 +1103,13 @@ fn span(map: &BTreeMap<usize, Wrap>, va: usize, len: usize) -> Option<Place> {
     let orig_start = first;
     let orig_end = run_end;
     // When a range crosses physical-page sections (`!same_section` on `!owned`
-    // slices), coalesce across an aligned 4 MiB chunk so adjacent buffers in
-    // the same streaming heap share one `MTLBuffer` instead of creating one
-    // residency allocation per small buffer.
-    const BUF_COALESCE: usize = 4 << 20;
-    if !same_section && all_slices && run_end.saturating_sub(run_start) < BUF_COALESCE {
-        let chunk_lo = run_start & !(BUF_COALESCE - 1);
-        let chunk_hi = chunk_lo.saturating_add(BUF_COALESCE).max(run_end);
+    // slices), coalesce across an aligned 1-2 MiB chunk so adjacent buffers in
+    // the same streaming heap share one `MTLBuffer` without over-wrapping.
+    let ws = super::working_set();
+    let buf_coalesce: usize = if ws > 0 && ws <= (16 << 30) { 1 << 20 } else { 2 << 20 };
+    if !same_section && all_slices && run_end.saturating_sub(run_start) < buf_coalesce {
+        let chunk_lo = run_start & !(buf_coalesce - 1);
+        let chunk_hi = chunk_lo.saturating_add(buf_coalesce).max(run_end);
         while run_start > chunk_lo {
             let Some((&prev_start, prev)) = map.range(..run_start).next_back() else { break };
             if prev.owned || prev_start + prev.len != run_start || prev_start < chunk_lo {
@@ -1247,6 +1275,7 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
                 note_grown_wrap(at);
             }
             drop(map);
+            super::texture::note_wraps_arrived(at, len);
             crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
             return;
         }
@@ -1291,6 +1320,7 @@ pub(crate) fn wrap_slice(at: usize, len: usize, handle: Handle, base_offset: usi
         }
         drop(map);
         drop(_building);
+        super::texture::note_wraps_arrived(at, len);
         crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
         return;
     }
@@ -1347,6 +1377,7 @@ pub(crate) fn wrap(at: usize, len: usize) {
             };
             drop(map);
             if wrapped {
+                super::texture::note_wraps_arrived(at, len);
                 crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
             }
             return;
@@ -1403,6 +1434,7 @@ pub(crate) fn wrap(at: usize, len: usize) {
         drop(map);
         drop(_building);
         if wrapped {
+            super::texture::note_wraps_arrived(at, len);
             crate::descriptor::metal::wraps_arrived(at as u64, len as u64);
         }
         return;
@@ -1417,18 +1449,13 @@ pub(crate) fn wrap(at: usize, len: usize) {
 /// through the wrap, which the title may map elsewhere next for its own
 /// data. So everything submitted runs first. On the D3D12 path such writes
 /// land in copies of title memory instead.
-/// Hashes one 64 KiB page at `page * PAGE`, reading directly when inside a live
-/// Metal physical reservation or via `host::read_into` otherwise. Returns `None`
-/// if the page cannot be read (conservatively treated as changed).
-fn hash_watched_page(page: usize, direct: bool, scratch: &mut [u8]) -> Option<u64> {
+/// Hashes one 64 KiB page at `page * PAGE` via `host::read_into` without
+/// touching `METAL_PHYSICAL_RESERVATIONS` (callers hold `WRAPS` + `PAGE_LOCKS[s]`,
+/// so keeping this lock-free preserves strict global lock ordering).
+fn hash_watched_page(page: usize, scratch: &mut [u8]) -> Option<u64> {
     const PAGE: usize = crate::watch::PAGE;
     let addr = page * PAGE;
-    if direct {
-        // SAFETY: caller holds `with_metal_physical_read` confirming `[addr, addr + PAGE)`
-        // lies inside a live committed direct-mapped Metal physical reservation.
-        let slice = unsafe { std::slice::from_raw_parts(addr as *const u8, PAGE) };
-        Some(super::texture::hash_bytes(slice))
-    } else if crate::host::read_into(addr as *const u8, &mut scratch[..PAGE]) {
+    if crate::host::read_into(addr as *const u8, &mut scratch[..PAGE]) {
         Some(super::texture::hash_bytes(&scratch[..PAGE]))
     } else {
         None
@@ -1451,12 +1478,10 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize) -> Option<super::Wrapp
     const PAGE: usize = crate::watch::PAGE;
     let mut scratch: Vec<u8> = Vec::new();
     let watch_opened = crate::watch::open_for_wrap(at, len, |p| {
-        crate::watch::with_metal_physical_read(p * PAGE, PAGE, |direct| {
-            if !direct && scratch.is_empty() {
-                scratch.resize(PAGE, 0);
-            }
-            hash_watched_page(p, direct, &mut scratch)
-        })
+        if scratch.is_empty() {
+            scratch.resize(PAGE, 0);
+        }
+        hash_watched_page(p, &mut scratch)
     });
     // Handle any remaining non-watch read-only committed regions (e.g. direct
     // title/test `VirtualProtect(PAGE_READONLY)` outside `watch`).
@@ -1500,12 +1525,10 @@ fn wrap_writable(m: &super::Metal, at: usize, len: usize) -> Option<super::Wrapp
     }
     if !watch_opened.is_empty() {
         crate::watch::close_for_wrap(&watch_opened, |p| {
-            crate::watch::with_metal_physical_read(p * PAGE, PAGE, |direct| {
-                if !direct && scratch.is_empty() {
-                    scratch.resize(PAGE, 0);
-                }
-                hash_watched_page(p, direct, &mut scratch)
-            })
+            if scratch.is_empty() {
+                scratch.resize(PAGE, 0);
+            }
+            hash_watched_page(p, &mut scratch)
         });
     }
     made
@@ -1715,8 +1738,15 @@ fn collect(handle: super::Handle, wrap_id: u64) {
     });
 }
 
-/// Each present's frame and the serial submitted by then, oldest first.
-static PRESENTS: Mutex<VecDeque<(u64, u64)>> = Mutex::new(VecDeque::new());
+struct PresentHistory {
+    queue: VecDeque<(u64, u64)>,
+    last_finished: Option<u64>,
+}
+
+/// Each present's frame and the serial submitted by then, oldest first, plus
+/// the newest finished frame so time-budgeted grave drains keep progressing on
+/// subsequent frames even before a new present completes.
+static PRESENTS: Mutex<PresentHistory> = Mutex::new(PresentHistory { queue: VecDeque::new(), last_finished: None });
 
 /// Page-table ids removed from unmapped wraps whose GPU work has not yet
 /// completed: freed once their submission token has finished on the GPU so no
@@ -1758,80 +1788,124 @@ fn drain_deferred_ids() {
     }
 }
 
+const REAP_CHUNK: usize = 16;
+const REAP_BUDGET_NORMAL: std::time::Duration = std::time::Duration::from_micros(1_500);
+const REAP_BUDGET_PRESSURE: std::time::Duration = std::time::Duration::from_micros(4_000);
+
+fn evict_period_for(ws: u64, pressure: bool) -> u64 {
+    if pressure {
+        5
+    } else if ws > 0 && ws <= (16 << 30) {
+        10
+    } else if ws >= (32 << 30) {
+        30
+    } else {
+        15
+    }
+}
+
+fn reap_budget(pressure: bool, grave_len: usize) -> std::time::Duration {
+    if pressure || grave_len > 8192 {
+        REAP_BUDGET_PRESSURE
+    } else {
+        REAP_BUDGET_NORMAL
+    }
+}
+
 /// Once a frame: releases what went [`GRAVE_FRAMES`] frames or more before
 /// a frame whose submitted work the GPU has run (it runs frames behind:
-/// waiting for all of it to be done, the grave never emptied).
+/// waiting for all of it to be done, the grave never emptied). Time-budgeted
+/// so releasing hundreds of Metal objects never hitches a gameplay frame.
 pub(crate) fn reap(frame: u64, last_serial: u64) {
+    let reap_start = std::time::Instant::now();
+    let pressure = super::texture::under_memory_pressure();
     if frame > 0 {
-        if frame.is_multiple_of(30) {
+        let ws = super::working_set();
+        let evict_period = evict_period_for(ws, pressure);
+        if frame.is_multiple_of(evict_period) {
             super::texture::evict_unused(frame);
-        } else if frame % 30 == 15 {
+        } else if frame % evict_period == evict_period / 2 {
             evict_cold_spans(frame);
-        } else if frame.is_multiple_of(10) && super::texture::under_memory_pressure() {
-            super::texture::evict_unused(frame);
+        }
+        if pressure {
+            crate::texback::trim_metal_pool();
+        } else if frame % 120 == 61 {
+            super::texture::trim_idle_staging_pools();
         }
     }
     let Some(m) = super::metal() else { return };
     let done = m.completed();
     drain_deferred_ids();
-    // The newest present whose work has all run.
-    let mut finished = None;
-    {
+    // The newest present whose work has all run (persisted across frames so
+    // paced grave draining continues smoothly every frame).
+    let finished = {
         let mut presents = PRESENTS.lock().unwrap_or_else(|e| e.into_inner());
-        presents.push_back((frame, last_serial));
-        while presents.front().is_some_and(|&(_, serial)| serial <= done) {
-            finished = presents.pop_front().map(|(f, _)| f);
+        presents.queue.push_back((frame, last_serial));
+        while presents.queue.front().is_some_and(|&(_, serial)| serial <= done) {
+            if let Some((f, _)) = presents.queue.pop_front() {
+                presents.last_finished = Some(presents.last_finished.map_or(f, |prev| prev.max(f)));
+            }
         }
-    }
+        presents.last_finished
+    };
     let Some(finished) = finished else { return };
-    // Pace normal grave reaping so hundreds of expiring objects/buffers never
-    // stall a single gameplay frame; drain without cap under memory pressure or
-    // large backlogs.
-    const MAX_REAP_PER_FRAME: usize = 128;
-    let mut popped = Vec::new();
-    {
-        let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
-        let paced = !super::texture::under_memory_pressure() && grave.len() <= 2048;
-        while grave.front().is_some_and(|&(at, _)| at + GRAVE_FRAMES <= finished) {
-            if paced && popped.len() >= MAX_REAP_PER_FRAME {
+    // Drain expired grave entries in small chunks within the frame's wall-clock
+    // budget (`1.5 ms` normal, `4.0 ms` under pressure or deep backlog).
+    let mut drained = 0usize;
+    loop {
+        let mut popped = Vec::with_capacity(REAP_CHUNK);
+        let budget = {
+            let mut grave = GRAVE.lock().unwrap_or_else(|e| e.into_inner());
+            let budget = reap_budget(pressure, grave.len());
+            if drained == 0 && !pressure && grave.len() <= 4096 && reap_start.elapsed() >= budget {
                 break;
             }
-            if let Some((_, item)) = grave.pop_front() {
-                popped.push(item);
+            if drained >= REAP_CHUNK && reap_start.elapsed() >= budget {
+                break;
+            }
+            while popped.len() < REAP_CHUNK && grave.front().is_some_and(|&(at, _)| at + GRAVE_FRAMES <= finished) {
+                if let Some((_, item)) = grave.pop_front() {
+                    popped.push(item);
+                }
+            }
+            budget
+        };
+        if popped.is_empty() {
+            break;
+        }
+        drained += popped.len();
+        let mut objects = Vec::new();
+        let mut memories = Vec::new();
+        for item in popped {
+            match item {
+                Gone::Object(h) => objects.push(h),
+                Gone::Memory(at) => memories.push(at),
             }
         }
-    }
-    if popped.is_empty() {
-        return;
-    }
-    let mut objects = Vec::new();
-    let mut memories = Vec::new();
-    for item in popped {
-        match item {
-            Gone::Object(h) => objects.push(h),
-            Gone::Memory(at) => memories.push(at),
+        // Never release a handle that is still pinned; move it to `buried` so
+        // it returns to the grave once its last pin drops.
+        if !objects.is_empty() {
+            let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            let state = state.get_or_insert_with(PinState::default);
+            objects.retain(|&h| {
+                if state.counts.contains_key(&h) {
+                    state.buried.insert(h);
+                    false
+                } else {
+                    true
+                }
+            });
         }
-    }
-    // Never release a handle that is still pinned; move it to `buried` so
-    // it returns to the grave once its last pin drops.
-    if !objects.is_empty() {
-        let mut state = PIN_STATE.lock().unwrap_or_else(|e| e.into_inner());
-        let state = state.get_or_insert_with(PinState::default);
-        objects.retain(|&h| {
-            if state.counts.contains_key(&h) {
-                state.buried.insert(h);
-                false
-            } else {
-                true
-            }
-        });
-    }
-    for handle in objects {
-        m.release(handle);
-    }
-    for at in memories {
-        // SAFETY: memory of ours, no longer read.
-        unsafe { windows_sys::Win32::System::Memory::VirtualFree(at as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
+        for handle in objects {
+            m.release(handle);
+        }
+        for at in memories {
+            // SAFETY: memory of ours, no longer read.
+            unsafe { windows_sys::Win32::System::Memory::VirtualFree(at as *mut _, 0, windows_sys::Win32::System::Memory::MEM_RELEASE) };
+        }
+        if drained >= REAP_CHUNK && reap_start.elapsed() >= budget {
+            break;
+        }
     }
 }
 
@@ -2106,6 +2180,9 @@ fn remove_intervals_in(map: &mut BTreeMap<usize, Wrap>, intervals: &[(usize, usi
             WRAPPED.fetch_sub(w_len as u64, Ordering::Relaxed);
         }
     }
+    if removed.any_unmapped {
+        UNWRAP_EPOCH.fetch_add(1, Ordering::Release);
+    }
     note_removed_wraps(&removed_wrap_ids);
     removed
 }
@@ -2131,6 +2208,22 @@ pub(crate) fn counts() -> (u64, usize, u64, u64, u64) {
         CROSSINGS.load(Ordering::Relaxed),
         MISSES.load(Ordering::Relaxed),
     )
+}
+
+/// Runs `f` while holding one shared read guard on `WRAPS` so callers can check
+/// many texture mip spans without re-acquiring the lock per subresource.
+pub(crate) fn with_wraps_read<R>(f: impl FnOnce(&BTreeMap<usize, Wrap>) -> R) -> R {
+    let map = WRAPS.read().unwrap_or_else(|e| e.into_inner());
+    f(&map)
+}
+
+/// Returns true if no wrap in `map` overlaps `[lo, hi)`.
+#[inline]
+pub(crate) fn range_unwrapped_in_map(map: &BTreeMap<usize, Wrap>, lo: usize, hi: usize) -> bool {
+    if lo >= hi {
+        return true;
+    }
+    !has_overlap(map, lo, hi - lo)
 }
 
 /// Returns true if no wrap in `WRAPS` overlaps `[lo, hi)`.
@@ -2572,14 +2665,14 @@ mod tests {
         // Verify `open_for_wrap` + modification + `close_for_wrap` dirties only the modified page,
         // AND an active `watch::writing` guard prevents `close_for_wrap` from restoring PAGE_READONLY.
         let mut scratch = vec![0u8; PAGE];
-        let opened = crate::watch::open_for_wrap(base, 2 * PAGE, |p| hash_watched_page(p, false, &mut scratch));
+        let opened = crate::watch::open_for_wrap(base, 2 * PAGE, |p| hash_watched_page(p, &mut scratch));
         assert_eq!(opened.len(), 2);
         // Modify page 1 while open; keep page 0 unchanged.
         // SAFETY: page 1 was opened read-write by `open_for_wrap`.
         unsafe { mem.add(PAGE).write_volatile(0x99) };
         // Hold `watch::writing` on page 0 across `close_for_wrap` -> page 0 must stay writable!
         let _w0 = crate::watch::writing(base, PAGE);
-        crate::watch::close_for_wrap(&opened, |p| hash_watched_page(p, false, &mut scratch));
+        crate::watch::close_for_wrap(&opened, |p| hash_watched_page(p, &mut scratch));
         // Verify page 0 stayed writable (WriteProcessMemory / write_mapped succeeds without failing on PAGE_READONLY).
         crate::host::write_mapped(mem, [0x44u8; 16].as_ptr(), 16);
         let mut check = [0u8; 16];
@@ -2594,10 +2687,10 @@ mod tests {
         let _ = t0.take(base, base + PAGE);
         let _ = t1.take(base + PAGE, base + 2 * PAGE);
         assert!(t0.clean() && t1.clean());
-        let opened2 = crate::watch::open_for_wrap(base, 2 * PAGE, |p| hash_watched_page(p, false, &mut scratch));
+        let opened2 = crate::watch::open_for_wrap(base, 2 * PAGE, |p| hash_watched_page(p, &mut scratch));
         // SAFETY: page 1 was opened read-write by `open_for_wrap`.
         unsafe { mem.add(PAGE).write_volatile(0xaa) };
-        crate::watch::close_for_wrap(&opened2, |p| hash_watched_page(p, false, &mut scratch));
+        crate::watch::close_for_wrap(&opened2, |p| hash_watched_page(p, &mut scratch));
         assert!(t0.clean(), "untouched page 0 stays clean");
         assert!(!t1.clean(), "modified page 1 is marked dirty");
 
@@ -2606,5 +2699,22 @@ mod tests {
         drop(t1);
         // SAFETY: ours, no longer tracked or wrapped.
         unsafe { VirtualFree(mem.cast(), 0, MEM_RELEASE) };
+    }
+
+    #[test]
+    fn reap_pacing_and_non_blocking_cold_span_eviction() {
+        assert_eq!(evict_period_for(12 << 30, false), 10);
+        assert_eq!(evict_period_for(24 << 30, false), 15);
+        assert_eq!(evict_period_for(48 << 30, false), 30);
+        assert_eq!(evict_period_for(48 << 30, true), 5);
+        assert_eq!(reap_budget(false, 100), REAP_BUDGET_NORMAL);
+        assert_eq!(reap_budget(false, 9000), REAP_BUDGET_PRESSURE);
+        assert_eq!(reap_budget(true, 10), REAP_BUDGET_PRESSURE);
+
+        // Holding `BUILDING.read()` must NOT block `evict_cold_spans` (`try_write` returns immediately).
+        let _building = BUILDING.read().unwrap_or_else(|e| e.into_inner());
+        let started = std::time::Instant::now();
+        evict_cold_spans(1000);
+        assert!(started.elapsed() < std::time::Duration::from_millis(200), "evict_cold_spans must never block on BUILDING");
     }
 }

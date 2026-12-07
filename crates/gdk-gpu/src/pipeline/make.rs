@@ -471,24 +471,52 @@ pub(crate) fn state(p: &Pending) -> Option<bool> {
 /// Queues `p` for the workers at `priority`, promoting it into a higher-priority
 /// lane if it is still queued and not yet taken by a worker.
 fn start(p: &Arc<Pending>, priority: Priority) {
-    if let Some(lane) = enqueue(p, priority) {
+    if let Some((lane, _)) = enqueue_with_tier(p, priority, None) {
         queue(p.clone(), lane);
     }
 }
 
 /// Which priority lane `p` goes into now, if any. Promotes monotonically
 /// (`Background` -> `Early` -> `Now`) without double-counting `WAITING`.
+#[cfg(test)]
 fn enqueue(p: &Pending, priority: Priority) -> Option<Priority> {
-    let prev = p.priority.fetch_min(priority as u8, Ordering::Relaxed);
+    enqueue_with_tier(p, priority, None).map(|(lane, _)| lane)
+}
+
+/// Atomically claims `p` for `priority` (or promotes it if not yet taken).
+/// When `tier` is `Some(Priority::Early | Priority::Background)`, tags `p` and
+/// increments the corresponding prewarm counter *only* on the first enqueue so
+/// a concurrent `ready()` that finishes `p` before `early()` runs can never
+/// leave `EARLY_QUEUED`/`BG_QUEUED` permanently ahead of `EARLY_DONE`/`BG_DONE`.
+fn enqueue_with_tier(
+    p: &Pending,
+    priority: Priority,
+    tier: Option<Priority>,
+) -> Option<(Priority, bool)> {
+    let prev = p.priority.fetch_min(priority as u8, Ordering::AcqRel);
     let first = prev == Priority::UNQUEUED;
     if first {
+        match tier {
+            Some(Priority::Early) => {
+                if !p.early_tier.swap(true, Ordering::Release) {
+                    EARLY_QUEUED.fetch_add(1, Ordering::Relaxed);
+                    super::library::EARLY.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Some(Priority::Background) => {
+                if !p.bg_tier.swap(true, Ordering::Release) {
+                    BG_QUEUED.fetch_add(1, Ordering::Relaxed);
+                }
+            }
+            Some(Priority::Now) | None => {}
+        }
         PEAK.fetch_max(WAITING.fetch_add(1, Ordering::Relaxed) + 1, Ordering::Relaxed);
         if p.screen {
             screen::queued();
         }
     }
     let promoted = (priority as u8) < prev;
-    (first || (promoted && !p.taken.load(Ordering::Relaxed))).then_some(priority)
+    (first || (promoted && !p.taken.load(Ordering::Acquire))).then_some((priority, first))
 }
 
 /// At the title's creation of a pipeline: starts it at once according to the
@@ -512,21 +540,9 @@ pub(crate) fn early(p: &Arc<Pending>) {
         return;
     };
     let _ = PREWARM_STARTED.get_or_init(Instant::now);
-    match priority {
-        Priority::Early => {
-            if !p.early_tier.swap(true, Ordering::Relaxed) {
-                EARLY_QUEUED.fetch_add(1, Ordering::Relaxed);
-                super::library::EARLY.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        Priority::Background => {
-            if !p.bg_tier.swap(true, Ordering::Relaxed) {
-                BG_QUEUED.fetch_add(1, Ordering::Relaxed);
-            }
-        }
-        Priority::Now => {}
+    if let Some((lane, _)) = enqueue_with_tier(p, priority, Some(priority)) {
+        queue(p.clone(), lane);
     }
-    start(p, priority);
 }
 
 /// Waits for `p` while frame `frame` has budget left.
@@ -655,7 +671,7 @@ fn queue(p: Arc<Pending>, priority: Priority) {
     });
     if workers == 0 {
         // No worker: made here instead.
-        if !p.taken.swap(true, Ordering::Relaxed) {
+        if !p.taken.swap(true, Ordering::AcqRel) {
             p.make();
             finish_pipeline(&p);
         }
@@ -700,7 +716,7 @@ fn work(kind: usize) {
                 }
             }
         };
-        if p.taken.swap(true, Ordering::Relaxed) {
+        if p.taken.swap(true, Ordering::AcqRel) {
             continue; // its other queue entry
         }
         p.make();
@@ -713,7 +729,7 @@ fn finish_pipeline(p: &Pending) {
     if p.screen {
         screen::made();
     }
-    if p.early_tier.load(Ordering::Relaxed) {
+    if p.early_tier.load(Ordering::Acquire) {
         let done = EARLY_DONE.fetch_add(1, Ordering::Relaxed) + 1;
         let queued = EARLY_QUEUED.load(Ordering::Relaxed);
         if queued >= 10 && done == queued && EARLY_LOGGED_AT.swap(queued, Ordering::Relaxed) != queued {
@@ -727,7 +743,7 @@ fn finish_pipeline(p: &Pending) {
                 "prewarm early pipelines complete"
             );
         }
-    } else if p.bg_tier.load(Ordering::Relaxed) {
+    } else if p.bg_tier.load(Ordering::Acquire) {
         BG_DONE.fetch_add(1, Ordering::Relaxed);
     }
     let left = WAITING.fetch_sub(1, Ordering::Relaxed).saturating_sub(1);
@@ -980,5 +996,73 @@ mod tests {
         let p = Arc::new(Pending::new(vec![shader], None, &hashes));
         assert!(ready(&p).is_none());
         assert_eq!(take_pending_skips(), 0);
+    }
+
+    #[test]
+    fn early_tier_is_only_counted_when_first_enqueue_owns_it() {
+        let before_early = EARLY_QUEUED.load(Ordering::Relaxed);
+        let before_bg = BG_QUEUED.load(Ordering::Relaxed);
+
+        // If `ready()` enqueues at `Now` first, a racing `early()` must not tag
+        // `early_tier` or bump `EARLY_QUEUED` after the fact.
+        let raced = Pending::new(Vec::new(), None, &[]);
+        assert_eq!(enqueue_with_tier(&raced, Priority::Now, None), Some((Priority::Now, true)));
+        assert_eq!(enqueue_with_tier(&raced, Priority::Early, Some(Priority::Early)), None);
+        assert!(!raced.early_tier.load(Ordering::Acquire));
+        assert_eq!(EARLY_QUEUED.load(Ordering::Relaxed), before_early);
+
+        // When `early()` wins first, `early_tier` is tagged once and promotion
+        // to `Now` preserves it without double-counting.
+        let early_first = Pending::new(Vec::new(), None, &[]);
+        assert_eq!(
+            enqueue_with_tier(&early_first, Priority::Early, Some(Priority::Early)),
+            Some((Priority::Early, true))
+        );
+        assert!(early_first.early_tier.load(Ordering::Acquire));
+        assert_eq!(EARLY_QUEUED.load(Ordering::Relaxed), before_early + 1);
+        assert_eq!(enqueue_with_tier(&early_first, Priority::Now, None), Some((Priority::Now, false)));
+        assert_eq!(EARLY_QUEUED.load(Ordering::Relaxed), before_early + 1);
+
+        // Background tier behaves symmetrically.
+        let bg_first = Pending::new(Vec::new(), None, &[]);
+        assert_eq!(
+            enqueue_with_tier(&bg_first, Priority::Background, Some(Priority::Background)),
+            Some((Priority::Background, true))
+        );
+        assert!(bg_first.bg_tier.load(Ordering::Acquire));
+        assert_eq!(BG_QUEUED.load(Ordering::Relaxed), before_bg + 1);
+
+        // Restore global counters for synthetic entries not handed to workers.
+        EARLY_QUEUED.fetch_sub(1, Ordering::Relaxed);
+        BG_QUEUED.fetch_sub(1, Ordering::Relaxed);
+        WAITING.fetch_sub(3, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn concurrent_ready_and_early_promotion_drain_cleanly() {
+        let items: Vec<Arc<Pending>> = (0..32)
+            .map(|_| Arc::new(Pending::new(Vec::new(), None, &[])))
+            .collect();
+        let a = items.clone();
+        let b = items.clone();
+        let t1 = std::thread::spawn(move || {
+            for p in &a {
+                let _ = ready(p);
+            }
+        });
+        let t2 = std::thread::spawn(move || {
+            for p in &b {
+                start(p, Priority::Early);
+            }
+        });
+        t1.join().unwrap();
+        t2.join().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        for p in &items {
+            while p.made.get().is_none() {
+                assert!(Instant::now() < deadline, "pipeline worker stalled during concurrent drain");
+                std::thread::yield_now();
+            }
+        }
     }
 }

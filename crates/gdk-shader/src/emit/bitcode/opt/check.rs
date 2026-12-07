@@ -566,6 +566,7 @@ pub(crate) fn run(m: &Module, seed: u64) -> (Vec<Event>, bool) {
                     lanes += 1;
                     hash(seed, &[9, old, u64::from(old == args[1])])
                 }
+                Op::Alloca(_) => hash(seed, &[11, u64::from(i)]),
                 Op::Call(f, raw_args) => {
                     let func = &m.funcs[*f as usize];
                     let mut w = vec![10, name_word(&func.name)];

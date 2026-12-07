@@ -486,3 +486,258 @@ fn values_known_flushed_are_not_flushed_again() {
     let body = [vop2(V_MAX_F32, 0, vg(2), 1)];
     assert!(lowered(&body, flush()).shape.instructions < lowered(&body, Mac::default()).shape.instructions);
 }
+
+/// Exact model of `Lower::med3` over all edge values.
+fn med3_exact(h: Host, a: u32, b: u32, third: u32) -> u32 {
+    let (a, b, third) = (ftz(a), ftz(b), ftz(third));
+    let lo = max_min_flushed(h, false, a, b);
+    let hi = max_min_flushed(h, true, a, b);
+    let t = max_min_flushed(h, false, hi, third);
+    let median = max_min_flushed(h, true, lo, t);
+    let least = max_min_flushed(h, false, lo, third);
+    if is_nan(a) || is_nan(b) || is_nan(third) {
+        least
+    } else {
+        median
+    }
+}
+
+/// Exhaustive bit-exact verification of Wave 3 float shortcuts:
+/// - `med3` with two non-NaN constants -> `max_min(false, hi, max_min(true, lo, x))`;
+/// - `legacy_mul` with DAZ (`fcmp oeq v, 0.0`), non-zero constant skip, `pos_normal * nonneg`,
+///   `nonneg_finite * nonneg_finite`, and `v_mad_legacy_f32(finite_nonzero_const, b, not_neg_zero)`;
+/// - `max_min_flushed` of two flushed non-negative values -> plain hardware `FMax`/`FMin`.
+#[test]
+fn wave3_float_shortcuts_are_bit_exact_on_all_edges() {
+    let all = edges();
+    let non_nan: Vec<u32> = all.iter().copied().filter(|&x| !is_nan(x)).collect();
+    let nonneg_flushed: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&x| x >> 31 == 0 && !denormal(x))
+        .collect();
+    let nonneg_finite: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&x| x >> 31 == 0 && (x & EXP) != EXP)
+        .collect();
+    let finite_nonzero: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&x| {
+            let mag = x & MAGNITUDE;
+            (0x0080_0000..EXP).contains(&mag)
+        })
+        .collect();
+    let not_neg_zero: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&x| x != SIGN && (x & EXP != 0 || x == 0))
+        .collect();
+
+    for h in HOSTS {
+        // 1. `med3_known` with two non-NaN constants across all orderings and edge inputs.
+        for &c1 in &non_nan {
+            for &c2 in &non_nan {
+                let (k1, k2) = (ftz(c1), ftz(c2));
+                let less = |x: u32, y: u32| {
+                    let (fx, fy) = (f32::from_bits(x), f32::from_bits(y));
+                    if fx == fy { (x >> 31) > (y >> 31) } else { fx < fy }
+                };
+                let (lo, hi) = if less(k1, k2) { (k1, k2) } else { (k2, k1) };
+                for &x in &all {
+                    let got = max_min(h, false, hi, max_min(h, true, lo, x));
+                    let want = med3_exact(h, x, c1, c2);
+                    assert!(
+                        got == want || (is_nan(got) && is_nan(want)),
+                        "med3 mismatch {h:?} x={x:#x} c1={c1:#x} c2={c2:#x}: got={got:#x} want={want:#x}"
+                    );
+                }
+            }
+        }
+        // 2. `max_min_flushed` of two non-negative flushed values equals raw `h.max_min`.
+        for max in [false, true] {
+            for &a in &nonneg_flushed {
+                for &b in &nonneg_flushed {
+                    let got = h.max_min(max, a, b);
+                    let want = max_min(h, max, a, b);
+                    assert!(
+                        got == want || (is_nan(got) && is_nan(want)),
+                        "nonneg max_min mismatch {h:?} max={max} {a:#x} {b:#x}: got={got:#x} want={want:#x}"
+                    );
+                }
+            }
+        }
+        // 3. `legacy_mul`: positive finite constant * any nonneg, nonneg_finite * nonneg_finite,
+        // and `legacy_mul_add_plain` (all gated by `fast_flush`, i.e., DAZ hosts `h.ftz`).
+        if h.ftz {
+            for &k in &finite_nonzero {
+                if k >> 31 == 0 {
+                    for &b in &all {
+                        if b >> 31 == 0 {
+                            let got = h.mul(k, b);
+                            let want = legacy_mul(h, k, b);
+                            assert!(
+                                got == want || (is_nan(got) && is_nan(want)),
+                                "pos_const*nonneg mismatch {h:?} {k:#x}*{b:#x}: got={got:#x} want={want:#x}"
+                            );
+                        }
+                    }
+                }
+                // 4. `legacy_mul_add_plain`: finite non-zero constant * any b + not_neg_zero acc.
+                for &b in &all {
+                    for &acc in &not_neg_zero {
+                        let plain = (f32::from_bits(h.mul(k, b)) + h.input(acc)).to_bits();
+                        let exact = (f32::from_bits(legacy_mul(h, k, b)) + h.input(acc)).to_bits();
+                        assert!(
+                            plain == exact || (is_nan(plain) && is_nan(exact)),
+                            "mad_legacy_plain mismatch {h:?} {k:#x}*{b:#x}+{acc:#x}: plain={plain:#x} exact={exact:#x}"
+                        );
+                    }
+                }
+            }
+            for &a in &nonneg_finite {
+                for &b in &nonneg_finite {
+                    let got = h.mul(a, b);
+                    let want = legacy_mul(h, a, b);
+                    assert_eq!(got, want, "nonneg_finite mul mismatch {h:?} {a:#x}*{b:#x}");
+                }
+            }
+        }
+    }
+}
+
+/// `v_med3_f32 v0, v1, 0, 1.0` (VOP3 opcode 0x157: src0=v1, src1=0, src2=1.0).
+const V_MED3_V1_0_1: [u32; 2] = [0xD557_0000, 0x101 | ZERO << 9 | ONE << 18];
+/// `v_mad_legacy_f32 v0, 0.5, v1, 1.0` (VOP3 opcode 0x140: src0=0.5, src1=v1, src2=1.0).
+const V_MAD_LEGACY_HALF_V1_ONE: [u32; 2] = [0xD540_0000, HALF | 0x101 << 9 | ONE << 18];
+
+#[test]
+fn wave3_legacy_mul_daz_and_med3_const_cut_instructions() {
+    let text = |words: &[u32]| {
+        let code: Vec<u8> = words
+            .iter()
+            .chain(&[S_ENDPGM])
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
+        let insts = gfx10::decode(&code).expect("decodes");
+        let n = insts.len() - 1;
+        insts[..n]
+            .iter()
+            .map(|i| i.text(true))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert_eq!(text(&V_MED3_V1_0_1), "v_med3_f32 v0, v1, 0, 1.0");
+    assert_eq!(
+        text(&V_MAD_LEGACY_HALF_V1_ONE),
+        "v_mad_legacy_f32 v0, 0.5, v1, 1.0"
+    );
+
+    let both = Mac {
+        fast_math: true,
+        fast_flush: true,
+        ..Mac::default()
+    };
+    for (what, body) in [
+        ("unknown legacy mul with DAZ", vec![vop2(V_MUL_LEGACY_F32, 0, vg(2), 1)]),
+        ("const * unknown legacy mul", vec![vop2(V_MUL_LEGACY_F32, 0, HALF, 1)]),
+        ("mad_legacy const * x + 1.0", V_MAD_LEGACY_HALF_V1_ONE.to_vec()),
+        ("med3(v1, 0.0, 1.0)", V_MED3_V1_0_1.to_vec()),
+        (
+            "nonneg max_min skips tie break",
+            vec![CVT_V2_V1, 0x7E06_0D02, vop2(V_MAX_F32, 0, vg(2), 3)],
+        ),
+    ] {
+        let off = lowered(&body, Mac::default());
+        let on = lowered(&body, both);
+        assert!(
+            on.shape.instructions < off.shape.instructions,
+            "{what}: {} -> {}",
+            off.shape.instructions,
+            on.shape.instructions
+        );
+    }
+}
+
+/// `v_cvt_f32_i32 v2, v1` (signed finite, NOT nonneg) and `v_cvt_f32_i32 v3, v2`.
+const CVT_I32_V2_V1: u32 = 0x7E04_0B01;
+const CVT_I32_V3_V1: u32 = 0x7E06_0B01;
+/// `v_mad_legacy_f32 v0, v2, v3, 1.0` (VOP3 opcode 0x140: src0=v2, src1=v3, src2=1.0).
+const V_MAD_LEGACY_V2_V3_ONE: [u32; 2] = [0xD540_0000, 0x102 | 0x103 << 9 | ONE << 18];
+
+#[test]
+fn wave4_finite_legacy_mul_and_mad_identities_and_savings() {
+    let all = edges();
+    let finite: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&k| k & EXP != EXP)
+        .collect();
+    let not_neg_zero: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&k| k != 0x8000_0000 && (k & EXP != 0 || k == 0))
+        .collect();
+    let zero_or_ge_one: Vec<u32> = all
+        .iter()
+        .copied()
+        .filter(|&k| {
+            let mag = k & 0x7FFF_FFFF;
+            k == 0 || (0x3F80_0000..EXP).contains(&mag)
+        })
+        .collect();
+    for h in HOSTS {
+        // 1. (zero or finite |x|>=1) * (zero or finite |x|>=1) -> fadd(fmul, +0.0)
+        // matches legacy_mul bit-for-bit on EVERY host (FTZ and non-FTZ).
+        for &a in &zero_or_ge_one {
+            for &b in &zero_or_ge_one {
+                let m = h.mul(a, b);
+                let got = (f32::from_bits(m) + 0.0f32).to_bits();
+                let want = legacy_mul(h, a, b);
+                assert_eq!(
+                    got, want,
+                    "ge_one legacy_mul mismatch {h:?} {a:#x}*{b:#x}: got={got:#x} want={want:#x}"
+                );
+            }
+        }
+        if !h.ftz {
+            continue;
+        }
+        // 2. mad_legacy(finite, finite, not_neg_zero) -> fmul(a, b) + acc bit-for-bit.
+        for &a in &finite {
+            for &b in &finite {
+                for &acc in &not_neg_zero {
+                    let plain = (f32::from_bits(h.mul(a, b)) + h.input(acc)).to_bits();
+                    let exact = (f32::from_bits(legacy_mul(h, a, b)) + h.input(acc)).to_bits();
+                    assert!(
+                        plain == exact || (is_nan(plain) && is_nan(exact)),
+                        "finite mad_legacy mismatch {h:?} {a:#x}*{b:#x}+{acc:#x}: plain={plain:#x} exact={exact:#x}"
+                    );
+                }
+            }
+        }
+    }
+
+    let both = Mac {
+        fast_math: true,
+        fast_flush: true,
+        ..Mac::default()
+    };
+    let signed_mul = vec![CVT_I32_V2_V1, CVT_I32_V3_V1, vop2(V_MUL_LEGACY_F32, 0, vg(2), 3)];
+    let mut signed_mad = vec![CVT_I32_V2_V1, CVT_I32_V3_V1];
+    signed_mad.extend(V_MAD_LEGACY_V2_V3_ONE);
+    for (what, body) in [
+        ("signed finite * finite legacy_mul -> fadd(fmul, +0.0)", signed_mul),
+        ("signed finite * finite + 1.0 mad_legacy -> plain fmul+fadd", signed_mad),
+    ] {
+        let off = lowered(&body, Mac::default());
+        let on = lowered(&body, both);
+        assert!(
+            on.shape.instructions < off.shape.instructions,
+            "{what}: {} -> {}",
+            off.shape.instructions,
+            on.shape.instructions
+        );
+    }
+}
