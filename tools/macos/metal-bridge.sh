@@ -26,7 +26,7 @@ trap 'rm -f "$so_tmp" "$dll_tmp"' EXIT
 
 /usr/bin/clang -arch x86_64 -mmacosx-version-min=15.0 -O2 -g -fobjc-arc -fvisibility=hidden \
     -Wall -Wno-unused-function -dynamiclib -install_name @rpath/macbox_metal.so -o "$so_tmp" \
-    -x objective-c - -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework GameController <<'OBJC'
+    -x objective-c - -framework Metal -framework MetalFX -framework QuartzCore -framework Foundation -framework AppKit -framework GameController -framework CoreGraphics <<'OBJC'
 // The unix side of MacBox's Metal backend. Wine calls these entries from
 // gdk-run.exe through ntdll's __wine_unix_call with one argument pointer, on
 // the calling thread's unix stack (1 MiB). Every argument struct holds only
@@ -989,23 +989,94 @@ static CAMetalLayer *layer;
 static void *metal_view;
 static int mfx_fg_enabled;
 
-// The backing scale of the screen the layer's window is on (2 on Retina
-// displays). winemac leaves the Metal layer at its default scale of 1, so on
-// a 2x display the drawable had half the window's pixels in each direction
-// and the system scaled the presented picture up again. On the main thread.
-// MACBOX_METAL_RETINA=0 keeps the layer's own scale.
+// kDisplayModeNativeFlag from IOKit/graphics/IOGraphicsTypes.h.
+static const uint32_t MACBOX_DISPLAY_MODE_NATIVE_FLAG = 0x02000000u;
+
+// Physical pixels per logical point for `screen`, capped at `backing`.
+// On scaled HiDPI displays (e.g. a 3440x1440 panel at "Looks like 2752x1152"
+// with backingScaleFactor 2.0, whose virtual backing store is 5504x2304), this
+// caps the Metal drawable 1:1 to the physical panel instead of supersampling
+// beyond what the display can show.
+static CGFloat native_screen_scale(NSScreen *screen, CGFloat backing)
+{
+    if (!screen || backing <= 1.0) return backing;
+    NSNumber *num = screen.deviceDescription[@"NSScreenNumber"];
+    if (![num isKindOfClass:[NSNumber class]]) return backing;
+    CGDirectDisplayID display_id = (CGDirectDisplayID)[num unsignedIntValue];
+    CGSize frame_pts = screen.frame.size;
+    if (frame_pts.width < 1.0 || frame_pts.height < 1.0) return backing;
+
+    static CGDirectDisplayID cached_id;
+    static CGSize cached_pts;
+    static CGFloat cached_backing, cached_scale;
+    if (cached_id == display_id
+        && CGSizeEqualToSize(cached_pts, frame_pts)
+        && cached_backing == backing
+        && cached_scale > 0.0)
+        return cached_scale;
+
+    size_t native_w = 0, native_h = 0;
+    NSDictionary *opts = @{ (__bridge id)kCGDisplayShowDuplicateLowResolutionModes: @YES };
+    CFArrayRef modes = CGDisplayCopyAllDisplayModes(display_id, (__bridge CFDictionaryRef)opts);
+    if (modes) {
+        CFIndex count = CFArrayGetCount(modes);
+        for (CFIndex i = 0; i < count; i++) {
+            CGDisplayModeRef mode = (CGDisplayModeRef)CFArrayGetValueAtIndex(modes, i);
+            if ((CGDisplayModeGetIOFlags(mode) & MACBOX_DISPLAY_MODE_NATIVE_FLAG) == 0)
+                continue;
+            size_t pw = CGDisplayModeGetPixelWidth(mode);
+            size_t ph = CGDisplayModeGetPixelHeight(mode);
+            if (pw * ph > native_w * native_h) {
+                native_w = pw;
+                native_h = ph;
+            }
+        }
+        CFRelease(modes);
+    }
+
+    CGFloat scale = backing;
+    if (native_w > 0 && native_h > 0) {
+        if ((frame_pts.width > frame_pts.height) != (native_w > native_h)) {
+            size_t tmp = native_w;
+            native_w = native_h;
+            native_h = tmp;
+        }
+        CGFloat sx = (CGFloat)native_w / frame_pts.width;
+        CGFloat sy = (CGFloat)native_h / frame_pts.height;
+        CGFloat native_scale = sx < sy ? sx : sy;
+        if (native_scale > 0.0 && native_scale < scale)
+            scale = native_scale;
+    }
+    cached_id = display_id;
+    cached_pts = frame_pts;
+    cached_backing = backing;
+    cached_scale = scale;
+    return scale;
+}
+
+// The pixel scale of the screen the layer's window is on, on the main thread.
+// winemac leaves the Metal layer at scale 1, so by default we match the
+// display's physical pixels (1:1 with the panel, capped below macOS's virtual
+// HiDPI backing store on scaled displays). MACBOX_METAL_RETINA=0 keeps the
+// layer's own scale (1x logical points); MACBOX_METAL_RETINA=backing uses the
+// un-capped window backingScaleFactor.
 static CGFloat window_scale(void)
 {
-    static int keep = -1;
-    if (keep < 0) {
+    static int mode = -1; // 0 = keep (1x), 1 = native 1:1 (default), 2 = raw backing
+    if (mode < 0) {
         const char *v = getenv("MACBOX_METAL_RETINA");
-        keep = v && !strcmp(v, "0");
+        if (v && !strcmp(v, "0")) mode = 0;
+        else if (v && !strcmp(v, "backing")) mode = 2;
+        else mode = 1;
     }
-    if (keep) return layer.contentsScale;
+    if (mode == 0) return layer.contentsScale;
     NSView *view = (__bridge NSView *)metal_view;
     NSWindow *window = [view isKindOfClass:[NSView class]] ? view.window : nil;
-    CGFloat scale = window ? window.backingScaleFactor : NSScreen.mainScreen.backingScaleFactor;
-    return scale >= 1 ? scale : layer.contentsScale;
+    NSScreen *screen = (window && window.screen) ? window.screen : NSScreen.mainScreen;
+    CGFloat backing = window ? window.backingScaleFactor : (screen ? screen.backingScaleFactor : 1.0);
+    if (backing < 1.0) return layer.contentsScale;
+    CGFloat scale = (mode == 2) ? backing : native_screen_scale(screen, backing);
+    return scale > 0.0 ? scale : layer.contentsScale;
 }
 
 // The layer's size in pixels from its bounds and its window's scale, on the
@@ -1020,7 +1091,7 @@ static CGSize fit_layer(void)
         CGSize points = layer.bounds.size;
         CGFloat scale = window_scale();
         if (layer.contentsScale != scale) layer.contentsScale = scale;
-        CGSize pixels = CGSizeMake(points.width * scale, points.height * scale);
+        CGSize pixels = CGSizeMake(floor(points.width * scale + 0.5), floor(points.height * scale + 0.5));
         if (pixels.width >= 1 && pixels.height >= 1 && !CGSizeEqualToSize(pixels, layer.drawableSize))
             layer.drawableSize = pixels;
         size = layer.drawableSize;

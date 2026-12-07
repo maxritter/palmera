@@ -2103,3 +2103,63 @@ fn a_depth_stencil_textures_depth_plane_copies_into_a_depth_texture_through_a_bu
         m.release(handle);
     }
 }
+
+const RETINA_TEST_CHILD: &str = "MACBOX_TEST_RETINA_CHILD";
+
+/// Attaching Metal to a 200x100 window sizes the drawable to match the
+/// display's physical pixels by default (or 200x100 when
+/// `MACBOX_METAL_RETINA=0`), preserving aspect ratio. Runs in a child process
+/// so the global Metal layer stays untouched for the rest of the suite.
+#[test]
+fn metal_layer_caps_drawable_to_native_display_pixels() {
+    const NAME: &str = "metal_layer_caps_drawable_to_native_display_pixels";
+    if std::env::var_os(RETINA_TEST_CHILD).is_some() {
+        let m = metal().expect("the child has the bridge");
+        let hwnd = crate::host::window(200, 100).expect("host window");
+        let mut args = LayerArgs {
+            hwnd: hwnd.0 as usize as u64,
+            ok: 0,
+            width: 0,
+            height: 0,
+            err: [0; 128],
+        };
+        for _ in 0..40 {
+            // SAFETY: the entry's struct.
+            unsafe { m.bridge.call(Call::Layer, &mut args) };
+            if args.ok != 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert_ne!(args.ok, 0, "layer attach failed: {}", bridge::text(&args.err));
+        println!("\nLAYER_SIZE={}x{}", args.width, args.height);
+        return;
+    }
+
+    let Some(_) = bridge(NAME) else { return };
+    let exe = std::env::current_exe().unwrap();
+    let out = std::process::Command::new(&exe)
+        .args(["--exact", &format!("metal::tests::{NAME}"), "--nocapture", "--test-threads=1"])
+        .env(RETINA_TEST_CHILD, "1")
+        .output()
+        .unwrap();
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(out.status.success(), "child failed:\n{text}");
+    let dims = text
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("LAYER_SIZE="))
+        .unwrap_or_else(|| panic!("no LAYER_SIZE in child output:\n{text}"));
+    let (w, h) = dims.split_once('x').expect("WxH");
+    let (w, h): (u64, u64) = (w.parse().unwrap(), h.parse().unwrap());
+    println!("metal layer drawable for 200x100 window: {w}x{h}");
+    if std::env::var("MACBOX_METAL_RETINA").ok().as_deref() == Some("0") {
+        assert_eq!((w, h), (200, 100), "MACBOX_METAL_RETINA=0 must match 1x logical points");
+    } else {
+        assert!(w >= 200 && h >= 100, "drawable {w}x{h} smaller than window points");
+        assert!((w as i64 - 2 * h as i64).abs() <= 1, "drawable aspect drifted: {w}x{h}");
+    }
+}

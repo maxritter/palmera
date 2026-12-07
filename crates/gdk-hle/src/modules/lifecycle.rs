@@ -349,6 +349,24 @@ fn stand_in(title: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, 
     } else {
         fit(std::ptr::null_mut(), ex_style, style, x, y, width, height)
     };
+    let (ex_style, style, (x, y, width, height)) = match fullscreen_asked().then(fullscreen_display)
+    {
+        Some(Some(screen)) => {
+            tracing::info!(
+                left = screen.left,
+                top = screen.top,
+                right = screen.right,
+                bottom = screen.bottom,
+                "title window made fullscreen (MACBOX_FULLSCREEN)"
+            );
+            fullscreen_placement(style, &screen)
+        }
+        Some(None) => {
+            tracing::warn!("MACBOX_FULLSCREEN: no display found; showing a normal window");
+            (ex_style, style, (x, y, width, height))
+        }
+        None => (ex_style, style, (x, y, width, height)),
+    };
     let mut text = vec![0u16; 512];
     // SAFETY: a window this thread just created; the buffer holds 512
     // characters. Its icon, if its class has one.
@@ -464,6 +482,70 @@ fn secondary_work_area() -> Option<RECT> {
     areas.pop().flatten()
 }
 
+/// Whether `MACBOX_FULLSCREEN=1` asks for the title's window to cover its
+/// whole display, borderless. On macOS, Wine's driver treats a window that
+/// covers a screen as fullscreen and keeps it above the menu bar and the
+/// Dock while the title is in front.
+fn fullscreen_asked() -> bool {
+    std::env::var("MACBOX_FULLSCREEN").is_ok_and(|v| v.trim() == "1")
+}
+
+/// The whole display (menu bar and Dock included) the title's window goes
+/// to: the one `MACBOX_WINDOW_SECONDARY` asks for, else the primary one.
+fn fullscreen_display() -> Option<RECT> {
+    let area = if secondary_asked() {
+        secondary_work_area()?
+    } else {
+        let mut area = RECT::default();
+        // SAFETY: `area` receives the primary monitor's work area.
+        let known = unsafe {
+            wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0)
+        };
+        (known != 0).then_some(area)?
+    };
+    display_of(&area)
+}
+
+/// The whole display holding the centre of the work area `area`.
+fn display_of(area: &RECT) -> Option<RECT> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromPoint,
+    };
+    let centre = POINT {
+        x: area.left + (area.right - area.left) / 2,
+        y: area.top + (area.bottom - area.top) / 2,
+    };
+    // SAFETY: plain queries; the output struct is live.
+    unsafe {
+        let monitor = MonitorFromPoint(centre, MONITOR_DEFAULTTONULL);
+        if monitor.is_null() {
+            return None;
+        }
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        (GetMonitorInfoW(monitor, &mut info) != 0).then_some(info.rcMonitor)
+    }
+}
+
+/// Extended style, style and `(x, y, width, height)` of a fullscreen
+/// stand-in on `display`: no frame or title bar, exactly the display. Of the
+/// title's style only `WS_VISIBLE` is kept.
+fn fullscreen_placement(style: u32, display: &RECT) -> (u32, u32, (i32, i32, i32, i32)) {
+    (
+        0,
+        wm::WS_POPUP | (style & wm::WS_VISIBLE),
+        (
+            display.left,
+            display.top,
+            display.right - display.left,
+            display.bottom - display.top,
+        ),
+    )
+}
+
 /// The stand-in window for `stand_in`, on the calling thread.
 fn make_stand_in(
     text: &[u16],
@@ -523,6 +605,14 @@ extern "system" fn stand_in_proc(
         // A user close (close button, Alt+F4, window or taskbar menu).
         wm::WM_CLOSE => {
             end_title("window closed", Box::new(|| {}));
+            return 0;
+        }
+        // macOS Quit (Cmd+Q, Dock or app menu) sends WM_QUERYENDSESSION and,
+        // if accepted, calls TerminateProcess before the title can save.
+        // Refuse it so Wine leaves the process alone, and suspend the title
+        // through `end_title`, as on close.
+        wm::WM_QUERYENDSESSION => {
+            end_title("quit", Box::new(|| {}));
             return 0;
         }
         // No window menu from the keyboard (see `window_proc`): here it
@@ -948,6 +1038,64 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_placement_covers_the_display_without_a_frame() {
+        let display = RECT {
+            left: -2752,
+            top: 0,
+            right: 0,
+            bottom: 1152,
+        };
+        let style = wm::WS_OVERLAPPEDWINDOW | wm::WS_VISIBLE;
+        assert_eq!(
+            fullscreen_placement(style, &display),
+            (0, wm::WS_POPUP | wm::WS_VISIBLE, (-2752, 0, 2752, 1152))
+        );
+        assert_eq!(
+            fullscreen_placement(wm::WS_OVERLAPPEDWINDOW, &display).1,
+            wm::WS_POPUP
+        );
+    }
+
+    #[test]
+    fn a_fullscreen_stand_in_covers_its_whole_display() {
+        let mut area = RECT::default();
+        // SAFETY: `area` receives the primary monitor's work area.
+        let known = unsafe {
+            wm::SystemParametersInfoW(wm::SPI_GETWORKAREA, 0, (&raw mut area).cast(), 0)
+        };
+        assert_ne!(known, 0);
+        let display = display_of(&area).expect("the primary display");
+        // The display includes what the work area leaves out (menu bar, Dock).
+        assert!(display.left <= area.left && display.top <= area.top);
+        assert!(display.right >= area.right && display.bottom >= area.bottom);
+        let (ex_style, style, rect) = fullscreen_placement(wm::WS_OVERLAPPEDWINDOW, &display);
+        let text: Vec<u16> = "fullscreen\0".encode_utf16().collect();
+        let window = make_stand_in(&text, ex_style, style, rect, 0);
+        assert!(!window.is_null());
+        // SAFETY: our window, on this thread; plain queries, then destroyed.
+        unsafe {
+            let mut frame = RECT::default();
+            assert_ne!(wm::GetWindowRect(window, &mut frame), 0);
+            let mut client = RECT::default();
+            assert_ne!(wm::GetClientRect(window, &mut client), 0);
+            let shown = wm::GetWindowLongW(window, wm::GWL_STYLE) as u32;
+            wm::DestroyWindow(window);
+            assert_eq!(
+                (frame.left, frame.top, frame.right, frame.bottom),
+                (display.left, display.top, display.right, display.bottom)
+            );
+            // No frame: the picture gets every pixel of the display.
+            assert_eq!(
+                (client.right, client.bottom),
+                (display.right - display.left, display.bottom - display.top)
+            );
+            assert_ne!(shown & wm::WS_POPUP, 0);
+            assert_eq!(shown & wm::WS_CAPTION, 0);
+            assert_eq!(shown & wm::WS_THICKFRAME, 0);
+        }
+    }
+
+    #[test]
     fn hooked_windows_still_reach_the_title_procedure() {
         let null = std::ptr::null_mut();
         let hwnd = CreateWindowExW(
@@ -1141,5 +1289,161 @@ mod tests {
         }
         let seen = COMMANDS.with(|c| c.borrow().clone());
         assert_eq!(seen, [wm::SC_MINIMIZE as usize]);
+    }
+
+    #[test]
+    fn enum_windows_sees_the_stand_in_and_not_the_title_window() {
+        let null = std::ptr::null_mut();
+        let hwnd = CreateWindowExW(
+            0,
+            w!("STATIC"),
+            w!("enum-check"),
+            0,
+            0,
+            0,
+            10,
+            10,
+            null,
+            null,
+            null,
+            std::ptr::null(),
+        );
+        assert!(!hwnd.is_null());
+        let stand_in = stand_in_of(hwnd);
+        assert!(!stand_in.is_null());
+
+        unsafe extern "system" fn collect(win: HWND, data: LPARAM) -> i32 {
+            // SAFETY: data points to our live Vec<usize>.
+            unsafe { &mut *(data as *mut Vec<usize>) }.push(win as usize);
+            1
+        }
+        let mut windows: Vec<usize> = Vec::new();
+        // SAFETY: synchronous enumeration over top-level windows.
+        let ok = unsafe { wm::EnumWindows(Some(collect), (&raw mut windows) as LPARAM) };
+        // SAFETY: our window on this thread.
+        unsafe { wm::DestroyWindow(hwnd) };
+        assert_ne!(ok, 0);
+        assert!(
+            windows.contains(&(stand_in as usize)),
+            "EnumWindows should include the stand-in window"
+        );
+        assert!(
+            !windows.contains(&(hwnd as usize)),
+            "EnumWindows must not include the message-only title window"
+        );
+    }
+
+    const QUIT_MARKER_ENV: &str = "MACBOX_TEST_QUIT_MARKER";
+    static QUIT_REPLY_WRITTEN: AtomicBool = AtomicBool::new(false);
+
+    fn append_marker(line: &str) {
+        use std::io::Write;
+        if let Ok(path) = std::env::var(QUIT_MARKER_ENV)
+            && let Ok(mut file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(path)
+        {
+            let _ = writeln!(file, "{line}");
+            let _ = file.flush();
+        }
+    }
+
+    extern "system" fn quit_constrained_routine(flag: u8, _: *mut c_void) {
+        append_marker(&format!("constrained:{flag}"));
+    }
+
+    extern "system" fn quit_suspend_routine(flag: u8, _: *mut c_void) {
+        append_marker(&format!("suspended:{flag}"));
+        // Wait briefly for the main thread to flush the WM_QUERYENDSESSION
+        // return value before `end_title` terminates the process.
+        for _ in 0..100 {
+            if QUIT_REPLY_WRITTEN.load(Ordering::Acquire) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn quit_request_suspends_the_title_before_ending_the_process() {
+        const NAME: &str = "modules::lifecycle::tests::quit_request_suspends_the_title_before_ending_the_process";
+        if std::env::var_os(QUIT_MARKER_ENV).is_some() {
+            let (mut c_reg, mut s_reg) = (0, 0);
+            assert_eq!(
+                RegisterAppConstrainedChangeNotification(
+                    Some(quit_constrained_routine),
+                    std::ptr::null_mut(),
+                    &mut c_reg,
+                ),
+                0
+            );
+            assert_eq!(
+                RegisterAppStateChangeNotification(
+                    Some(quit_suspend_routine),
+                    std::ptr::null_mut(),
+                    &mut s_reg,
+                ),
+                0
+            );
+            let null = std::ptr::null_mut();
+            let hwnd = CreateWindowExW(
+                0,
+                w!("STATIC"),
+                w!("quit-child"),
+                0,
+                0,
+                0,
+                10,
+                10,
+                null,
+                null,
+                null,
+                std::ptr::null(),
+            );
+            assert!(!hwnd.is_null());
+            let stand_in = stand_in_of(hwnd);
+            assert!(!stand_in.is_null());
+            // SAFETY: stand-in is a live window whose thread pumps messages.
+            let reply = unsafe { wm::SendMessageW(stand_in, wm::WM_QUERYENDSESSION, 0, 0) };
+            append_marker(&format!("reply:{reply}"));
+            QUIT_REPLY_WRITTEN.store(true, Ordering::Release);
+            // `end_title` terminates this process once suspend completes.
+            std::thread::sleep(Duration::from_secs(5));
+            panic!("end_title did not terminate the process after WM_QUERYENDSESSION");
+        }
+
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let marker = format!(r"Z:\tmp\macbox-quit-test-{}-{nanos}.log", std::process::id());
+        let exe = std::env::current_exe().unwrap();
+        let out = std::process::Command::new(&exe)
+            .args(["--exact", NAME, "--nocapture", "--test-threads=1"])
+            .env(QUIT_MARKER_ENV, &marker)
+            .output()
+            .unwrap();
+        let contents = std::fs::read_to_string(&marker).unwrap_or_default();
+        let _ = std::fs::remove_file(&marker);
+        assert!(
+            out.status.success(),
+            "child failed (status={:?}):\nstdout:\n{}\nstderr:\n{}\nmarker:\n{}",
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+            contents,
+        );
+        let lines: Vec<&str> = contents.lines().collect();
+        assert!(
+            lines.contains(&"reply:0"),
+            "WM_QUERYENDSESSION must return 0 to refuse immediate TerminateProcess; got {lines:?}"
+        );
+        let c_pos = lines.iter().position(|&l| l == "constrained:1");
+        let s_pos = lines.iter().position(|&l| l == "suspended:1");
+        assert!(
+            c_pos.is_some() && s_pos.is_some() && c_pos < s_pos,
+            "constrained must run before suspended on quit; got {lines:?}"
+        );
     }
 }
