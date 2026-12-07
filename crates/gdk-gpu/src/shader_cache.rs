@@ -65,7 +65,16 @@ fn build() -> &'static [u8; 32] {
                 "PALMERA_SHADER_LOOP_LIMIT: translated loops stop sooner"
             );
         }
-        key(gdk_shader::SOURCE_HASH, ENCODING, limit, host_wave32())
+        let mut k = key(gdk_shader::SOURCE_HASH, ENCODING, limit, host_wave32());
+        if let Ok(v) = std::env::var("PALMERA_WALK_PARTIAL")
+            && !v.trim().is_empty()
+        {
+            let h = blake3::hash(v.trim().as_bytes());
+            for (a, b) in k.iter_mut().zip(h.as_bytes()) {
+                *a ^= *b;
+            }
+        }
+        k
     })
 }
 

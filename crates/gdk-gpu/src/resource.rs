@@ -1661,7 +1661,17 @@ pub(crate) fn title_texture(this: This) -> Option<(texture::Layout, usize, usize
     let [plane] = &t.planes[..] else {
         return None;
     };
+    let mut layout = plane.layout.clone();
     let size = usize::try_from(t.size).ok()?;
+    // Address 256x256 R32_FLOAT SW_64KB_R_X render-target planes at 64 KiB
+    // boundaries using the console's pipe/packer configuration for copy-back.
+    const R32_FLOAT: u32 = 41;
+    if r.desc.format == R32_FLOAT && (r.data() as usize).is_multiple_of(65536) {
+        layout.configure_render_xor(match crate::console::current() {
+            crate::console::Console::SeriesS => texture::RenderPipeConfig::Pipes8Packers4,
+            crate::console::Console::SeriesX => texture::RenderPipeConfig::Pipes32Packers8,
+        });
+    }
     let room = match r.backing {
         Backing::Committed(ref memory) => Some(memory.layout.size()),
         // SAFETY: a placed resource holds its heap.
@@ -1675,7 +1685,7 @@ pub(crate) fn title_texture(this: This) -> Option<(texture::Layout, usize, usize
     if plane.layout.size > t.size || room.is_some_and(|room| size > room) {
         return None;
     }
-    Some((plane.layout.clone(), r.data() as usize, size))
+    Some((layout, r.data() as usize, size))
 }
 
 /// mac (`PALMERA_DEPTH_TOUCH_LOG`, `crate::depth_touch`): dimension, width,

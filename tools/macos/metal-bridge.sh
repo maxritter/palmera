@@ -77,7 +77,7 @@ typedef uint32_t NTSTATUS;
 typedef uint64_t u64;
 
 // Raised whenever an entry, an argument struct or a stream command changes.
-#define ABI 21
+#define ABI 22
 
 static id<MTLDevice> device;
 static id<MTLCommandQueue> queue;
@@ -2343,6 +2343,7 @@ static id<MTLTexture> fg_interp_out;
 static u64 fg_out_w, fg_out_h, fg_out_fmt, fg_out_usage;
 static NSUInteger fg_snap_w, fg_snap_h;
 static float fg_snap_mv_sx = 1.0f, fg_snap_mv_sy = 1.0f;
+static float fg_snap_near = 0.1f, fg_snap_far = 1000.0f, fg_snap_fov = 60.0f, fg_snap_dt = 0.0f;
 static int fg_snap_depth_rev = 1;
 static int fg_snap_reset = 0;
 static int fg_snap_from_fallback;
@@ -2916,6 +2917,88 @@ static inline void promote_bridge_thread_qos_once(void)
     }
 }
 
+// Optional edge-directed MetalFX Spatial upscale at present()
+// (`PALMERA_METAL_PRESENT_UPSCALE=1`, default ON): when the presented viewport
+// is larger than the title's swapchain (e.g., 1920x1080 -> 3840x2160 4K TV),
+// upscale cleanly via MTLFXSpatialScaler instead of bilinear stretching while
+// keeping MTLFXFrameInterpolator running at fast world resolution.
+struct present_spatial_key {
+    MTLPixelFormat color_fmt;
+    NSUInteger in_w, in_h, out_w, out_h;
+};
+static id<MTLFXSpatialScaler> present_mfx_spatial;
+static struct present_spatial_key present_mfx_spatial_k;
+static id<MTLTexture> present_mfx_out[2];
+static u64 present_mfx_out_w[2], present_mfx_out_h[2], present_mfx_out_fmt[2], present_mfx_out_usage[2];
+
+static int present_upscale_enabled(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("PALMERA_METAL_PRESENT_UPSCALE");
+        on = (v && strcmp(v, "0") == 0) ? 0 : 1;
+    }
+    return on;
+}
+
+static id<MTLTexture> maybe_upscale_present(
+    id<MTLCommandBuffer> cb,
+    id<MTLTexture> src,
+    NSUInteger dst_w,
+    NSUInteger dst_h,
+    int slot,
+    id<MTLFence> sync_fence,
+    NSMutableArray *retain_list)
+{
+    if (!present_upscale_enabled() || !src || !device) return src;
+    if (dst_w <= src.width || dst_h <= src.height) return src;
+    if (dst_w > src.width * 4 || dst_h > src.height * 4) return src;
+    if (![MTLFXSpatialScalerDescriptor supportsDevice:device]) return src;
+    MTLPixelFormat fmt = src.pixelFormat;
+    MTLPixelFormat out_fmt = fmt;
+    if (fmt == MTLPixelFormatBGRA8Unorm_sRGB) out_fmt = MTLPixelFormatBGRA8Unorm;
+    else if (fmt == MTLPixelFormatRGBA8Unorm_sRGB) out_fmt = MTLPixelFormatRGBA8Unorm;
+    struct present_spatial_key want = { fmt, src.width, src.height, dst_w, dst_h };
+    if (!present_mfx_spatial || memcmp(&present_mfx_spatial_k, &want, sizeof(want)) != 0) {
+        MTLFXSpatialScalerDescriptor *sd = [MTLFXSpatialScalerDescriptor new];
+        sd.colorTextureFormat = fmt;
+        sd.outputTextureFormat = out_fmt;
+        sd.inputWidth = want.in_w;
+        sd.inputHeight = want.in_h;
+        sd.outputWidth = want.out_w;
+        sd.outputHeight = want.out_h;
+        sd.colorProcessingMode = MTLFXSpatialScalerColorProcessingModePerceptual;
+        present_mfx_spatial = [sd newSpatialScalerWithDevice:device];
+        if (present_mfx_spatial) {
+            present_mfx_spatial_k = want;
+            fprintf(stderr, "palmera_metal: MetalFX present spatial scaler active %lux%lu -> %lux%lu (fmt=%lu)\n",
+                    (unsigned long)want.in_w, (unsigned long)want.in_h,
+                    (unsigned long)want.out_w, (unsigned long)want.out_h,
+                    (unsigned long)fmt);
+        } else {
+            return src;
+        }
+    }
+    if ((src.usage & present_mfx_spatial.colorTextureUsage) != present_mfx_spatial.colorTextureUsage) return src;
+    MTLTextureUsage need_u = present_mfx_spatial.outputTextureUsage | MTLTextureUsageShaderRead;
+    id<MTLTexture> dst = mfx_ensure_private_tex(
+        &present_mfx_out[slot], &present_mfx_out_w[slot], &present_mfx_out_h[slot],
+        &present_mfx_out_fmt[slot], &present_mfx_out_usage[slot],
+        dst_w, dst_h, out_fmt, need_u, retain_list);
+    if (!dst) return src;
+    commit_residency_fg();
+    present_mfx_spatial.colorTexture = src;
+    present_mfx_spatial.inputContentWidth = src.width;
+    present_mfx_spatial.inputContentHeight = src.height;
+    present_mfx_spatial.outputTexture = dst;
+    present_mfx_spatial.fence = sync_fence;
+    [present_mfx_spatial encodeToCommandBuffer:cb];
+    present_mfx_spatial.colorTexture = nil;
+    present_mfx_spatial.outputTexture = nil;
+    present_mfx_spatial.fence = nil;
+    return dst;
+}
+
 struct present_args { u64 frame, refit, texture, overlay, ok, width, height, cpu_ns, waited_ns; };
 static NTSTATUS present(void *p)
 {
@@ -3147,10 +3230,16 @@ static NTSTATUS present(void *p)
                                 // (MTLFXTemporalScaler), so pass 0 jitter to MTLFXFrameInterpolator.
                                 fg.jitterOffsetX = 0.0f;
                                 fg.jitterOffsetY = 0.0f;
-                                fg.deltaTime = dt;
-                                fg.nearPlane = 0.1f;
-                                fg.farPlane = 1000.0f;
-                                fg.fieldOfView = 60.0f;
+                                float fg_dt = (fg_snap_dt > 0.0f && isfinite(fg_snap_dt)) ? fg_snap_dt : dt;
+                                if (fg_dt < 0.004f) fg_dt = 0.004f;
+                                if (fg_dt > 0.25f) fg_dt = 0.25f;
+                                float near_p = (isfinite(fg_snap_near) && fg_snap_near > 0.0f) ? fg_snap_near : 0.1f;
+                                float far_p = (isfinite(fg_snap_far) && fg_snap_far > near_p) ? fg_snap_far : 1000.0f;
+                                float fov_d = (isfinite(fg_snap_fov) && fg_snap_fov > 0.0f && fg_snap_fov < 180.0f) ? fg_snap_fov : 60.0f;
+                                fg.deltaTime = fg_dt;
+                                fg.nearPlane = near_p;
+                                fg.farPlane = far_p;
+                                fg.fieldOfView = fov_d;
                                 fg.aspectRatio = (float)out_w / (float)out_h;
                                 fg.shouldResetHistory = (fg_need_reset || fg_snap_reset) ? YES : NO;
                                 fg.depthReversed = fg_snap_depth_rev ? YES : NO;
@@ -3179,6 +3268,9 @@ static NTSTATUS present(void *p)
                                 MTLScissorRect isc;
                                 int iletterboxed = 0;
                                 present_fit_rect(out_c, itarget, &ivp, &isc, &iletterboxed);
+                                id<MTLTexture> ipresent_tex = maybe_upscale_present(
+                                    cb_interp, out_c, (NSUInteger)ivp.width, (NSUInteger)ivp.height,
+                                    0, fg_chain_fence, fg_retain);
                                 MTLRenderPassDescriptor *ipass = [MTLRenderPassDescriptor renderPassDescriptor];
                                 ipass.colorAttachments[0].texture = itarget;
                                 ipass.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -3195,7 +3287,7 @@ static NTSTATUS present(void *p)
                                     [ienc setScissorRect:isc];
                                 }
                                 [ienc setRenderPipelineState:pipeline];
-                                [ienc setFragmentTexture:out_c atIndex:0];
+                                [ienc setFragmentTexture:ipresent_tex atIndex:0];
                                 [ienc drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
                                 if (a->overlay && overlay_pipeline) {
                                     [ienc setRenderPipelineState:overlay_pipeline];
@@ -3294,6 +3386,31 @@ static NTSTATUS present(void *p)
             [sblit updateFence:fence];
             [sblit endEncoding];
         }
+        NSMutableArray *present_retain = nil;
+        id<MTLTexture> present_draw_src = present_src;
+        if (present_src && present_upscale_enabled()
+            && (NSUInteger)vp.width > present_src.width
+            && (NSUInteger)vp.height > present_src.height) {
+            id<MTLFence> pfence = fg_overlap_active ? fg_fence : fence;
+            if (!fg_overlap_active && (rfence_count > 0 || fg_fence_pending)) {
+                id<MTLBlitCommandEncoder> psync = [commands blitCommandEncoder];
+                [psync waitForFence:fence];
+                if (rfence_count > 0) {
+                    wait_rfences_blit(psync);
+                    clear_rfences();
+                }
+                if (fg_fence_pending) {
+                    [psync waitForFence:fg_fence];
+                    fg_fence_pending = 0;
+                }
+                [psync updateFence:fence];
+                [psync endEncoding];
+            }
+            present_retain = [NSMutableArray new];
+            present_draw_src = maybe_upscale_present(
+                commands, present_src, (NSUInteger)vp.width, (NSUInteger)vp.height,
+                1, pfence, present_retain);
+        }
         id<MTLRenderCommandEncoder> encoder = [commands renderCommandEncoderWithDescriptor:pass];
         // After every encoder submitted before it, and before the next frame
         // overwrites the presented texture (all untracked).
@@ -3313,7 +3430,7 @@ static NTSTATUS present(void *p)
         }
         if (pipeline) {
             [encoder setRenderPipelineState:pipeline];
-            [encoder setFragmentTexture:present_src atIndex:0];
+            [encoder setFragmentTexture:present_draw_src atIndex:0];
             [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
             if (a->overlay && overlay_pipeline) {
                 [encoder setRenderPipelineState:overlay_pipeline];
@@ -3342,6 +3459,7 @@ static NTSTATUS present(void *p)
         double committed = CACurrentMediaTime(), prev_committed = last_commit_at;
         last_commit_at = committed;
         [commands addCompletedHandler:^(id<MTLCommandBuffer> done) {
+            (void)present_retain;
             if (st_on && done.status == MTLCommandBufferStatusCompleted && done.GPUEndTime > done.GPUStartTime)
                 note_gpu_gap(done, "the present of frame", shown, committed, prev_committed);
             if (done.status == MTLCommandBufferStatusError) {
@@ -3551,13 +3669,14 @@ static NTSTATUS release_handle(void *p)
             && ([(id<MTLTexture>)object parentTexture] != nil || [(id<MTLTexture>)object buffer] != nil);
         if (!from_heap && !is_view && [object conformsToProtocol:@protocol(MTLAllocation)]) {
             u64 sz = (u64)[(id<MTLAllocation>)object allocatedSize];
-            int is_wrap = 0;
+            int is_churn = 0;
             if ([object conformsToProtocol:@protocol(MTLTexture)]) {
+                is_churn = 1;
                 atomic_fetch_sub(&res_stex_cnt, 1);
                 atomic_fetch_sub(&res_stex_bytes, sz);
             } else if ([object conformsToProtocol:@protocol(MTLBuffer)]) {
                 if ([(id<MTLBuffer>)object label] == WRAP_LABEL) {
-                    is_wrap = 1;
+                    is_churn = 1;
                     atomic_fetch_sub(&res_wrap_cnt, 1);
                     atomic_fetch_sub(&res_wrap_bytes, sz);
                 } else {
@@ -3565,7 +3684,7 @@ static NTSTATUS release_handle(void *p)
                     atomic_fetch_sub(&res_sbuf_bytes, sz);
                 }
             }
-            if (is_wrap) {
+            if (is_churn) {
                 unmake_resident_wrap(object, sz);
             } else {
                 os_unfair_lock_lock(&residency_lock);
@@ -7291,7 +7410,7 @@ static NTSTATUS submit(void *p)
                 break;
             }
             case K_TEMPORAL_UPSCALE: {
-                if (len != 15) { ok = 0; break; }
+                if (len != 16) { ok = 0; break; }
                 if (__builtin_expect(fg_fallback_enabled, 0)) fg_temporal_seen = 1;
                 id<MTLTexture> color_tex = o[0] ? OBJ(o[0]) : nil;
                 id<MTLTexture> depth_tex = o[1] ? OBJ(o[1]) : nil;
@@ -7311,6 +7430,10 @@ static NTSTATUS submit(void *p)
                 float pre_exp = as_float(o[11] & 0xffffffffull);
                 float sharpness = as_float(o[11] >> 32);
                 u64 uflags = o[12];
+                float cam_near = as_float(o[13] & 0xffffffffull);
+                float cam_far = as_float(o[13] >> 32);
+                float cam_fov = as_float(o[14] & 0xffffffffull);
+                float cam_dt = as_float(o[14] >> 32);
                 int umode = (int)((uflags >> 18) & 3ull); // 0=temporal, 1=spatial, 2=bilinear
                 int reset = (uflags & (1ull << 16)) != 0;
                 int enable_sharpen = (uflags & (1ull << 17)) != 0;
@@ -7339,7 +7462,7 @@ static NTSTATUS submit(void *p)
                         else if (strcmp(ms, "-+") == 0) { env_mv_sign_x = -1.0f; env_mv_sign_y = 1.0f; }
                     }
                 }
-                float use_sharp = (env_sharp >= 0.0f) ? env_sharp : (enable_sharpen ? sharpness : 0.0f);
+                float use_sharp = (env_sharp >= 0.0f) ? env_sharp : (enable_sharpen ? sharpness : 0.35f);
                 if (!isfinite(use_sharp) || use_sharp < 0.0f) use_sharp = 0.0f;
                 if (use_sharp > 1.0f) use_sharp = 1.0f;
                 int dst_rgb9e5 = (dst_tex.pixelFormat == MTLPixelFormatR32Uint);
@@ -7594,6 +7717,10 @@ static NTSTATUS submit(void *p)
                                 fg_snap_h = dh;
                                 fg_snap_mv_sx = smv_sx * ((float)dw / (float)sw);
                                 fg_snap_mv_sy = smv_sy * ((float)dh / (float)sh);
+                                fg_snap_near = cam_near;
+                                fg_snap_far = cam_far;
+                                fg_snap_fov = cam_fov;
+                                fg_snap_dt = cam_dt;
                                 fg_snap_depth_rev = (uflags & 0x8ull) != 0 ? 1 : 0;
                                 fg_snap_reset = reset ? 1 : 0;
                                 fg_snap_from_fallback = 0;
@@ -8534,14 +8661,22 @@ static NTSTATUS make_texture(void *p)
         d.hazardTrackingMode = MTLHazardTrackingModeUntracked;
         id<MTLTexture> t = nil;
         int pooled = 0;
-        if (a->storage == MTLStorageModePrivate) {
+        // Private textures are standalone allocations by default (PR #98) so
+        // freed textures return RAM to macOS immediately instead of pinning
+        // 32 MiB heaps from loading peaks; PALMERA_METAL_TEX_HEAPS=1 restores heaps.
+        static int tex_heaps_on = -1;
+        if (tex_heaps_on < 0) {
+            const char *v = getenv("PALMERA_METAL_TEX_HEAPS");
+            tex_heaps_on = (v && strcmp(v, "1") == 0);
+        }
+        if (a->storage == MTLStorageModePrivate && tex_heaps_on) {
             t = alloc_private_texture(d);
             pooled = (t != nil);
         }
         if (!t) t = [device newTextureWithDescriptor:d];
         if (!t) return 0;
         if (!pooled) {
-            make_resident(t);
+            make_resident_wrap(t);
             atomic_fetch_add(&res_stex_cnt, 1);
             atomic_fetch_add(&res_stex_bytes, (u64)t.allocatedSize);
         }

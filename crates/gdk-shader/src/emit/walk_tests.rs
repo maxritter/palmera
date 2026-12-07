@@ -878,6 +878,133 @@ fn without_the_walk_the_count_is_a_halfs_or_the_barrier_never_opens() {
     assert!(!stuck && ends == [console(&both, true)]);
 }
 
+// ---- A form opened in part (local fix, `walk::open_keeping`) ----
+//
+// One lane reads a value for its whole wave and hands it over: in an `if`,
+// the lowest lane of EXEC (`s_ff1_i32_b64`) alone runs a block that leaves
+// a value in a VGPR, and after it the lanes of the `if` read that VGPR's
+// first lane. In halves the upper half's first lane never ran the block.
+// Opening the `if` makes the read a hand-over. A count in a loop each host
+// wave goes round for itself ([`in_a_loop_each_wave_counts`]) follows it:
+// no hand-over can go there, so no form of the program is exact everywhere
+// and `walk::open` leaves all of it as it was.
+
+/// Lanes 30 to 63 run the `if`; lane 30 alone puts its thread id plus 5
+/// in v4, whose first lane every lane of the `if` then reads: 35 on the
+/// console in lanes 30 to 63. Then every lane adds the loop's count.
+fn one_lane_hands_over_then_a_loop() -> Vec<u32> {
+    let mut w = start();
+    w.extend([
+        0xD765_0003,
+        0x0001_00C1,          // v_mbcnt_lo_u32_b32 v3, -1, 0
+        0x4A04_0085,          // v_add_nc_u32 v2, 5, v0
+        0x7E08_0280,          // v_mov_b32 v4, 0
+        SAVE,
+        INSIDE,
+        execz(9),
+        sop1(8, 0x04, EXEC),  // s_mov_b64 s[8:9], exec
+        sop1(4, 0x14, EXEC),  // s_ff1_i32_b64 s4, exec
+        0x7DA4_0004,          // v_cmpx_eq_u32 exec, s4, v0
+        execz(2),
+        0x7E14_0502,          // v_readfirstlane_b32 s10, v2
+        0x7E08_020A,          // v_mov_b32 v4, s10
+        sop1(EXEC, 0x04, 8),  // s_mov_b64 exec, s[8:9]
+        0x7E1A_0504,          // v_readfirstlane_b32 s13, v4
+        0x7E02_020D,          // v_mov_b32 v1, s13
+        RESTORE,
+    ]);
+    w.extend([S20_IS_0, 0x7E2A_0500, ABOVE_40, COUNT, 0x4A02_020C]);
+    w.extend([0x8014_8114, 0xBF0A_1514, scc1(0x1_0000 - 6)]);
+    w.extend(store(1, 0));
+    w.push(S_ENDPGM);
+    w
+}
+
+/// `words` as [`translated`] makes it with the walk, and with a form
+/// opened in part allowed (half-local reads on): what
+/// `walk::open_keeping` keeps, and whether it is opened in part.
+fn opened_in_part(words: &[u32], mac: Mac) -> Option<(lower::Lowered, bool)> {
+    let native = native(words, 64, 0);
+    let p = ir::build(&native.code, native.wave64, native.vgprs).expect("ir::build");
+    let st = structure::structure(&p).expect("structure");
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).expect("track");
+    let io = io::raise(&p, &native).expect("io::raise");
+    let lower = |(p, st, io, res): walk::Stages<'_>, reads: bool| {
+        lower::lower(&lower::Parts {
+            native: &native,
+            p,
+            st,
+            io,
+            res,
+            inputs: Vec::new(),
+            outputs: Vec::new(),
+            prims: Vec::new(),
+            mesh_stride: 0,
+            view_marks: false,
+            atomic_locks: false,
+            atomic_lock_rounds: false,
+            atomic_umax: false,
+            bias_as_gradients: false,
+            narrow_waves: false,
+            halves_local: HalvesLocal { reads, lds: false },
+            mac,
+            host_wave32: true,
+        })
+    };
+    walk::open_keeping(&native, (&p, &st, &io, &res), mac.whole_wave, true, lower)
+}
+
+#[test]
+fn the_part_opened_program_is_what_its_comments_say() {
+    let words = one_lane_hands_over_then_a_loop();
+    let code: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let insts = gfx10::decode(&code).expect("decodes");
+    let all: Vec<String> = insts.iter().map(|i| i.text(true)).collect();
+    let all = all.join("\n");
+    for want in [
+        "v_mbcnt_lo_u32_b32 v3, -1, 0\nv_add_nc_u32 v2, 5, v0\nv_mov_b32 v4, 0",
+        "s_mov_b64 s[8:9], exec\ns_ff1_i32_b64 s4, exec\nv_cmpx_eq_u32 exec, s4, v0",
+        "v_readfirstlane_b32 s10, v2\nv_mov_b32 v4, s10\ns_mov_b64 exec, s[8:9]",
+        "v_readfirstlane_b32 s13, v4\nv_mov_b32 v1, s13\ns_mov_b64 exec, s[2:3]",
+        "s_bcnt1_i32_b64 s12, vcc\nv_add_nc_u32 v1, s12, v1",
+    ] {
+        assert!(all.contains(want), "{want:?} not in:\n{all}");
+    }
+}
+
+/// All or nothing, the loop's count leaves the program as it was: refused
+/// without half-local reads, the upper half's own first lane with them.
+/// Opened in part, the `if` is walked and its first-lane read handed over,
+/// the loop's count still each half's own: a translation other than the
+/// half-local one. The loop alone gains nothing from opening and is kept as
+/// it is; so is the program on a host of 64-lane waves.
+#[test]
+fn where_one_lane_hands_over_the_program_is_opened_in_part() {
+    let words = one_lane_hands_over_then_a_loop();
+    let mac = Mac {
+        whole_wave: true,
+        ..walking()
+    };
+    assert!(halves(&words, false, mac).is_err(), "no form is exact everywhere");
+    let local = halves(&words, true, mac).expect("half-local");
+    let (kept, part) = opened_in_part(&words, mac).expect("opened in part");
+    assert!(part, "kept as a form opened in part");
+    assert_eq!(kept.wave_size, Some(32));
+    // The first lane's ballot and its value, beyond what the half-local
+    // translation hands over at the top.
+    assert!(kept.exchanges > local.exchanges, "{} against {}", kept.exchanges, local.exchanges);
+    assert_ne!(kept.dxil, local.dxil);
+    // Nothing to make exact: nothing opened.
+    assert!(opened_in_part(&in_a_loop_each_wave_counts(), mac).is_none());
+    #[cfg(windows)]
+    if let Ok(mut v) =
+        super::validator::Validator::load(super::validator::Validator::default_path().as_deref())
+    {
+        v.validate(&mut kept.dxil.clone())
+            .unwrap_or_else(|e| panic!("DXIL validation failed: {e}"));
+    }
+}
+
 #[cfg(windows)]
 mod gpu {
     use super::super::host::{Dispatch, Host, Root, Stride, View};

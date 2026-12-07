@@ -92,12 +92,70 @@
 //! (`lower::lds_rounds::met_with`), and a first-lane read under a narrowed
 //! EXEC (the base the bin's atomic returned) by the console's EXEC as a
 //! ballot and that lane's value.
+//!
+//! # A form opened in part (local fix)
+//!
+//! All or nothing, one read no hand-over can reach (a count in a loop each
+//! host wave goes round for itself, a read in a region rule 2 refuses)
+//! leaves the whole program as it was, with half-local reads, also where
+//! opening would hand a value over exactly. The common case: one lane
+//! (`s_ff1_i32_b64` of EXEC, `v_cmpx_eq` of its id) loads data for the
+//! wave in an `if` every lane of a tile runs but those outside the target,
+//! and the lanes read its first lane after; the upper half reads its own
+//! first lane, which never loaded.
+//!
+//! With half-local reads, and where the caller allows it
+//! (`emit::set_walk_partial`), such a program is opened in part
+//! ([`partial`]): only around the reads opening makes exact, and kept only
+//! if that hands over a value the halves can hold differently, leaves no
+//! read worse than before, and leaves no half-local read in code a lane
+//! outside the tested EXEC now walks ([`walked_by_idle`]). Rule 3 above
+//! then holds for the walked code; the rest is translated as before. A
+//! program with atomics or LDS is not opened in part where the caller asks
+//! for the safe kind: a half-local answer beside an exact one could put the
+//! slots its threads share in the wrong place.
 
 use super::*;
 use crate::gfx10::Fields;
 use crate::ir::walk::Skip;
 use crate::ir::{EXEC, Reg};
 use crate::structure::{Atom, Bool, Map, Structured};
+
+thread_local! {
+    /// Local fix: whether the program translated next on this thread may
+    /// keep a form opened in part ([`set_walk_partial`]).
+    static WALK_PARTIAL: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+    /// Local fix: the last translation on this thread kept one.
+    static KEPT_PARTIAL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Local fix: whether the program translated next on this thread may keep a
+/// form opened in part where no form is exact everywhere ([`partial`]):
+/// 0 no; 1 yes; 2 yes if it is safe to ([`partial_safe`]).
+pub(super) fn set_walk_partial(mode: u8) {
+    WALK_PARTIAL.set(mode);
+}
+
+/// Whether a form of `p` opened in part, with half-local reads left where
+/// no hand-over can go, can be kept without risk to memory the group's
+/// threads share: no atomics (counters, list appends) and no LDS, whose
+/// slots a half-local answer beside an exact one would put in the wrong
+/// place.
+fn partial_safe(p: &ir::Program) -> bool {
+    !p.blocks.iter().flat_map(|b| b.insts.iter()).any(|i| {
+        let n = i.name();
+        n.contains("atomic")
+            || matches!(i.fields, Fields::Ds { .. })
+                && !n.starts_with("ds_swizzle")
+                && !n.contains("permute")
+    })
+}
+
+/// Whether the last translation on this thread kept a form opened in part;
+/// clears it.
+pub(super) fn take_kept_partial() -> bool {
+    KEPT_PARTIAL.replace(false)
+}
 
 /// How often a program is opened further before it is left as it was.
 const ROUNDS: usize = 4;
@@ -124,7 +182,9 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
         return None;
     }
     let start = (input.p, input.st, input.io, input.res);
-    open(native, start, options.halves_whole_wave, |(p, st, io, res), local| {
+    let mode = WALK_PARTIAL.get();
+    let keep_partial = options.halves_local && (mode == 1 || mode == 2 && partial_safe(input.p));
+    let made = open_keeping(native, start, options.halves_whole_wave, keep_partial, |(p, st, io, res), local| {
         let form = EmitInput {
             c: input.c,
             native,
@@ -149,7 +209,10 @@ pub(super) fn exact(input: &EmitInput<'_>, options: Options) -> Option<HostShade
             ..options
         };
         emit_form(&form, options, None)
-    })
+    });
+    let (made, partial) = made?;
+    KEPT_PARTIAL.set(partial);
+    Some(made)
 }
 
 /// A program as the stages before the emitter leave it.
@@ -165,46 +228,210 @@ pub(super) type Stages<'a> = (
 ///
 /// With `whole_wave` (`Options::halves_whole_wave`) it also opens a region
 /// whose whole-wave code runs in lanes outside the tested EXEC ([`idle`]).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(super) fn open<T>(
     native: &NativeProgram,
     start: Stages<'_>,
     whole_wave: bool,
-    mut lower: impl FnMut(Stages<'_>, bool) -> Result<T, ShaderError>,
+    lower: impl FnMut(Stages<'_>, bool) -> Result<T, ShaderError>,
 ) -> Option<T> {
+    open_keeping(native, start, whole_wave, false, lower).map(|(made, _)| made)
+}
+
+/// [`open`]; with `keep_partial` (half-local reads allowed), where no form
+/// is exact everywhere, the form [`partial`] opens in part, if any: `true`
+/// with it (local fix).
+pub(super) fn open_keeping<T>(
+    native: &NativeProgram,
+    start: Stages<'_>,
+    whole_wave: bool,
+    keep_partial: bool,
+    mut lower: impl FnMut(Stages<'_>, bool) -> Result<T, ShaderError>,
+) -> Option<(T, bool)> {
     let mut form: Option<Form> = None;
+    // With `keep_partial`: the half-local reads of the program as it stands,
+    // and of `form` once it has been lowered with them.
+    let mut base: Option<Vec<lower::LocalRead>> = None;
+    let mut opened: Option<Vec<lower::LocalRead>> = None;
     for _ in 0..ROUNDS {
-        let next = {
+        let next = 'next: {
             let cur = match &form {
                 Some(f) => (&f.p, &f.st, &f.io, &f.res),
                 None => start,
             };
             // Where this form asks for a hand-over and not every lane runs.
-            let (made, wanted) = lower::exchanges_wanted(|| lower(cur, true));
-            made.ok()?;
+            let ((made, wanted), local) =
+                lower::half_local_reads(|| lower::exchanges_wanted(|| lower(cur, true)));
+            if made.is_err() {
+                break 'next None;
+            }
+            if form.is_none() {
+                base = Some(local);
+            } else {
+                opened = Some(local);
+            }
             // Nothing to open, or the program is exact as it stands (what
             // was asked for there is a value nothing ends up needing).
-            if wanted.is_empty() || form.is_none() && lower(cur, false).is_ok() {
+            if form.is_none() && (wanted.is_empty() || lower(cur, false).is_ok()) {
                 return None;
+            }
+            if wanted.is_empty() {
+                break 'next None;
             }
             let mut around = vec![false; cur.0.blocks.len()];
             for b in wanted {
                 around[b] = true;
             }
-            let (p, skips) = ir::walk::walked(cur.0, &around)?;
-            let st = structure::structure(&p).ok()?;
+            let Some((p, skips)) = ir::walk::walked(cur.0, &around) else {
+                break 'next None;
+            };
+            let Ok(st) = structure::structure(&p) else {
+                break 'next None;
+            };
             if !idle(&p, &st, &skips, whole_wave) {
-                return None;
+                break 'next None;
             }
-            let res = resource::track(&p, &native.layout, native.stage, Some(&st)).ok()?;
-            let io = io::raise(&p, native).ok()?;
-            Form { p, st, io, res }
+            let Ok(res) = resource::track(&p, &native.layout, native.stage, Some(&st)) else {
+                break 'next None;
+            };
+            let Ok(io) = io::raise(&p, native) else {
+                break 'next None;
+            };
+            Some(Form { p, st, io, res })
+        };
+        let Some(next) = next else {
+            break;
         };
         if let Ok(made) = lower((&next.p, &next.st, &next.io, &next.res), false) {
-            return Some(made);
+            return Some((made, false));
         }
         form = Some(next);
+        opened = None;
     }
-    None
+    if !keep_partial {
+        return None;
+    }
+    let (Some(base), Some(f)) = (base, &form) else {
+        return None;
+    };
+    // The form opened last, lowered with half-local reads where the rounds
+    // ran out before it was.
+    let full = match opened {
+        Some(full) => full,
+        None => {
+            let (made, full) =
+                lower::half_local_reads(|| lower((&f.p, &f.st, &f.io, &f.res), true));
+            made.ok()?;
+            full
+        }
+    };
+    partial(native, start, whole_wave, &base, &full, &mut lower).map(|made| (made, true))
+}
+
+/// Local fix: where no opened form of the program is exact everywhere, the
+/// program opened only around the reads opening makes exact, kept if it
+/// hands over another lane's value the program as it stands answers by
+/// halves, is no worse anywhere, and is exact in all the code it walks.
+///
+/// `base` and `full` are the half-local reads ([`lower::half_local_reads`])
+/// of the program as it stands and of the form [`open`] opened last.
+/// Blocks keep their numbers through [`ir::walk::walked`], so the two
+/// compare block by block: where `full` has fewer, opening made reads
+/// hand-overs. Only the skips around those blocks are left out: a skip
+/// whose region holds none only made lanes walk code that still answers by
+/// halves, and stays.
+///
+/// What the opening must buy is a read of another lane's value
+/// ([`lower::LocalRead::value`]: a first lane, a lane by number, of a value
+/// the halves may hold differently) made exact: the half-local answer to
+/// such a read can be wrong in every lane of a half (one lane wrote the
+/// value, the other half reads its own first lane, which never did). A
+/// half-local mask holds its own half's lanes exactly, and a value every
+/// lane holds alike is the same in either half; reads like those made
+/// exact are taken along, but are no reason to walk code.
+///
+/// The form opened that way is kept if, lowered with half-local reads:
+///
+/// 1. no block has more of them than the program as it stands, and some
+///    block fewer reads of another lane's value: every answer is what it
+///    was or exact, and one that could be wrong is exact;
+/// 2. none is in a block a lane outside the EXEC a left-out skip tested
+///    reaches ([`walked_by_idle`]): the code lanes now walk instead of
+///    going round is exact across the halves, as [`exact`] asks of all of
+///    it. The half-local reads left are in code no lane walks that did not
+///    run it before, answered as before.
+///
+/// Else `None`, and the program is translated as it stands.
+fn partial<T>(
+    native: &NativeProgram,
+    start: Stages<'_>,
+    whole_wave: bool,
+    base: &[lower::LocalRead],
+    full: &[lower::LocalRead],
+    lower: &mut impl FnMut(Stages<'_>, bool) -> Result<T, ShaderError>,
+) -> Option<T> {
+    let n = start.0.blocks.len();
+    // Per block: the half-local reads, all or of another lane's value.
+    let count = |reads: &[lower::LocalRead], value: bool| {
+        let mut c = vec![0usize; n];
+        for r in reads.iter().filter(|r| r.value || !value) {
+            if let Some(k) = c.get_mut(r.block) {
+                *k += 1;
+            }
+        }
+        c
+    };
+    let (before, values) = (count(base, false), count(base, true));
+    let around: Vec<bool> = count(full, false).iter().zip(&before).map(|(a, b)| a < b).collect();
+    let value_made = count(full, true).iter().zip(&values).any(|(a, b)| a < b);
+    if !value_made {
+        return None;
+    }
+    let (p, skips) = ir::walk::walked(start.0, &around)?;
+    let st = structure::structure(&p).ok()?;
+    if !idle(&p, &st, &skips, whole_wave) {
+        return None;
+    }
+    let res = resource::track(&p, &native.layout, native.stage, Some(&st)).ok()?;
+    let io = io::raise(&p, native).ok()?;
+    let (made, reads) = lower::half_local_reads(|| lower((&p, &st, &io, &res), true));
+    let made = made.ok()?;
+    let (now, now_values) = (count(&reads, false), count(&reads, true));
+    let walked = walked_by_idle(&p, &st, &skips);
+    let better = (0..n).all(|b| now[b] <= before[b]) && (0..n).any(|b| now_values[b] < values[b]);
+    let exact_walked = reads.iter().all(|r| !walked.get(r.block).copied().unwrap_or(true));
+    (better && exact_walked).then_some(made)
+}
+
+/// The blocks of `p` ([`ir::walk::walked`] left `skips` out) that a lane
+/// outside the EXEC a left-out skip tested reaches: the code such a lane
+/// walks where it went round before. Regions inside one that are still
+/// gone round are not walked; a skip whose EXEC is not known as a mask
+/// counts all its region.
+fn walked_by_idle(p: &ir::Program, st: &Structured, skips: &[Skip]) -> Vec<bool> {
+    let mask = |v: ir::Value| {
+        let known = st.masks.get(&v).or_else(|| st.other.get(&v));
+        known.or_else(|| st.joined.get(&v)).copied()
+    };
+    let mut walked = vec![false; p.blocks.len()];
+    for s in skips {
+        let Some(tested) = mask(s.exec) else {
+            for (w, i) in walked.iter_mut().zip(&s.inside) {
+                *w |= *i;
+            }
+            continue;
+        };
+        let joins = inside(p, st, s, tested, &mask);
+        for (x, w) in walked.iter_mut().enumerate() {
+            if !s.inside[x] || *w {
+                continue;
+            }
+            let mut all = vec![(st.reach[x], true), (tested, false)];
+            all.extend(joins.iter().map(|j| (*j, false)));
+            *w = st.bools.meet(&all);
+        }
+    }
+    walked
 }
 
 /// Whether, in the program `p` that [`ir::walk::walked`] made, a lane

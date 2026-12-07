@@ -659,6 +659,8 @@ pub(crate) fn evict_unused(frame: u64) {
         est_age_norm
     };
     let collect_targets = prev_target > target_high || est_pressure;
+    let est_cold_live_age: u64 = if est_pressure { 900 } else { 1800 };
+    let collect_cold_live = est_pressure || prev_total > total_high * 3 / 4;
     let (un_lo, un_hi) = if unwrapped.is_empty() {
         (usize::MAX, 0usize)
     } else {
@@ -666,11 +668,23 @@ pub(crate) fn evict_unused(frame: u64) {
     };
     let scan_demote = !unwrapped.is_empty() || sweep_shards.is_some();
 
-    let (live_b, unused_b, target_b, pressure, min_age, max_demote, mut cands, mut target_cands, mut demote_cands) = {
+    let (
+        live_b,
+        unused_b,
+        target_b,
+        pressure,
+        min_age,
+        max_demote,
+        mut cands,
+        mut cold_live_cands,
+        mut target_cands,
+        mut demote_cands,
+    ) = {
         let (mut lb, mut ub, mut tb) = (0u64, 0u64, 0u64);
         type TargetCand = (u64, (MemoryKey, u64), usize, u64, usize);
         type DemoteCand = (u64, (MemoryKey, u64), usize, Arc<MetalTexture>);
         let mut cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
+        let mut cold_live_cands: Vec<(u64, (MemoryKey, u64), usize, u64)> = Vec::new();
         let mut target_all: Vec<TargetCand> = Vec::new();
         let mut demote_probe: Vec<((MemoryKey, u64), Arc<MetalTexture>)> = Vec::new();
         let mut all_shards_read = true;
@@ -702,6 +716,12 @@ pub(crate) fn evict_unused(frame: u64) {
                     }
                 } else {
                     lb += t.est_bytes;
+                    if collect_cold_live {
+                        let lu = t.last_used.load(Ordering::Relaxed);
+                        if frame.saturating_sub(lu) >= est_cold_live_age {
+                            cold_live_cands.push((lu, k, t.memory, t.est_bytes));
+                        }
+                    }
                     if scan_demote
                         && t.mips > 1
                         && (t.kind == kind::TWO || t.kind == kind::TWO_ARRAY)
@@ -736,6 +756,8 @@ pub(crate) fn evict_unused(frame: u64) {
         let over_hard = lb + ub > hard_high || pressure;
         let unused_floor = if over_hard { 0 } else { (unused_low / 2).min(64 << 20) };
         let want_non_target = ub > unused_floor && (pressure || ub > unused_high || lb + ub > total_high);
+        let live_floor = if pressure { (total_high / 2).min(512 << 20) } else { total_high * 3 / 4 };
+        let want_cold_live = lb > live_floor && (pressure || lb > total_high);
         let want_target = tb > target_high || pressure;
         let min_age: u64 = if pressure {
             min_age_normal
@@ -744,10 +766,16 @@ pub(crate) fn evict_unused(frame: u64) {
         } else {
             min_age_normal
         };
+        let min_cold_live_age: u64 = if pressure { 900 } else { 1800 };
         if !want_non_target {
             cands.clear();
         } else if min_age > collect_age {
             cands.retain(|&(lu, ..)| frame.saturating_sub(lu) >= min_age);
+        }
+        if !want_cold_live {
+            cold_live_cands.clear();
+        } else if min_cold_live_age > est_cold_live_age {
+            cold_live_cands.retain(|&(lu, ..)| frame.saturating_sub(lu) >= min_cold_live_age);
         }
         // Merge textures already holding an active hysteresis streak in `DEMOTE_WATCH`.
         if trim_mips_on() && DEMOTE_WATCH_COUNT.load(Ordering::Acquire) > 0 {
@@ -865,14 +893,16 @@ pub(crate) fn evict_unused(frame: u64) {
                 .map(|&(lu, _, mem, sz, _)| (mem, mem.saturating_add(sz as usize), lu))
                 .collect();
             by_addr.sort_unstable_by_key(|&(s, _, _)| s);
-            let live_large_age: u64 = if pressure { 600 } else { 3600 };
+            let live_large_age: u64 = if pressure { 300 } else { 3600 };
             for &(lu, k, mem, sz, ls) in &target_all {
                 let age = frame.saturating_sub(lu);
                 if ls == 0 && age >= min_target_age {
                     target_cands.push((lu, k, mem, sz));
                     continue;
                 }
-                if sz >= (2 << 20) && age >= live_large_age {
+                if (sz >= (2 << 20) && age >= live_large_age)
+                    || (pressure && tb > target_high && sz >= (512 << 10) && age >= 900)
+                {
                     target_cands.push((lu, k, mem, sz));
                     continue;
                 }
@@ -896,7 +926,7 @@ pub(crate) fn evict_unused(frame: u64) {
                 }
             }
         }
-        (lb, ub, tb, pressure, min_age, max_demote, cands, target_cands, demote_cands)
+        (lb, ub, tb, pressure, min_age, max_demote, cands, cold_live_cands, target_cands, demote_cands)
     };
     let over_hard = live_b + unused_b > hard_high || pressure;
     if pressure {
@@ -982,6 +1012,86 @@ pub(crate) fn evict_unused(frame: u64) {
             enqueue_pending_detach(evicted_trackers);
         }
         drop(evicted);
+    }
+    // Under memory pressure, safely evict very cold bindless textures (`live_slots > 0`,
+    // untouched for >= 900 frames) by deferring their descriptor-heap slot eviction to
+    // the render thread (`enqueue_pending_evict_targets`), keeping `palmera metal submit`
+    // non-blocking while reclaiming `tex_heaps` from areas left behind during long travel.
+    if !cold_live_cands.is_empty() {
+        cold_live_cands.sort_unstable_by_key(|&(lu, _, _, _)| lu);
+        let live_floor = if pressure { (total_high / 2).min(512 << 20) } else { total_high * 3 / 4 };
+        let min_cold_live_age: u64 = if pressure { 900 } else { 1800 };
+        let mut rem_live = live_b;
+        let mut evicted = Vec::new();
+        let mut by_remove: Vec<(usize, (MemoryKey, u64))> = Vec::new();
+        let mut to_evict: Vec<(usize, (MemoryKey, u64), usize)> = Vec::new();
+        for (_, k, mem, sz) in cold_live_cands {
+            if to_evict.len() >= 128 || rem_live <= live_floor {
+                break;
+            }
+            rem_live = rem_live.saturating_sub(sz);
+            to_evict.push(((mem >> 16) & (TEXTURE_SHARDS - 1), k, mem));
+        }
+        to_evict.sort_unstable_by_key(|&(s, _, _)| s);
+        let mut i = 0;
+        while i < to_evict.len() {
+            let s = to_evict[i].0;
+            let mut j = i + 1;
+            while j < to_evict.len() && to_evict[j].0 == s {
+                j += 1;
+            }
+            let mut map = match TEXTURES[s].try_write() {
+                Ok(g) => g,
+                Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    i = j;
+                    continue;
+                }
+            };
+            if let Some(m) = map.as_mut() {
+                for &(_, k, mem) in &to_evict[i..j] {
+                    let ok = m.get(&k).is_some_and(|t| {
+                        !t.target && frame.saturating_sub(t.last_used.load(Ordering::Relaxed)) >= min_cold_live_age
+                    });
+                    if ok && let Some(t) = m.remove(&k) {
+                        t.evicted.store(true, Ordering::Release);
+                        by_remove.push((mem, k));
+                        evicted.push(t);
+                    }
+                }
+            }
+            i = j;
+        }
+        if !by_remove.is_empty() {
+            let mut by = BY_MEMORY.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(bm) = by.as_mut() {
+                for (mem, k) in by_remove {
+                    if let Some(v) = bm.get_mut(&mem) {
+                        v.retain(|x| *x != k);
+                        if v.is_empty() {
+                            bm.remove(&mem);
+                        }
+                    }
+                }
+            }
+        }
+        if !evicted.is_empty() {
+            let mut evicted_b = 0u64;
+            let mut evicted_trackers = Vec::new();
+            for t in &evicted {
+                evicted_b = evicted_b.saturating_add(t.est_bytes);
+                if let Some(tr) = t.try_take_tracked() {
+                    evicted_trackers.push(tr);
+                }
+            }
+            if evicted_b > 0 {
+                TOTAL_TEX_BYTES.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |cur| Some(cur.saturating_sub(evicted_b))).ok();
+            }
+            if !evicted_trackers.is_empty() {
+                enqueue_pending_detach(evicted_trackers);
+            }
+            enqueue_pending_evict_targets(evicted);
+        }
     }
     // Evict cold, unreferenced render/depth targets (`live_slots == 0`) that have
     // not been rendered to or sampled for `min_target_age` frames, reclaiming

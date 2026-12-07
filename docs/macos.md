@@ -47,7 +47,10 @@ This builds `target/metal/x86_64-unix/palmera_metal.so` and `target/metal/x86_64
 | `PALMERA_METALFX_FG=0\|1` | Enable `MTLFXFrameInterpolator` frame generation with error-diffused 100 Hz pacing on ProMotion displays (default `0`). |
 | `PALMERA_FIDELITYFX_METALFX=temporal\|spatial\|bilinear` | Select the MetalFX upscaler backend (`temporal` default: `MTLFXTemporalScaler` with Halton jitter; `spatial`: `MTLFXSpatialScaler`; `bilinear`: compute fallback). Temporal requires Wine's loader to be code-signed, which `./setup.sh` handles. |
 | `PALMERA_FIDELITYFX_SCALE=<float>` | Optional FidelityFX quality ratio override (`1.0`–`3.0`) when a title queries quality-mode ratios; unset preserves the title's requested ratio. |
-| `PALMERA_METALFX_SHARPNESS=<0..1>` | Optional perceptual RCAS post-upscale sharpening strength (default `0`, or title-requested sharpness when non-zero). |
+| `PALMERA_METALFX_SHARPNESS=<0..1>` | Perceptual RCAS post-upscale sharpening strength (default `0.35` when a title passes `0`, or set `0` to disable). |
+| `PALMERA_METAL_PRESENT_UPSCALE=0\|1` | Upscale the presented frame to the display drawable with `MTLFXSpatialScaler` when the drawable exceeds the swapchain (default `1`, e.g., 1080p to 4K TV). |
+| `PALMERA_METAL_TEX_HEAPS=0\|1` | Pool private textures in shared 32 MiB heaps (`1`) or allocate standalone private textures in the dynamic residency set (`0`, default, releases peak RAM immediately). |
+| `PALMERA_WALK_PARTIAL=auto\|0` | Partially open wave64 walks where cross-lane reads need exactness across 32-lane halves (default `auto` in `run.sh`). |
 | `PALMERA_PREWARM=early\|active\|fast\|all` | Pipeline precompilation mode used by `tools/macos/prewarm.sh` (`early`: recorded gameplay pipelines; `active`/`fast`: recorded plus compute, mesh, and screen passes; `all`: all created pipelines with Tier 1 priority ahead of Tier 2 background). |
 | `PALMERA_BCPACK_TABLES=<file>` | Optional override path for BCPack constant tables (defaults to bundled format tables). |
 | `PALMERA_CACHE_DIR=<dir>` | Override shader/pipeline cache directory (must be outside this repository). |

@@ -680,7 +680,20 @@ fn translate(
                         ..Default::default()
                     };
                     let _ = (emit::uav_size_queries(), emit::code_table_loads());
+                    let _ = emit::walk_partial_kept();
+                    emit::set_walk_partial(match std::env::var("PALMERA_WALK_PARTIAL").as_deref().map(str::trim) {
+                        Ok("all") => 1,
+                        Ok("auto") => 2,
+                        _ => 0,
+                    });
                     let emitted = emit::emit_with(&container, &p, &program, &s, &i, &r, marks);
+                    emit::set_walk_partial(0);
+                    if t.list && emit::walk_partial_kept() {
+                        t.lines.push(format!(
+                            "{}  opened in part: half-local reads left where no hand-over can go",
+                            label()
+                        ));
+                    }
                     let sizes = emit::uav_size_queries();
                     if t.list && emit::code_table_loads() > 0 {
                         t.lines.push(format!(

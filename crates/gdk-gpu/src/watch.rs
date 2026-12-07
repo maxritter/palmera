@@ -1592,7 +1592,7 @@ impl Drop for Tracked {
     }
 }
 
-/// mac: `PALMERA_HOT_OPEN=<k>` (`k` from 2 to 64; defaults to 4 on native Metal,
+/// mac: `PALMERA_HOT_OPEN=<k>` (`k` from 2 to 64; defaults to 2 on native Metal,
 /// off on D3D12, `0` turns it off everywhere): a page a tracker found changed
 /// at `k` takes in a row (the title writes it every time) is left unguarded at
 /// the take, and every tracker holding it keeps it changed: copied at each
@@ -1624,17 +1624,17 @@ fn hot_open_rule(value: Option<&str>) -> Option<u32> {
     value?.trim().parse().ok().filter(|k| (2..=64).contains(k))
 }
 
-/// [`hot_open_rule`] with a backend default (native Metal defaults to 4 when
+/// [`hot_open_rule`] with a backend default (native Metal defaults to 2 when
 /// `PALMERA_HOT_OPEN` is unset; explicit `0` disables it).
 fn hot_open_with_default(value: Option<&str>, default_metal: bool) -> Option<u32> {
     match value {
         Some(v) => hot_open_rule(Some(v)),
-        None => default_metal.then_some(4),
+        None => default_metal.then_some(2),
     }
 }
 
 /// Takes of an open page after which it is guarded again.
-const RECHECK: u32 = 64;
+const RECHECK: u32 = 180;
 
 /// Pages open now, and since the last frame line pages opened and closed
 /// and takes of open pages.
@@ -4080,7 +4080,7 @@ fn install() {
                 let mut end = page + 1;
                 let mut next_thread_streak: Option<u8> = None;
                 if heap_page {
-                    // Global 4-slot sequential heap cursor: ramps 1 -> 2 -> 4 -> 8 -> 16
+                    // Global 4-slot sequential heap cursor: ramps 1 -> 4 -> 8 -> 16
                     // pages per fault across multi-threaded descriptor ring writes without
                     // being clobbered by interleaved constant-buffer or texture faults.
                     let (cursor_idx, heap_streak) =
@@ -4094,9 +4094,8 @@ fn install() {
                         };
                     if heap_streak >= 1 && end < stripe_end {
                         let max_pages = match heap_streak {
-                            1 => 2,
-                            2 => 4,
-                            3 => 8,
+                            1 => 4,
+                            2 => 8,
                             _ => 16,
                         };
                         let limit = (page + max_pages).min(stripe_end);
@@ -4652,7 +4651,7 @@ pub(crate) mod tests {
         for off in [None, Some(""), Some("0"), Some("1"), Some("65"), Some("yes")] {
             assert_eq!(hot_open_rule(off), None, "{off:?}");
         }
-        assert_eq!(hot_open_with_default(None, true), Some(4));
+        assert_eq!(hot_open_with_default(None, true), Some(2));
         assert_eq!(hot_open_with_default(None, false), None);
         assert_eq!(hot_open_with_default(Some("0"), true), None);
         assert_eq!(hot_open_with_default(Some("8"), true), Some(8));

@@ -2698,6 +2698,10 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             mv_scale = ?desc.mv_scale,
             pre_exposure = desc.pre_exposure,
             sharpness = desc.sharpness,
+            near_plane = desc.near_plane,
+            far_plane = desc.far_plane,
+            fov_deg = desc.fov_deg,
+            delta_time = desc.delta_time,
             flags = format_args!("{:#x}", desc.flags),
             "MetalFX upscaling first dispatch"
         );
@@ -2734,6 +2738,7 @@ pub(crate) fn temporal_upscale(list: This, desc: &crate::external::TemporalUpsca
             desc.mv_scale,
             desc.pre_exposure,
             desc.sharpness,
+            [desc.near_plane, desc.far_plane, desc.fov_deg, desc.delta_time],
             desc.flags,
         );
         r.current.stream.barrier();
@@ -3639,9 +3644,9 @@ impl Recording {
                 ind_bufs[1] = (cva, 4);
                 n_ind = 2;
             }
-            let _ = self.prepare_compute_dispatch(p, &ind_bufs[..n_ind]);
+            let hflags = self.prepare_compute_dispatch(p, &ind_bufs[..n_ind]);
             let what = Indirect::Dispatch { pipeline: p.handle, threads: p.threads, heaps, arguments: &arguments };
-            self.current.stream.indirect(what, at, stride, max, counted, widest);
+            self.current.stream.indirect_with_flags(what, at, stride, max, counted, widest, hflags);
             fix_indirect(&mut self.current.stream);
             self.current.stream.fix_bytes(&arg_fixes);
             self.arg_buf = arguments;

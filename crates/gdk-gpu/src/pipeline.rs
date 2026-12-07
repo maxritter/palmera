@@ -268,7 +268,37 @@ impl Shader {
                     self.reload_container(&mut container);
                     let _ = gdk_shader::emit::code_table_loads();
                     let _ = gdk_shader::emit::halves_order_sites();
+                    let _ = gdk_shader::emit::walk_partial_kept();
+                    static LISTED: OnceLock<Vec<String>> = OnceLock::new();
+                    let listed = LISTED.get_or_init(|| {
+                        let v = std::env::var("PALMERA_WALK_PARTIAL").unwrap_or_default();
+                        let list: Vec<String> = v
+                            .split(',')
+                            .map(|h| h.trim().to_ascii_lowercase())
+                            .filter(|h| !h.is_empty())
+                            .collect();
+                        if !list.is_empty() {
+                            tracing::info!(
+                                setting = %v.trim(),
+                                "PALMERA_WALK_PARTIAL: partial wave64 walk enabled for cross-half hand-overs"
+                            );
+                        }
+                        list
+                    });
+                    let hash = self.hash.to_string();
+                    let mode = if listed.iter().any(|h| h == "all" || *h == hash) {
+                        1
+                    } else if listed.iter().any(|h| h == "auto") {
+                        2
+                    } else {
+                        0
+                    };
+                    gdk_shader::emit::set_walk_partial(mode);
                     let done = translate(&container, self.options);
+                    gdk_shader::emit::set_walk_partial(0);
+                    if gdk_shader::emit::walk_partial_kept() {
+                        tracing::info!(hash = %self.hash, "halves: opened in part for cross-half lane hand-over");
+                    }
                     note_code_table_loads(&self.hash, &done);
                     note_halves_order(&self.hash, &done);
                     // After the translation, not before: if it panics, the

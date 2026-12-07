@@ -398,11 +398,65 @@ impl Lower<'_> {
     /// unless such reads are answered from the reader's own half
     /// ([`Local::reads`]).
     pub(super) fn same_half(&self, what: Why) -> Result<(), Why> {
+        let value = what == FIRST_ACROSS || what == LANE_ACROSS;
+        self.same_half_as(what, value)
+    }
+
+    /// [`Lower::same_half`], noting the read as one of another lane's value
+    /// or not ([`super::LocalRead::value`]).
+    pub(super) fn same_half_as(&self, what: Why, value: bool) -> Result<(), Why> {
         if self.halves && !self.x.halves_local.reads {
             Err(what)
         } else {
+            if self.halves {
+                super::note_local_read(super::LocalRead {
+                    block: self.cur_ir,
+                    value,
+                });
+            }
             Ok(())
         }
+    }
+
+    /// Whether `x`, read by an instruction of the block being lowered, is
+    /// what an image load earlier in that block, with EXEC unchanged
+    /// between, read without a sampler at coordinates every lane holds
+    /// alike through a descriptor in scalars: one texel, the same in every
+    /// lane that runs the read (as a buffer load at an alike index is,
+    /// [`lane_uniform`]).
+    pub(super) fn alike_texel(&self, x: Value) -> bool {
+        let block = &self.x.p.blocks[self.cur_ir];
+        let Some(at) = block.insts.iter().position(|i| i.writes.iter().any(|w| w.1 == x)) else {
+            return false;
+        };
+        let load = &block.insts[at];
+        let Fields::Image {
+            addr,
+            rsrc: Operand::Scalar { code, dwords },
+            sampler: None,
+            ..
+        } = &load.fields
+        else {
+            return false;
+        };
+        let alike = |op: &Operand| match *op {
+            Operand::Vector { reg, dwords } => (0..dwords)
+                .all(|k| load.read(Reg::V(reg + k)).is_some_and(|v| self.alike.contains(&v))),
+            _ => true,
+        };
+        let scalar = (0..*dwords).all(|k| {
+            load.read(Reg::S(code + k))
+                .is_none_or(|v| !self.x.res.waterfall.reads.contains(&v))
+        });
+        let exec_kept = block.insts[at + 1..]
+            .iter()
+            .take_while(|i| !i.reads.iter().any(|r| r.1 == x))
+            .all(|i| {
+                !i.writes
+                    .iter()
+                    .any(|w| matches!(w.0, Reg::S(r) if r == crate::ir::EXEC || r == crate::ir::EXEC + 1))
+            });
+        load.name().starts_with("image_load") && addr.iter().all(alike) && scalar && exec_kept
     }
 
     /// A host wave's ballot (its dwords `lo`, `hi`, taken in block `at`) as
@@ -462,6 +516,8 @@ const GROUP_SHARED_DWORDS: u32 = 8192;
 
 /// Why a first-lane read stops in halves: the console's first lane may be
 /// in the other half, and the value is not known to be the same there.
+pub(super) const LANE_ACROSS: Why =
+    "a lane read that may cross 32-lane halves (wave64 on a 32-lane host)";
 pub(super) const FIRST_ACROSS: Why = "a first-lane read of a value that may differ between 32-lane halves (wave64 on a 32-lane host)";
 
 /// Every branch (by its block) with its region: the blocks reachable from

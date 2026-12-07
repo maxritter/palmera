@@ -63,6 +63,10 @@ pub struct TemporalUpscale {
     pub mv_scale: [f32; 2],
     pub pre_exposure: f32,
     pub sharpness: f32,
+    pub near_plane: f32,
+    pub far_plane: f32,
+    pub fov_deg: f32,
+    pub delta_time: f32,
     pub flags: u64,
 }
 

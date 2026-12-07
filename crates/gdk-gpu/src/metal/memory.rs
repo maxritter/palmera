@@ -728,7 +728,7 @@ fn evict_cold_spans(frame: u64) {
     }
     let mut retired: Vec<Wrap> = Vec::new();
     let mut ids: Vec<u32> = Vec::new();
-    let mut views: Vec<Handle> = Vec::new();
+    let mut views: Vec<std::sync::Arc<crate::descriptor::metal::TypedView>> = Vec::new();
     let mut removed_wrap_ids: Vec<u64> = Vec::new();
     {
         // Lock order: `BUILDING.write` -> `SPANS.write` -> `descriptor::metal`.
@@ -766,9 +766,7 @@ fn evict_cold_spans(frame: u64) {
         }
     }
     note_removed_wraps(&removed_wrap_ids);
-    for v in views {
-        bury_view(v);
-    }
+    drop(views);
     for w in &retired {
         bury_wrap(w);
     }
@@ -1827,6 +1825,9 @@ pub(crate) fn reap(frame: u64, last_serial: u64) {
         } else if frame >= BOOT_EVICT_GRACE_FRAMES && frame % evict_period == evict_period / 2 {
             evict_cold_spans(frame);
         }
+        if frame.is_multiple_of(30) {
+            crate::descriptor::metal::evict_unused_typed(frame);
+        }
         if pressure {
             crate::texback::trim_metal_pool();
         } else if frame % 120 == 61 {
@@ -1964,7 +1965,7 @@ struct Removed {
     needs_wait: bool,
     wraps: Vec<Wrap>,
     ids: Vec<u32>,
-    views: Vec<Handle>,
+    views: Vec<std::sync::Arc<crate::descriptor::metal::TypedView>>,
     /// Unmapped `[start, end)` intervals removed from `WRAPS`, forwarded to
     /// `texture::note_wraps_removed` outside `BUILDING`/`WRAPS` locks.
     unmapped_ranges: Vec<(usize, usize)>,
@@ -1988,9 +1989,7 @@ fn finish_removed(removed: Removed) {
         wait_for_gpu();
     }
     super::pages::free_ids(&removed.ids);
-    for v in removed.views {
-        bury_view(v);
-    }
+    drop(removed.views);
     for w in &removed.wraps {
         bury_wrap(w);
     }
@@ -2065,9 +2064,7 @@ fn finish_deferred_removed(removed: Removed) -> Option<u64> {
         super::pages::free_ids(&removed.ids);
         None
     };
-    for v in removed.views {
-        bury_view(v);
-    }
+    drop(removed.views);
     for w in &removed.wraps {
         bury_wrap(w);
     }

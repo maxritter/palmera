@@ -369,6 +369,20 @@ impl Stream {
         count: Option<(Handle, u64)>,
         widest: u32,
     ) {
+        self.indirect_with_flags(what, at, stride, records, count, widest, 0);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn indirect_with_flags(
+        &mut self,
+        what: Indirect<'_>,
+        at: (Handle, u64),
+        stride: u32,
+        records: u32,
+        count: Option<(Handle, u64)>,
+        widest: u32,
+        header_flags: u64,
+    ) {
         let (kind, rest) = match what {
             Indirect::Draw { primitive } => (0, [primitive, 0, 0, 0, 0, 0, 0, 0]),
             Indirect::Indexed { primitive, wide, index } => (1, [primitive, u64::from(wide), index.0, index.1, 0, 0, 0, 0]),
@@ -403,7 +417,9 @@ impl Stream {
             rest[6],
             rest[7],
         ];
+        let head_idx = self.words.len();
         self.push(Kind::Indirect, &words);
+        self.words[head_idx] |= header_flags;
     }
 
     /// Binds vertex buffers for a pipeline with an input layout: per title
@@ -472,6 +488,7 @@ impl Stream {
         mv_scale: [f32; 2],
         pre_exposure: f32,
         sharpness: f32,
+        camera: [f32; 4],
         flags: u64,
     ) {
         let pack_u32 = |lo: u32, hi: u32| u64::from(lo) | (u64::from(hi) << 32);
@@ -492,7 +509,8 @@ impl Stream {
                 pack_f32(mv_scale[0], mv_scale[1]),
                 pack_f32(pre_exposure, sharpness),
                 flags,
-                0,
+                pack_f32(camera[0], camera[1]),
+                pack_f32(camera[2], camera[3]),
             ],
         );
     }

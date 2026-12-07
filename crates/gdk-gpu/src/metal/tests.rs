@@ -1242,6 +1242,7 @@ fn temporal_upscale_runs_metalfx_and_packs_rgb9e5() {
             [1.0, 1.0],
             1.0,
             0.0,
+            [0.1, 1000.0, 60.0, 1.0 / 30.0],
             flags,
         );
     }
@@ -1322,6 +1323,7 @@ fn temporal_upscale_after_render_pass_with_depth32_stencil8() {
             [1.0, 1.0],
             1.0,
             0.0,
+            [0.1, 1000.0, 60.0, 1.0 / 30.0],
             flags,
         );
     }
@@ -1943,6 +1945,7 @@ fn metalfx_temporal_to_interpolator_chain_works() {
             [1.0, 1.0],
             1.0,
             0.0,
+            [0.1, 1000.0, 60.0, 1.0 / 30.0],
             tflags,
         );
         // Stage 2: MTLFXFrameInterpolator interpolates prev_h -> curr_h at 640x360 using 320x180 depth+MV
