@@ -5364,15 +5364,16 @@ struct clamp_job {
 _Static_assert(sizeof(struct clamp_job) == 48, "clamp_job must match MSL ClampJob (48 bytes)");
 
 // Dispatches `n_jobs` clamp_job entries written at `scratch + jobs_off`.
-static void dispatch_clamp_batch(id<MTLComputeCommandEncoder> compute, id<MTLBuffer> scratch, u64 jobs_off, u64 n_jobs)
+static int dispatch_clamp_batch(id<MTLComputeCommandEncoder> compute, id<MTLBuffer> scratch, u64 jobs_off, u64 n_jobs)
 {
     id<MTLComputePipelineState> p = clamp_batch_pipeline();
-    if (!p || !scratch || !n_jobs) return;
+    if (!p || !compute || !scratch || !n_jobs) return 0;
     [compute setComputePipelineState:p];
     [compute setBuffer:scratch offset:jobs_off atIndex:0];
     [compute setBuffer:scratch offset:0 atIndex:1];
     [compute setBuffer:scratch offset:0 atIndex:2];
     [compute dispatchThreadgroups:MTLSizeMake(n_jobs, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+    return 1;
 }
 
 // What the converter's emulated stages read at buffer 5 (object and mesh).
@@ -5678,6 +5679,11 @@ static NTSTATUS submit(void *p)
             const char *v = getenv("PALMERA_METAL_MERGE_PASSES");
             merge_passes = (!v || strcmp(v, "0") != 0);
         }
+        static int reuse_draw_scan = -1;
+        if (reuse_draw_scan < 0) {
+            const char *v = getenv("PALMERA_METAL_DRAW_SCAN_REUSE");
+            reuse_draw_scan = v && strcmp(v, "1") == 0;
+        }
         u64 cur_pass_o[52];
         int has_cur_pass = 0, skip_next_pass = 0;
         int cur_pass_wrote_depth = 0, cur_dstate_writes_depth = 0;
@@ -5900,6 +5906,7 @@ static NTSTATUS submit(void *p)
         id<MTLBuffer> scratch = nil;
         int scratch_slot = -1, rect_slot = -1, depth_slot = -1;
         u64 *clamped_at = NULL, scratch_used = 16, indirect_seen = 0;
+        u64 draws_prepared_until = 0;
         u64 done_serial = (indirect_clamped || tlab_bytes || rect_scratch_bytes || sync_depth_max_bytes) ? event.signaledValue : 0;
         id<MTLBuffer> rect_scratch = rect_scratch_bytes > 0
             ? acquire_private_scratch(rect_ring_buf, rect_ring_serial, PRIV_RING_SLOTS, rect_scratch_bytes, done_serial, &rect_slot)
@@ -6459,9 +6466,13 @@ static NTSTATUS submit(void *p)
                 // render passes and keeping TBDR vertex/fragment overlap intact.
                 if (has_ind_render && clamped_at && scratch) {
                     u64 n_jobs = 0;
-                    for (u64 i = at + len, k = indirect_seen; i < a->words;) {
+                    // A previous pass may have prepared this entire suffix. Skip only the
+                    // clamp search: rectangle expansion below still belongs to this pass.
+                    u64 scan_end = at < draws_prepared_until ? a->words : at + len;
+                    for (u64 k = indirect_seen; scan_end < a->words;) {
+                        u64 i = scan_end;
                         u64 h = w[i], l = (h >> 16) & 0xffff, sk = h & 0xffff;
-                        if (l == 0) break;
+                        if (l == 0 || l > a->words - i) break;
                         if (sk == K_INDIRECT && l == 17) {
                             if (w[i + 1] == 2) break;
                             if (!clamped_at[k] && w[i + 5] && w[i + 2]) n_jobs++;
@@ -6477,7 +6488,7 @@ static NTSTATUS submit(void *p)
                         } else {
                             break;
                         }
-                        i += l;
+                        scan_end += l;
                     }
                     if (n_jobs > 0) {
                         u64 jobs_off = scratch_used;
@@ -6526,7 +6537,9 @@ static NTSTATUS submit(void *p)
                         }
                         COMPUTE
                         FLUSH_C_BAR(compute_dirty & 1);
-                        dispatch_clamp_batch(compute, scratch, jobs_off, ji);
+                        int encoded = dispatch_clamp_batch(compute, scratch, jobs_off, ji);
+                        // The first unexamined command (including a blocking barrier) is excluded.
+                        if (reuse_draw_scan && encoded && ji == n_jobs) draws_prepared_until = scan_end;
                         GPROF_TAG(2);
                         st_irb++;
                         RESET_COMPUTE_CACHE();

@@ -511,16 +511,9 @@ fn a_dual_source_blend_reads_the_pixel_programs_second_target() {
 #[cfg(palmera_dxc_metal)]
 const DRAW_INPUT: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/metal-draw-input.dxil"));
 
-/// An input layout through Metal's vertex fetch: vs_input reads POSITION
-/// (two floats) from the title's slot 0, a vertex buffer in title memory
-/// with a stride of 12 (the stride comes with the draw's buffers); two
-/// triangles cover the target's left half, every pixel checked.
 #[cfg(palmera_dxc_metal)]
-#[test]
-fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
+fn vertex_fetch_pipeline(m: &Metal, name: &str) -> Option<RenderPipeline> {
     use gdk_shader::emit::root::{Param, ParamKind, RootLayout, Visibility, with_root_signature};
-    let name = "an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch";
-    let Some(m) = bridge(name) else { return };
     let layout = RootLayout {
         params: vec![Param { kind: ParamKind::Constants { dwords: 4 }, register: 0, space: 0, visibility: Visibility::Pixel }],
         samplers: Vec::new(),
@@ -534,14 +527,26 @@ fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
     targets.blend[0] = blend_word(false, [1, 0, 0], [1, 0, 0], 15);
     let mut position = VertexInput { format: 29, ..Default::default() };
     position.name[..9].copy_from_slice(b"position0");
-    let pipeline = match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[position]) {
-        Ok(p) => p,
+    match m.render_pipeline(crate::metal::Program::Vertex(&vertex), Some(&pixel), &targets, &[position]) {
+        Ok(p) => Some(p),
         Err(e) if e.contains("PALMERA_MSC_LIB") => {
             println!("SKIPPED {name}: {e}");
-            return;
+            None
         }
         Err(e) => panic!("pipeline: {e}"),
-    };
+    }
+}
+
+/// An input layout through Metal's vertex fetch: vs_input reads POSITION
+/// (two floats) from the title's slot 0, a vertex buffer in title memory
+/// with a stride of 12 (the stride comes with the draw's buffers); two
+/// triangles cover the target's left half, every pixel checked.
+#[cfg(palmera_dxc_metal)]
+#[test]
+fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
+    let name = "an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch";
+    let Some(m) = bridge(name) else { return };
+    let Some(pipeline) = vertex_fetch_pipeline(m, name) else { return };
     let memory = Memory::new(1 << 16);
     let w = m.wrap(memory.at, memory.len).expect("wrap");
     // The left half, x in [-1, 0]: two triangles, 12 bytes a vertex.
@@ -551,7 +556,7 @@ fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
         memory.bytes()[i * 12 + 4..i * 12 + 8].copy_from_slice(&c[1].to_le_bytes());
     }
     let target = m
-        .texture(TextureArgs { kind: 2, format: RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default() })
+        .texture(TextureArgs { kind: 2, format: format::mtl::RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default() })
         .expect("target");
     let colour = [0.25f32, 0.5, 0.75, 1.0];
     let arguments: Vec<u8> = colour.iter().flat_map(|c| c.to_le_bytes()).collect();
@@ -582,6 +587,60 @@ fn an_input_layout_reads_vertex_buffers_through_metals_vertex_fetch() {
         .count();
     assert_eq!(wrong, 0, "{wrong} of 4096 pixels wrong");
     m.release(target.handle);
+    m.release(w.handle);
+    m.release(pipeline.handle);
+}
+
+/// The first two passes share a clamp batch but need separate rectangle
+/// expansion and rewrite. The last pass can only read its arguments after
+/// the intervening copy. Check every pass independently.
+#[cfg(palmera_dxc_metal)]
+#[test]
+fn prepared_indirect_draws_expand_rectangles_and_observe_buffer_writes() {
+    let name = "prepared_indirect_draws_expand_rectangles_and_observe_buffer_writes";
+    let Some(m) = bridge(name) else { return };
+    let Some(pipeline) = vertex_fetch_pipeline(m, name) else { return };
+    let memory = Memory::new(1 << 16);
+    let w = m.wrap(memory.at, memory.len).expect("wrap");
+    memory.words()[..6].copy_from_slice(&[-1.0f32, 1.0, 1.0, 1.0, -1.0, -1.0].map(f32::to_bits));
+    memory.words()[64..68].copy_from_slice(&[3, 1, 0, 0]);
+    let white: Vec<u8> = [1.0f32; 4].into_iter().flat_map(f32::to_le_bytes).collect();
+    let mut s = Stream::default();
+    let mut targets = Vec::new();
+    for i in 0..3 {
+        if i == 1 {
+            s.barrier_no_indirect();
+        } else if i == 2 {
+            s.barrier();
+            s.copy((w.handle, 256), (w.handle, 512), 16);
+            s.barrier();
+        }
+        let target = m.texture(TextureArgs {
+            kind: 2, format: format::mtl::RGBA8_UNORM, width: 64, height: 64, usage: 1 | 4, storage: 0, ..Default::default()
+        }).expect("target");
+        targets.push(target.handle);
+        let attachment = stream::Attachment { texture: target.handle, load: 1, ..Default::default() };
+        s.pass(&[(attachment, [0.0; 4])], None, None, (64, 64), 1, 1);
+        s.render_pipeline(pipeline.handle, 0);
+        s.raster(0, 0, 0, [0.0; 3], 0);
+        s.viewports(&[[0.0, 0.0, 64.0, 64.0, 0.0, 1.0]]);
+        s.scissors(&[[0, 0, 64, 64]]);
+        s.args(stream::RenderStage::Fragment, (0, 0), &white);
+        // One float2 element at byte offset zero. Three corners become six vertices.
+        s.expand_rects_indirect(0, w.handle, 0, 8, 3, 1, None, &[2 << 40]);
+        let args = if i == 2 { 512 } else { 256 };
+        s.indirect(stream::Indirect::Draw { primitive: 3 }, (w.handle, args), 16, 1, None, 1 << 20);
+        s.end_pass();
+    }
+    let serial = m.submit(&mut s).expect("submit");
+    assert!(m.wait(serial, Duration::from_secs(5)) >= serial, "GPU timed out");
+    assert_eq!(m.errors(), 0);
+    for (i, target) in targets.into_iter().enumerate() {
+        let mut pixels = vec![0u8; 64 * 64 * 4];
+        m.texture_region(target, false, (64, 64), pixels.as_mut_ptr(), 256);
+        assert!(pixels.iter().all(|&b| b == 255), "incomplete rectangle in pass {i}");
+        m.release(target);
+    }
     m.release(w.handle);
     m.release(pipeline.handle);
 }
