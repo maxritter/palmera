@@ -4639,7 +4639,7 @@ static const u64 K_DISPATCH_HAS_WRITE_MASK = 1ull << 35;
 // path clamps them (src/indirect-clamp.hlsl, the same rules): vertex and
 // index counts to 2^24, instances to 2^26 vertex instances, groups to
 // 65,535 a dimension (x up to `widest`) and 2^20 a dispatch, mesh
-// dispatches one-dimensional, and a budget of 2^27 vertex instances or
+// dispatches one-dimensional, and a budget of 2^29 vertex instances or
 // threads per command buffer past which records run empty. Records past
 // the count run empty too. The clamped records go to the command buffer's
 // scratch, 20 bytes each (a budget word first); indirect draws are clamped
@@ -4725,6 +4725,42 @@ static const char *CLAMP_SOURCE =
     "            if (r.kind >= 4) { d[5] = 0; d[6] = 0; d[7] = 0; }\n"
     "        }\n"
     "    }\n"
+    "}\n";
+
+// Optional specialization compiled separately so a build failure cannot
+// affect the general kernel. One thread per uncounted, single-record draw.
+static const char *DRAW_SOURCE =
+    "struct DrawStream { ulong base; uint out_off, stride; };\n"
+    "static_assert(sizeof(DrawStream) == 16, \"draw stream header\");\n"
+    "// A successful group CAS linearizes a run of fitting records. A failed\n"
+    "// fit changes nothing: let the individual jobs compete for the remainder.\n"
+    "static bool charge_draws(device atomic_uint *budget, uint cost, bool saturate) {\n"
+    "    uint prev = atomic_load_explicit(budget, memory_order_relaxed);\n"
+    "    while (prev < CLAMP_BUDGET) {\n"
+    "        bool fits = cost <= CLAMP_BUDGET - prev;\n"
+    "        if (!fits && !saturate) return false;\n"
+    "        uint next = fits ? prev + cost : CLAMP_BUDGET;\n"
+    "        if (atomic_compare_exchange_weak_explicit(budget, &prev, next, memory_order_relaxed, memory_order_relaxed)) return fits;\n"
+    "    }\n"
+    "    return false;\n"
+    "}\n"
+    "static void clamp_draw(ulong addr, uint kind, device uint *d, device atomic_uint *budget) {\n"
+    "    uint cost = clamped((device const uint *)addr, d, budget, kind, 0, 0);\n"
+    "    // At most 32 active lanes of at most 2^26 each. Keep zero-cost\n"
+    "    // lanes active through the vote, even in the final partial group.\n"
+    "    uint total = simd_sum(cost);\n"
+    "    uint paid = simd_is_first() && total && charge_draws(budget, total, false);\n"
+    "    if (simd_broadcast_first(paid) || !cost) return;\n"
+    "    if (!charge_draws(budget, cost, true)) {\n"
+    "        d[0] = 0;\n"
+    "        atomic_fetch_add_explicit(&budget[1], 1u, memory_order_relaxed);\n"
+    "    }\n"
+    "}\n"
+    "kernel void clamp_draws(device const DrawStream *s [[buffer(0)]], device atomic_uint *budget [[buffer(1)]],\n"
+    "                        device uchar *dest [[buffer(2)]], uint i [[thread_position_in_grid]]) {\n"
+    "    uint code = ((device const uint *)(s + 1))[i];\n"
+    "    ulong addr = s->base + (code & ~1u);\n"
+    "    clamp_draw(addr, code & 1u, (device uint *)(dest + s->out_off + i * s->stride), budget);\n"
     "}\n";
 
 // Compute kernels that sync a depth/stencil texture with its compute-writable twin
@@ -5363,6 +5399,69 @@ struct clamp_job {
 };
 _Static_assert(sizeof(struct clamp_job) == 48, "clamp_job must match MSL ClampJob (48 bytes)");
 
+static id<MTLComputePipelineState> clamp_draws_pipeline(void)
+{
+    static id<MTLComputePipelineState> made;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSError *e = nil;
+        NSString *source = [NSString stringWithFormat:@"%s%s", CLAMP_SOURCE, DRAW_SOURCE];
+        id<MTLLibrary> l = [device newLibraryWithSource:source options:nil error:&e];
+        id<MTLFunction> f = [l newFunctionWithName:@"clamp_draws"];
+        made = f ? [device newComputePipelineStateWithFunction:f error:&e] : nil;
+        if (made && (made.threadExecutionWidth > 32 || made.maxTotalThreadsPerThreadgroup < 64)) made = nil;
+        if (!made) fprintf(stderr, "palmera_metal: using general indirect clamp: %s\n", e.localizedDescription.UTF8String ?: "?");
+    });
+    return made;
+}
+
+// Each code is a byte delta from the lowest GPU address with the index
+// flag in bit zero. Validate each source separately. Only integer addresses
+// share a range, never a pointer into another allocation.
+struct draw_stream { u64 base; uint32_t out_off, stride; };
+_Static_assert(sizeof(struct draw_stream) == 16, "draw_stream must match MSL DrawStream");
+
+struct draw_range { u64 handle, base, length, low, high; };
+
+static int note_draw(struct draw_range *r, const u64 *c)
+{
+    if (c[0] > 1 || c[4] != 1 || c[5] || (c[2] & 3)) return 0;
+    if (r->handle != c[1]) {
+        __unsafe_unretained id<MTLBuffer> input = OBJ(c[1]);
+        r->handle = c[1];
+        r->base = input.gpuAddress;
+        r->length = input.length;
+        if (!r->base || (r->base & 3) || r->length > UINT64_MAX - r->base) return 0;
+    }
+    if (c[2] > r->length || (c[0] ? 20u : 16u) > r->length - c[2]) return 0;
+    u64 addr = r->base + c[2];
+    if (addr < r->low) r->low = addr;
+    if (addr > r->high) r->high = addr;
+    return r->high - r->low <= UINT32_MAX;
+}
+
+// The stream and the retained buffers' addresses stay fixed while encoding.
+// Reuse the last source within a run on the fill pass as well.
+static uint32_t draw_code(struct draw_range *r, const u64 *c)
+{
+    if (r->handle != c[1]) {
+        __unsafe_unretained id<MTLBuffer> input = OBJ(c[1]);
+        r->handle = c[1];
+        r->base = input.gpuAddress;
+    }
+    return (uint32_t)(r->base + c[2] - r->low) | (uint32_t)c[0];
+}
+
+static u64 draw_stream_bytes(u64 used, u64 capacity, u64 n)
+{
+    // Prove every 32-byte output allocation and its offset fit before
+    // choosing a layout. Reserve the general path's full scratch as usual.
+    if (!n || n > UINT32_MAX / 32 || used > UINT32_MAX || used > capacity) return 0;
+    u64 bytes = sizeof(struct draw_stream) + ((4 * n + 15) & ~15ull);
+    u64 need = bytes + 32 * n;
+    return need <= UINT32_MAX - used && need <= capacity - used ? bytes : 0;
+}
+
 // Dispatches `n_jobs` clamp_job entries written at `scratch + jobs_off`.
 static void dispatch_clamp_batch(id<MTLComputeCommandEncoder> compute, id<MTLBuffer> scratch, u64 jobs_off, u64 n_jobs)
 {
@@ -5688,6 +5787,12 @@ static NTSTATUS submit(void *p)
             const char *v = getenv("PALMERA_METAL_DIRECT_INDIRECT_COMPUTE");
             direct_ind_c = (v && v[0]) ? atoi(v) : 1;
         }
+        static int compact_draws = -1;
+        if (compact_draws < 0) {
+            const char *v = getenv("PALMERA_METAL_COMPACT_DRAWS");
+            compact_draws = v && !strcmp(v, "1") && [device supportsFamily:MTLGPUFamilyApple4] && !getenv("MTL_DEBUG_LAYER");
+        }
+        int pack_draws = compact_draws && st_on < 3 && !MTLCaptureManager.sharedCaptureManager.isCapturing;
         int compute_wrote_since_enc = 0;
         int ind_c_saw_barrier = 0;
         int saved_rfence_count = rfence_count;
@@ -5841,12 +5946,15 @@ static NTSTATUS submit(void *p)
         // Indirect commands + TLAB arguments: pre-size pooled scratch and TLAB
         // shared buffers in one pass so dispatches/draws use `setBufferOffset:`
         // instead of per-call `setBytes:`.
+        u64 at = 0;
+        int ok = 1;
         u64 indirect = 0, indirect_clamped = 0, has_ind_render = 0, scratch_bytes = 16, tlab_bytes = 0;
         u64 rect_expands = 0, rect_scratch_bytes = 0, sync_depth_max_bytes = 0;
         u64 sync_depth_run_bytes = 0, sync_depth_run_count = 0;
         for (u64 i = 0; i < a->words;) {
             u64 h = w[i], k = h & 0xffff, l = (h >> 16) & 0xffff;
-            if (l == 0) break;
+            // All look-ahead passes must see the same complete stream as the sizing pass.
+            if (!l || l > a->words - i) { at = i; ok = 0; break; }
             int is_write_sdepth = 0;
             if (k == K_DISPATCH && l == 12) {
                 tlab_bytes += (w[i + 5] + 15) & ~15ull;
@@ -5987,9 +6095,7 @@ static NTSTATUS submit(void *p)
                 tlab_cap = tlab.length;
             }
         }
-        u64 at = 0;
-        int ok = 1;
-        while (at < a->words) {
+        while (ok && at < a->words) {
             u64 header = w[at];
             u64 kind = header & 0xffff, len = (header >> 16) & 0xffff;
             if (len == 0 || at + len > a->words) { ok = 0; break; }
@@ -6459,12 +6565,17 @@ static NTSTATUS submit(void *p)
                 // render passes and keeping TBDR vertex/fragment overlap intact.
                 if (has_ind_render && clamped_at && scratch) {
                     u64 n_jobs = 0;
+                    struct draw_range range = { .low = UINT64_MAX };
+                    int pack = pack_draws;
                     for (u64 i = at + len, k = indirect_seen; i < a->words;) {
                         u64 h = w[i], l = (h >> 16) & 0xffff, sk = h & 0xffff;
-                        if (l == 0) break;
+                        if (l == 0 || l > a->words - i) break;
                         if (sk == K_INDIRECT && l == 17) {
                             if (w[i + 1] == 2) break;
-                            if (!clamped_at[k] && w[i + 5] && w[i + 2]) n_jobs++;
+                            if (!clamped_at[k] && w[i + 5] && w[i + 2]) {
+                                n_jobs++;
+                                if (pack) pack = note_draw(&range, w + i + 1);
+                            }
                             k++;
                         } else if (sk == K_PASS || sk == K_END_PASS || sk == K_RENDER_PIPELINE
                                    || sk == K_RASTER || sk == K_VIEWPORTS || sk == K_SCISSORS
@@ -6481,33 +6592,55 @@ static NTSTATUS submit(void *p)
                     }
                     if (n_jobs > 0) {
                         u64 jobs_off = scratch_used;
-                        scratch_used += n_jobs * sizeof(struct clamp_job);
-                        struct clamp_job *jobs = (struct clamp_job *)((uint8_t *)scratch.contents + jobs_off);
+                        u64 bytes = pack ? draw_stream_bytes(jobs_off, scratch.length, n_jobs) : 0;
+                        id<MTLComputePipelineState> draws = bytes ? clamp_draws_pipeline() : nil;
+                        // A fitting short table may still need the original 48 + 32
+                        // bytes per job if the optional pipeline is unavailable.
+                        const u64 full = sizeof(struct clamp_job) + 32;
+                        if (pack && !draws && (jobs_off > scratch.length || jobs_off > UINT32_MAX ||
+                            n_jobs > (scratch.length - jobs_off) / full || n_jobs > (UINT32_MAX - jobs_off) / full)) {
+                            ok = 0;
+                            break;
+                        }
+                        scratch_used += draws ? bytes : n_jobs * sizeof(struct clamp_job);
+                        void *table = (uint8_t *)scratch.contents + jobs_off;
+                        struct clamp_job *jobs = table;
+                        uint32_t *codes = NULL;
+                        if (draws) {
+                            struct draw_stream *s = table;
+                            *s = (struct draw_stream){ range.low, (uint32_t)scratch_used, 32 };
+                            codes = (uint32_t *)(s + 1);
+                        }
                         u64 ji = 0;
                         for (u64 i = at + len, k = indirect_seen; i < a->words && ji < n_jobs;) {
                             u64 h = w[i], l = (h >> 16) & 0xffff, sk = h & 0xffff;
-                            if (l == 0) break;
+                            if (l == 0 || l > a->words - i) break;
                             if (sk == K_INDIRECT && l == 17) {
                                 if (w[i + 1] == 2) break;
                                 const u64 *c = w + i + 1;
                                 if (!clamped_at[k] && c[4] && c[1]) {
-                                    u64 rec_bytes = c[0] >= 4 ? 32 : 20;
                                     u64 out_off = scratch_used;
-                                    scratch_used += (c[4] * rec_bytes + 15) & ~15ull;
-                                    __unsafe_unretained id<MTLBuffer> inb = OBJ(c[1]);
-                                    __unsafe_unretained id<MTLBuffer> cntb = c[5] ? OBJ(c[5]) : nil;
-                                    jobs[ji++] = (struct clamp_job){
-                                        .in_gpu = inb.gpuAddress + c[2],
-                                        .count_gpu = cntb ? (cntb.gpuAddress + c[6]) : 0,
-                                        .out_off = (uint32_t)out_off,
-                                        .kind = (uint32_t)c[0],
-                                        .stride = (uint32_t)c[3],
-                                        .records = (uint32_t)c[4],
-                                        .counted = c[5] != 0,
-                                        .widest = (uint32_t)c[7],
-                                        .vertices = (uint32_t)(c[0] >= 4 ? c[8] : 0),
-                                        ._pad = 0,
-                                    };
+                                    if (codes) {
+                                        codes[ji++] = draw_code(&range, c);
+                                        scratch_used += 32;
+                                    } else {
+                                        u64 rec_bytes = c[0] >= 4 ? 32 : 20;
+                                        scratch_used += (c[4] * rec_bytes + 15) & ~15ull;
+                                        __unsafe_unretained id<MTLBuffer> inb = OBJ(c[1]);
+                                        __unsafe_unretained id<MTLBuffer> cntb = c[5] ? OBJ(c[5]) : nil;
+                                        jobs[ji++] = (struct clamp_job){
+                                            .in_gpu = inb.gpuAddress + c[2],
+                                            .count_gpu = cntb ? (cntb.gpuAddress + c[6]) : 0,
+                                            .out_off = (uint32_t)out_off,
+                                            .kind = (uint32_t)c[0],
+                                            .stride = (uint32_t)c[3],
+                                            .records = (uint32_t)c[4],
+                                            .counted = c[5] != 0,
+                                            .widest = (uint32_t)c[7],
+                                            .vertices = (uint32_t)(c[0] >= 4 ? c[8] : 0),
+                                            ._pad = 0,
+                                        };
+                                    }
                                     clamped_at[k] = out_off;
                                 }
                                 k++;
@@ -6526,7 +6659,15 @@ static NTSTATUS submit(void *p)
                         }
                         COMPUTE
                         FLUSH_C_BAR(compute_dirty & 1);
-                        dispatch_clamp_batch(compute, scratch, jobs_off, ji);
+                        if (draws) {
+                            [compute setComputePipelineState:draws];
+                            [compute setBuffer:scratch offset:jobs_off atIndex:0];
+                            [compute setBuffer:scratch offset:0 atIndex:1];
+                            [compute setBuffer:scratch offset:0 atIndex:2];
+                            [compute dispatchThreads:MTLSizeMake(ji, 1, 1) threadsPerThreadgroup:MTLSizeMake(64, 1, 1)];
+                        } else {
+                            dispatch_clamp_batch(compute, scratch, jobs_off, ji);
+                        }
                         GPROF_TAG(2);
                         st_irb++;
                         RESET_COMPUTE_CACHE();
